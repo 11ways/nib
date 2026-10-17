@@ -19,6 +19,7 @@ MODEL[gpt-4.1-nano]=openai/gpt-4.1-nano
 MODEL[gpt-5-nano-minimal]=openai/gpt-5-nano;           REASONING[gpt-5-nano-minimal]='{"effort": "minimal"}'
 MODEL[gpt-oss-120b-low]=openai/gpt-oss-120b;           REASONING[gpt-oss-120b-low]='{"effort": "low"}'
 MODEL[mercury-2.5]=inception/mercury-2.5
+MODEL[mercury-2.5-off]=inception/mercury-2.5;         REASONING[mercury-2.5-off]='{"enabled": false}'
 MODEL[haiku-5.5-batch]=anthropic/claude-haiku-5.5:batch
 MODEL[haiku-5.5]=anthropic/claude-haiku-5.5
 # scaledown/summarize takes no response_format, so it is asked for JSON in words only.

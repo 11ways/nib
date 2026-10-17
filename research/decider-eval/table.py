@@ -2,11 +2,12 @@
 import glob
 import json
 import os
+import sys
 from statistics import median
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 print(f"{'run':26} {'covered':>8} {'1st ok':>6} {'med lines':>9} {'evid ok':>8} {'med s':>6} {'max s':>6} {'cost $':>7} {'in tok':>8} {'reason tok':>10} {'fail':>4}")
-for path in sorted(glob.glob(os.path.join(HERE, "results", "models", "*.jsonl"))):
+for path in sorted(glob.glob(os.path.join(HERE, "results", sys.argv[1] if len(sys.argv) > 1 else "models", "*.jsonl"))):
     rs = [json.loads(line) for line in open(path)]
     if not rs:
         continue

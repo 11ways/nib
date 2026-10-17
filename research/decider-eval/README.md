@@ -44,6 +44,11 @@ Cost and latency from the first live runs, which cached reruns do not repeat. La
 `runs.sh` runs the grounded prompt over the 19 cut find cases (`go-test-v-huge` left out) for each model and reasoning setting into `results/models/LABEL.jsonl`; `table.py` makes the comparison and `jev_picks.py` measures how many lines Jev's best windows need. A `-jev` label sends only nibash's kept start (30 lines) and end (100 lines) plus Jev's best windows from `results/w25.jsonl`, each widened by 10 lines, up to 400 lines. `results/models-excerpt-v1/` is a first excerpt try with a 10-line start and 30-line end, which lost needed lines nibash always keeps.
 
 Costs include what Google and OpenAI bill directly: the key routes those models through the user's own provider keys (BYOK), where OpenRouter's `cost` is 0 and `cost_details.upstream_inference_cost` is the real price. `anthropic/claude-haiku-5.5:batch` cannot be used on the chat completions endpoint at all; `meta-llama/llama-4-scout` has no endpoint that accepts `data_collection: deny`.
+
+## Round 3
+
+`results/w25-r3-live.jsonl`: Jev, inception/mercury-decide, both perplexity deciders, liquid/d1 and cloudflare/clef-flash at 25 rows (`deciders.py` summarises it). `runs-pickers.sh` runs the excerpt pipeline with each as the picker into `results/pickers/`; `ceiling.py` says how often each picker's excerpt holds every needed line. `results/mercury-probe/` compares Mercury-2.5's reasoning settings on three cases. `claude_haiku.py` runs the Jev excerpts through `claude -p --model haiku` on the subscription into `results/claude-p-haiku.jsonl`, with five trivial prompts first to measure its fixed cost.
+
 ## Caveats
 
 - The needs are the author's judgment of which lines answer each description; the injected faults make that unambiguous for the test cases, less so for the git and listing ones.

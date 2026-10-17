@@ -122,7 +122,7 @@ def add(a, b):
 
 
 # SUMMARY_EXCERPT names a TestEval results file; the model then sees only the start, the end and the decider's best windows (see excerpt).
-EXCERPT_ARM = "typesafe/jev-1.14"
+EXCERPT_ARM = os.environ.get("SUMMARY_EXCERPT_ARM", "typesafe/jev-1.14")
 EXCERPT = {}
 if os.environ.get("SUMMARY_EXCERPT"):
     for row in map(json.loads, open(os.environ["SUMMARY_EXCERPT"])):
