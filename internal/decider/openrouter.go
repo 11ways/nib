@@ -16,8 +16,10 @@ import (
 	"time"
 )
 
+// windowRows is a variable only on the research branch, so research/decider-eval can try other window sizes.
+var windowRows = 25
+
 const (
-	windowRows = 25
 	// rowChars cuts each row for the question only; what is shown stays whole.
 	rowChars = 400
 	// requestBytes keeps a request under the 32,000 bytes past which Jev answers in its slower, less accurate long-context mode.
