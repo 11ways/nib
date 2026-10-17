@@ -14,6 +14,9 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL = os.environ.get("SUMMARY_MODEL", "deepseek/deepseek-v4.1-flash-1017")
+# SUMMARY_REASONING is OpenRouter's reasoning parameter as JSON, such as {"enabled": false} or {"effort": "low"}; unset sends none.
+REASONING = json.loads(os.environ["SUMMARY_REASONING"]) if os.environ.get("SUMMARY_REASONING") else None
+LABEL = os.environ.get("SUMMARY_LABEL", "")
 URL = "https://openrouter.ai/api/v1/chat/completions"
 KEY = os.environ["OPENROUTER_API_KEY"]
 ROW_CHARS = 300
@@ -66,14 +69,19 @@ summary: at most 3 sentences. ranges: up to 5 of the given ranges that matter mo
 
 
 def ask(prompt, text):
-    body = json.dumps({
+    request = {
         "model": MODEL,
         "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": text}],
         "response_format": {"type": "json_object"},
         "temperature": 0,
         "usage": {"include": True},
         "provider": {"data_collection": "deny"},
-    }).encode()
+    }
+    if os.environ.get("SUMMARY_NO_FORMAT"):
+        del request["response_format"]
+    if REASONING is not None:
+        request["reasoning"] = REASONING
+    body = json.dumps(request).encode()
     req = urllib.request.Request(URL, body, {"Authorization": "Bearer " + KEY, "Content-Type": "application/json", "X-Title": "nib research"})
     started = time.time()
     failures = []
@@ -89,7 +97,7 @@ def ask(prompt, text):
         failures.append(json.dumps(data.get("error", data))[:300])
         time.sleep(2)
     else:
-        return {"error": " | ".join(failures)}, 0.0, 0, time.time() - started
+        return {"error": " | ".join(failures)}, spent({}), time.time() - started
     usage = data.get("usage") or {}
     content = data["choices"][0]["message"]["content"] or ""
     content = re.sub(r"^```(json)?|```$", "", content.strip()).strip()
@@ -97,7 +105,56 @@ def ask(prompt, text):
         answer = json.loads(content)
     except ValueError:
         answer = {"error": "not JSON", "raw": content[:2000]}
-    return answer | ({"retries": failures} if failures else {}), usage.get("cost", 0.0), usage.get("prompt_tokens", 0), time.time() - started
+    return answer | ({"retries": failures} if failures else {}), spent(usage), time.time() - started
+
+
+def spent(usage):
+    """The usage fields this script keeps; reasoning tokens are counted inside completion tokens."""
+    details = usage.get("completion_tokens_details") or {}
+    # With the user's own provider key (BYOK) OpenRouter bills nothing and the provider bills upstream_inference_cost; both count here.
+    upstream = (usage.get("cost_details") or {}).get("upstream_inference_cost") or 0.0 if usage.get("is_byok") else 0.0
+    return {"cost": usage.get("cost", 0.0) + upstream, "byok": 1 if usage.get("is_byok") else 0, "prompt": usage.get("prompt_tokens", 0), "completion": usage.get("completion_tokens", 0),
+            "reasoning": details.get("reasoning_tokens") or 0}
+
+
+def add(a, b):
+    return {k: a.get(k, 0) + b.get(k, 0) for k in set(a) | set(b)}
+
+
+# SUMMARY_EXCERPT names a TestEval results file; the model then sees only the start, the end and the decider's best windows (see excerpt).
+EXCERPT_ARM = "typesafe/jev-1.14"
+EXCERPT = {}
+if os.environ.get("SUMMARY_EXCERPT"):
+    for row in map(json.loads, open(os.environ["SUMMARY_EXCERPT"])):
+        if row["arm"] == EXCERPT_ARM and row.get("picks"):
+            EXCERPT[row["case"]] = [p for p in row["picks"] if p["End"] > p["Start"]]
+else:
+    EXCERPT = None
+# nibash keeps 30 head and 100 tail rows whatever the decider says, so the excerpt does too.
+EXCERPT_HEAD, EXCERPT_TAIL, EXCERPT_CONTEXT, EXCERPT_CAP = 30, 100, 10, 400
+
+
+def excerpt(case, total):
+    """The line numbers shown: the first and last lines, then the best windows widened by EXCERPT_CONTEXT, best first, up to EXCERPT_CAP."""
+    keep = set(range(1, min(EXCERPT_HEAD, total) + 1)) | set(range(max(1, total - EXCERPT_TAIL + 1), total + 1))
+    for w in sorted(EXCERPT.get(case, []), key=lambda p: -p["Score"]):
+        if w["Score"] < 0.3:
+            break
+        more = set(range(max(1, w["Start"] - EXCERPT_CONTEXT), min(total, w["End"] + EXCERPT_CONTEXT) + 1)) - keep
+        if len(keep) + len(more) > EXCERPT_CAP:
+            continue
+        keep |= more
+    return sorted(keep)
+
+
+def with_gaps(numbers):
+    """The numbers with a 0 wherever lines are left out between them."""
+    out = []
+    for i, n in enumerate(numbers):
+        if i and n != numbers[i - 1] + 1:
+            out.append(0)
+        out.append(n)
+    return out
 
 
 def numbered(lines, first):
@@ -112,9 +169,17 @@ def summarize(case, variant):
         lines.pop()
     facts = {"purpose": case["purpose"], "command": case["command"], "exit": case["exit"], "lines": len(lines)}
     text = numbered(lines, 1)
-    cost, tokens, elapsed, requests = 0.0, 0, 0.0, 0
+    prompt = PROMPTS[variant].format(**facts)
+    shown = len(lines)
+    if EXCERPT is not None:
+        keep = excerpt(case["name"], len(lines))
+        shown = len(keep)
+        text = "\n".join(f"{n}: {lines[n - 1][:ROW_CHARS]}" if n else "[lines left out]" for n in with_gaps(keep))
+        prompt += ("\nOnly an excerpt is shown: the start, the end, and the passages a relevance model judged most likely to matter, each with "
+                   "its real line number. Lines not shown exist; do not guess what they hold.")
+    usage, elapsed, requests = {}, 0.0, 0
     if len(text) <= CHUNK_CHARS:
-        answer, cost, tokens, elapsed = ask(PROMPTS[variant].format(**facts), text)
+        answer, usage, elapsed = ask(prompt, text)
         requests = 1
     else:
         parts, start, size = [], 0, 0
@@ -128,13 +193,14 @@ def summarize(case, variant):
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             futures = [pool.submit(ask, MAP_PROMPT.format(first=a + 1, last=b, **facts), numbered(lines[a:b], a + 1)) for a, b in parts]
             for (a, b), f in zip(parts, futures):
-                part, c, t, e = f.result()
-                cost, tokens, elapsed, requests = cost + c, tokens + t, max(elapsed, e), requests + 1
+                part, u, e = f.result()
+                usage, elapsed, requests = add(usage, u), max(elapsed, e), requests + 1
                 notes.append(f"lines {a + 1}-{b}: {part.get('notes', '')} ranges {part.get('ranges', [])}")
-        answer, c, t, e = ask(REDUCE_PROMPT.format(notes="\n".join(notes), **facts), "Give the JSON answer.")
-        cost, tokens, elapsed, requests = cost + c, tokens + t, elapsed + e, requests + 1
-    return score(case, lines, answer) | {"case": case["name"], "variant": variant, "model": MODEL, "cost": cost, "tokens": tokens,
-                                          "seconds": round(elapsed, 1), "requests": requests, "answer": answer}
+        answer, u, e = ask(REDUCE_PROMPT.format(notes="\n".join(notes), **facts), "Give the JSON answer.")
+        usage, elapsed, requests = add(usage, u), elapsed + e, requests + 1
+    return score(case, lines, answer) | {"case": case["name"], "variant": variant, "model": MODEL, "reasoning_param": REASONING, "label": LABEL,
+                                          "cost": usage.get("cost", 0.0), "tokens": usage.get("prompt", 0), "completion": usage.get("completion", 0),
+                                          "reasoning": usage.get("reasoning", 0), "seconds": round(elapsed, 1), "requests": requests, "shown_lines": shown, "excerpt": EXCERPT is not None, "answer": answer}
 
 
 def score(case, lines, answer):
@@ -181,4 +247,5 @@ def main():
                   f"${result['cost']:.4f} {result['seconds']}s {result['requests']} req")
 
 
-main()
+if __name__ == "__main__":
+    main()

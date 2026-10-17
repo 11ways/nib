@@ -38,6 +38,12 @@ Cost and latency from the first live runs, which cached reruns do not repeat. La
 | typesafe/jev-1.14 | 10 | $0.059 | 635 ms | 2051 ms | 2 |
 | perplexity/pplx-decider-flash-v1.2 | 10 | $0.013 | 2260 ms | 5093 ms | 15 |
 
+
+## Chat models for line picking (round 2)
+
+`runs.sh` runs the grounded prompt over the 19 cut find cases (`go-test-v-huge` left out) for each model and reasoning setting into `results/models/LABEL.jsonl`; `table.py` makes the comparison and `jev_picks.py` measures how many lines Jev's best windows need. A `-jev` label sends only nibash's kept start (30 lines) and end (100 lines) plus Jev's best windows from `results/w25.jsonl`, each widened by 10 lines, up to 400 lines. `results/models-excerpt-v1/` is a first excerpt try with a 10-line start and 30-line end, which lost needed lines nibash always keeps.
+
+Costs include what Google and OpenAI bill directly: the key routes those models through the user's own provider keys (BYOK), where OpenRouter's `cost` is 0 and `cost_details.upstream_inference_cost` is the real price. `anthropic/claude-haiku-5.5:batch` cannot be used on the chat completions endpoint at all; `meta-llama/llama-4-scout` has no endpoint that accepts `data_collection: deny`.
 ## Caveats
 
 - The needs are the author's judgment of which lines answer each description; the injected faults make that unambiguous for the test cases, less so for the git and listing ones.
