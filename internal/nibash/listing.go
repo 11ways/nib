@@ -104,8 +104,12 @@ func listingRecord(text string, parse func(string) (listed, bool)) record {
 	return r
 }
 
-// listed is a program's line that names one path: the text before the path, the path, and the text after it.
-type listed struct{ before, path, after string }
+// listed is a program's line that names one path: the text before the path, the path, and the text after it; long are the columns of a line
+// of ls -l, nil for any other.
+type listed struct {
+	before, path, after string
+	long                *longColumns
+}
 
 // listedLine is the line a listed was read from; a command that changes the line, as grep -n does, leaves it no longer the line's.
 type listedLine struct {
@@ -171,17 +175,38 @@ func compactListing(lines []string, parse func(string) (listed, bool)) []string 
 	return out
 }
 
-// groupListings lays out each run of shown plain rows that are still the path lines a program printed with each folder once; a folder row
-// stands for no log line, and every other row keeps the log lines it stood for. A row numbered with its log line keeps its whole path.
+// headerReach is how many rows may stand between a run of ls -l rows and the header above it that it still goes by: a blank line, the next
+// folder's name and its total.
+const headerReach = 3
+
+// groupListings lays out each run of shown plain rows that are still the path lines a program printed with each folder once, and one of ls -l
+// with the columns most of its rows share once; a folder row or a header stands for no log line, and every other row keeps the log lines it
+// stood for. A row numbered with its log line keeps its whole line.
 func groupListings(rows []row) []row {
 	var out []row
 	var run []row
+	// above is the header the last run of ls -l rows went by, and since the rows printed after that run.
+	var above *sharedColumns
+	since := 0
 	flush := func() {
+		if len(run) == 0 {
+			return
+		}
 		listedRows := make([]listed, len(run))
 		for i, r := range run {
 			listedRows[i] = r.listed.listed
 		}
-		layout := layoutListing(listedRows)
+		var layout []engine.TreeLine
+		var under *sharedColumns
+		if listedRows[0].long != nil {
+			if since > headerReach {
+				above = nil
+			}
+			layout, under = layoutLong(listedRows, above)
+		}
+		if layout == nil {
+			layout = layoutListing(listedRows)
+		}
 		if layout == nil {
 			out = append(out, run...)
 		}
@@ -194,15 +219,24 @@ func groupListings(rows []row) []row {
 			r.text = line.Text
 			out = append(out, r)
 		}
+		if under != nil {
+			above, since = under, 0
+		} else {
+			since += len(run)
+		}
 		run = nil
 	}
 	for _, r := range rows {
 		if r.plain && !r.capped && r.label == "" && r.listed != nil && r.text == r.listed.text {
+			if len(run) > 0 && (r.listed.long != nil) != (run[0].listed.long != nil) {
+				flush()
+			}
 			run = append(run, r)
 			continue
 		}
 		flush()
 		out = append(out, r)
+		since++
 	}
 	flush()
 	return out

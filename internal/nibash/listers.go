@@ -107,16 +107,18 @@ func prepareLs(name string, args []string) (plan, error) {
 			return nil, errForeign
 		}
 	}
-	return &listerPlan{name: name, args: args, parse: lsLines}, nil
+	return &listerPlan{name: name, args: args, parse: func(dir string) func(string) (listed, bool) { return lsLines(dir, args) }}, nil
 }
 
 // lsLines reads a line of ls that names one path: a whole line, or what follows the columns of ls -l.
-func lsLines(dir string) func(string) (listed, bool) {
-	whole := pathLines(dir)
+func lsLines(dir string, args []string) func(string) (listed, bool) {
+	whole, long := pathLines(dir), newLongParser(dir, args)
 	return func(line string) (listed, bool) {
+		if l, ok := long.line(line); ok {
+			return l, true
+		}
 		if m := lsLong.FindString(line); m != "" {
-			// The date is as many words as its style has; the name is the first rest of the line that names a file, which a symlink's, with its
-			// "-> target", does not.
+			// Columns nib does not read, as an inode or a date in a style of its own; the name is the first rest of the line that names a file.
 			for at := len(m); at < len(line); at++ {
 				if line[at-1] == ' ' && line[at] != ' ' && existing(dir, line[at:]) {
 					return listed{before: line[:at], path: line[at:]}, true

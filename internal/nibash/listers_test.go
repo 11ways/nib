@@ -43,7 +43,7 @@ func TestLsPrintsEachFolderOfTheNamesItIsGivenOnce(t *testing.T) {
 	f := deepFixture(t)
 	expect(t, f.run("ls src/main/java/be/elevenways/app/*.java top.txt"), "[src/main/java/be/elevenways/app/]\n  Alpha.java\n  Beta.java\n  Gamma.java\ntop.txt")
 	long := f.run("ls -l src/main/java/be/elevenways/app/*.java")
-	if !regexp.MustCompile(`^\[src/main/java/be/elevenways/app/\]\n(  -rw-r--r-- 1 \S+ \S+ 2 .+ (Alpha|Beta|Gamma)\.java\n?){3}$`).MatchString(long) {
+	if !regexp.MustCompile(`^\[size time name; unless shown: files -rw-r--r--, .+\]\n\[src/main/java/be/elevenways/app/\]\n(  2 \d\d:\d\d (Alpha|Beta|Gamma)\.java\n?){3}$`).MatchString(long) {
 		t.Errorf("ls -l:\n%s", long)
 	}
 	// A directory's own listing names its entries without a folder, so it prints as ls printed it.

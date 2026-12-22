@@ -48,8 +48,11 @@ func rowHash(text string) uint64 {
 	return 1
 }
 
-// foldable says whether r is a row of program output a fold may stand for: plain, shown whole, and no listed path a folder row prints.
-func foldable(r row) bool { return r.plain && !r.capped && r.listed == nil && r.first > 0 }
+// foldable says whether r is a row of program output a fold may stand for: plain, shown whole, and no listed path a folder row prints, but
+// for a row of ls -l, whose columns say what the agent saw of the file however they were laid out.
+func foldable(r row) bool {
+	return r.plain && !r.capped && r.first > 0 && (r.listed == nil || r.listed.long != nil)
+}
 
 // fold puts each block of at least least rows the agent was shown, identical and in the same order, by one of its earlier calls since its
 // context was last dropped (cleared) as one marker naming that call and the block's lines in the log save writes, then remembers what this
@@ -137,7 +140,7 @@ func foldMarker(log saved, ago int, block []row) (string, bool) {
 	if log.path == "" {
 		return "", false
 	}
-	first := strings.ReplaceAll(block[0].text, "`", "'")
+	first := strings.ReplaceAll(foldName(block[0]), "`", "'")
 	if js.Len(first) > foldNamed {
 		first = string([]rune(first)[:foldNamed]) + "..."
 	}
@@ -150,6 +153,23 @@ func foldMarker(log saved, ago int, block []row) (string, bool) {
 	cost := 0
 	for _, r := range block {
 		cost += js.Len(r.printed()) + 1
+		if ofLsLong(r) {
+			// Laid out under a header, it prints its size, time and name.
+			cost += len(r.listed.long.size+" "+r.listed.long.time+" "+r.listed.path) - js.Len(r.text)
+		}
 	}
 	return marker, js.Len(marker)+1 < cost
+}
+
+// ofLsLong says whether r is still a whole line of ls -l, which the terminal lays out anew.
+func ofLsLong(r row) bool {
+	return r.listed != nil && r.listed.long != nil && r.text == r.listed.text
+}
+
+// foldName is what a marker names a block by its first row with: the row, or the file a row of ls -l names.
+func foldName(r row) string {
+	if ofLsLong(r) {
+		return r.listed.path
+	}
+	return r.text
 }

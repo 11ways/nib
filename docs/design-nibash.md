@@ -128,9 +128,9 @@ The tool description says plainly:
   and `log`, and `show` and `log` in git's default format) when its output goes to the model: it runs the real git and
   prints each folder of a path list once, a stat row's bar as the exact counts it draws, a diff's lines as rows of the
   files as they are now, and each commit header as one line (short hash, the author's email unless it is the user's own,
-  local date to the minute), the one place its output differs in content;
+  local date to the minute), the one place besides `ls -l` its output differs in content;
 - `find` and `ls` are nib's own the same way for the forms that print one path a line: the real program runs, and each
-  folder of its paths prints once;
+  folder of its paths prints once; for `ls -l`, so does what most rows of its columns share (section 5.4, "ls -l");
 - every other command, and those names in any other position or written as a path (`/usr/bin/grep`), is the real
   program;
 - `type cat` and `command -v cat` name the system program, since that is what runs elsewhere [missing].
@@ -310,6 +310,24 @@ of those the agent saw no line of, and counts the rest.
 - Files are read through the engine: sandbox, roots, named directories and the snapshot store. A line a nib command
   showed whole counts as displayed for `edit`, exactly as after `read`.
 
+**ls -l** (`lslong.go`): of the `ls -l` rows agents read, two thirds of the characters stood before the name, and nearly
+all of them were the same on every row: the mode, the owner twice, the day. So the terminal says once, in a header above
+a run of rows, what more than one of them has and most have (the modes of files and of folders, `owner:group`, the
+day), and names the columns that are left; a row prints its size, time and name, and before them what differs.
+- **A row is read strictly**: the ten characters of the mode, the count, as many names as the options leave (`-g`, `-o`,
+  `-G`), the size, a date in the styles of the C locale, others like it, `long-iso` or `full-iso`, and a name that is
+  there, in the shell's directory, in one the command line names or under the last `FOLDER:` heading. Any other line
+  (`-i`, `-s`, `--time-style=+FORMAT`, `--author`) prints as `ls` wrote it.
+- **Left out**: the padding, a link count of 1, a folder's count, which on many file systems is always 1, and the mode
+  `lrwxrwxrwx`, which every symlink on Linux has. A folder's name ends in `/`, so a row tells its type without a mode; a
+  socket, device or pipe always shows its mode. `total`, `.` and `..` stay: `.` holds the folder's own mode, and all of
+  them and the folders' sizes would save 4% more.
+- **A header prints again** only where one of its own makes the run shorter than going by the one above it, or where more
+  than `headerReach` (3) rows stand between. A run that would not lose `listingSaves` (16) characters stays as it is.
+- It is a form of the terminal's, laid out after the cut and the folds, as the folders of paths are: a record's text is
+  `ls`'s line, so `cut -c1-150`, `head` and `grep` between `ls` and the terminal keep it, and programs, files and the log
+  get `ls`'s own lines. A row numbered with its log line stays whole.
+
 **git-each:** the one nib command without a system program of the name, for workspaces that hold many repositories,
 where agents otherwise write the same `for r in ...; do git -C $r ...; done` loop again and again. It is an own command
 (`renders`) like `git`, classified the same way, so where its output reaches the model each repository's git is nib's
@@ -461,7 +479,8 @@ When the command finishes or its time runs out, the sink is rendered once:
     your previous call showed; log lines 40-54 in LOG]`` where that is shorter (`recall.go`). The shell keeps, per agent
     (the engine session), only hashes of the rows each call showed, a folded row as a break; calls from before the
     agent's last compaction or clear (`Store.Cleared`) never fold, and a restart forgets them. Rows cut at the line
-    limit, listed paths and nib's own rows never fold.
+    limit, listed paths and nib's own rows never fold, but rows of `ls -l` do, by the lines `ls` printed; the marker
+    then names the first one's file.
   - The `find` tool can reuse this pipeline for an `expect`: its complete filtered inventory is saved as one full
     path per line, and its `limit` controls the selection or summary's passages rather than the files searched.
     Without `expect`, or when the models fail or require every file, the engine's folder rollup or bounded page is

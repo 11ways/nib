@@ -321,7 +321,20 @@ program or redirected to a file. `type cat` names the system program.
   `known_hosts`) hidden. The full output stays in the log. A rebase, merge or pull that joins
   incoming commits with the branch's own ends with a note naming the files both sides changed (or none), and one that
   cannot fast-forward with how the branches diverged.
-- **find and ls** print paths grouped by folder.
+- **find and ls** print paths grouped by folder. `ls -l` prints what most of its rows share once, above them, and on a
+  row only what differs:
+
+  ```
+  [size time name; unless shown: files -rw-r--r--, folders drwxr-xr-x, owner me:me, date Dec 22]
+  55412 16:42 bold.woff2
+  -rw------- 497842 16:39 private.png
+  312 Oct 19 10:15 notes.md
+  400 18:16 refs/
+  ```
+
+  A file's link count prints only where it is not 1 (`2 links`), a folder's never, nor a symlink's `lrwxrwxrwx`. A
+  short listing the header would not shorten stays as it is, and a real program, a file and the log get `ls`'s own
+  lines.
 - **git-each ARGS** runs `git ARGS` in every repository below the current directory, each repository's output under a
   `==> NAME <==` header, or as `NAME: LINE` when it is one plain line, so `git-each status -sb` gives a clean
   repository's branch and how far it is ahead or behind on one line, and `git-each log --oneline --branches --not
