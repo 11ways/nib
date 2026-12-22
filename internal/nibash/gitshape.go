@@ -228,8 +228,8 @@ func (s *gitShaper) tidied(text string) bool {
 
 // gitTidier hides what a subcommand changing a repository prints for a person at a terminal: hints, most of which GIT_ADVICE=0 already keeps
 // git from printing, the progress a carriage return writes over, the author date a commit's summary repeats, what ssh says of its own
-// connection (sshChatter), and an unindented line printed already, as ssh repeats a warning for each connection; a ref's update loses the
-// padding that lines it up. Both of git's streams pass it.
+// connection (sshChatter), and a warning printed already, as ssh and git repeat one for each connection; a ref's update loses the padding that
+// lines it up. Both of git's streams pass it.
 type gitTidier struct {
 	mu      sync.Mutex
 	seen    map[string]bool
@@ -243,6 +243,8 @@ var (
 	gitCommitSummary = regexp.MustCompile(`^\[\S+(?: \([^)]*\))? [0-9a-f]{4,64}\] `)
 	// gitRefUpdate is a ref's line in what push and fetch print: its flag, its summary, its source and, unless deleted, its destination.
 	gitRefUpdate = regexp.MustCompile(`^ ([ +\-*!=t]) (\[[^\]]+\]|[0-9a-f]+\.\.\.?[0-9a-f]+) +(\S+)(?: +-> (\S+))?(.*)$`)
+	// repeatedWarning starts a line git or ssh warns with, ssh's starred ones included.
+	repeatedWarning = regexp.MustCompile(`^(?i:warning: |\*\* )`)
 	// sshChatter are the lines ssh prints about its own connection, which say nothing of what git did over it.
 	sshChatter = regexp.MustCompile(`^(?:X11 forwarding request failed on channel \d+|Warning: Permanently added .* to the list of known hosts\.)$`)
 )
@@ -271,8 +273,8 @@ func (t *gitTidier) line(text string) (shown string, keep bool) {
 		}
 		text += m[5]
 	}
-	// An indented line, a commit's summary or an empty one may well come again, for the next commit or as a status's layout.
-	if text != "" && !strings.HasPrefix(text, " ") && !strings.HasPrefix(text, "\t") && !strings.HasPrefix(text, "[") {
+	// Any other line that comes again may be a hook's, whose tests print the same line for each file.
+	if repeatedWarning.MatchString(text) {
 		if t.seen[text] {
 			return "", false
 		}

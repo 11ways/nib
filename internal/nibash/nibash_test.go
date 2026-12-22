@@ -683,3 +683,16 @@ func heldLessonText(t *testing.T, out string) string {
 	}
 	return last
 }
+
+// TestTextWithNULBytesAndExtraCarriageReturnsIsShown runs programs whose output one byte once hid whole.
+func TestTextWithNULBytesAndExtraCarriageReturnsIsShown(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "a\n"})
+	expect(t, f.run(`/usr/bin/printf 'compiling\nodd\0byte\nFAILED\n'`), "compiling\nodd\\0byte\nFAILED\n"+nulNote)
+	expect(t, f.run("/usr/bin/find . -name a.txt -print0"), "./a.txt\\0\n"+nulNote)
+	expect(t, f.run(`/usr/bin/printf 'Error: bad thing\r\r\nnext\r\r\n'`), "Error: bad thing\nnext")
+	for _, data := range []string{`\1\2\3\0\0\0\377\376abc`, `h\0e\0l\0l\0o\0\n\0`} {
+		if out := f.run("/usr/bin/printf '" + data + "'"); !strings.HasPrefix(out, "[binary output, ") {
+			t.Errorf("%s: %q", data, out)
+		}
+	}
+}

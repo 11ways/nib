@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/11ways/nib/internal/decider"
 	"github.com/11ways/nib/internal/engine"
@@ -77,6 +78,8 @@ type sink struct {
 	entries  []entry
 	facts    []func() string
 	detached *rawLog
+	// nul is whether the output as shown has NUL bytes in it, which print as \0.
+	nul bool
 	// tails are the tails of program output at the model's end that left lines out, which render may check.
 	tails []*tailed
 	// held and heldLines are what entries hold; past their limits spill takes the output, whose log logs opens (nil holds everything).
@@ -219,7 +222,8 @@ func plainLines(data []byte) []string {
 	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		line = strings.TrimSuffix(line, "\r")
+		// A line can end in several, as a program writing \r\n through a terminal that adds its own does.
+		line = strings.TrimRight(line, "\r")
 		if at := strings.LastIndex(line, "\r"); at >= 0 {
 			line = line[at+1:]
 		}
@@ -227,6 +231,30 @@ func plainLines(data []byte) []string {
 	}
 	return lines
 }
+
+// binaryOutput is whether output holding NUL bytes is no text: bytes that are no UTF-8, control characters and NULs side by side are no more
+// than a fiftieth of text, and NULs no more than two in five of the names a program such as find -print0 parts with them.
+func binaryOutput(data []byte) bool {
+	odd, nuls, before := 0, 0, false
+	for i := 0; i < len(data); {
+		r, size := utf8.DecodeRune(data[i:])
+		switch {
+		case r == 0:
+			nuls++
+			if before {
+				odd++
+			}
+		case r == utf8.RuneError && size == 1, r < 0x20 && !strings.ContainsRune("\a\b\t\n\v\f\r\x1b", r):
+			odd++
+		}
+		before = r == 0
+		i += size
+	}
+	return odd*50 > len(data) || nuls*5 > len(data)*2
+}
+
+// nulNote says how a NUL byte of a program's output prints.
+const nulNote = `[\0 stands for a NUL byte; "tr '\0' '\n'" prints one piece a line]`
 
 // decision is what a decider and a summarizer need to know about a call besides its output.
 type decision struct {
@@ -421,7 +449,11 @@ func (s *sink) collect(e *engine.Engine, ctx *engine.Context, entries []entry, b
 	for _, en := range entries {
 		if en.record == nil {
 			first := log.newlines + 1
-			if bytes.IndexByte(en.bytes, 0) >= 0 {
+			shown := en.bytes
+			if bytes.IndexByte(shown, 0) >= 0 && !binaryOutput(shown) {
+				shown = bytes.ReplaceAll(shown, []byte{0}, []byte(`\0`))
+				s.nul = true
+			} else if bytes.IndexByte(shown, 0) >= 0 {
 				flushPlain()
 				log.bytes(en.bytes)
 				last := log.newlines
@@ -435,7 +467,7 @@ func (s *sink) collect(e *engine.Engine, ctx *engine.Context, entries []entry, b
 				items = append(items, item{text: fmt.Sprintf("[binary output%s; not shown]", size), plain: true, first: first, last: max(first, last)})
 				continue
 			}
-			for i, line := range plainLines(en.bytes) {
+			for i, line := range plainLines(shown) {
 				plain = append(plain, engine.PlainLine{At: len(plain) + 1, Text: line})
 				plainAt = append(plainAt, first+i)
 				plainListed = append(plainListed, nil)

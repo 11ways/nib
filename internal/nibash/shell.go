@@ -756,6 +756,9 @@ func (c *call) result(reports []string, text string, tail []string, before map[s
 	if text != "" {
 		parts = append(parts, text)
 	}
+	if c.sink != nil && c.sink.nul {
+		parts = append(parts, nulNote)
+	}
 	c.mu.Lock()
 	parts = append(parts, c.system...)
 	if c.waitless != "" {

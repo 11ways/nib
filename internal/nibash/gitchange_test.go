@@ -187,6 +187,18 @@ func TestGitCherryPickLeavesOutTheDateItsSummaryRepeats(t *testing.T) {
 	}
 }
 
+func TestGitKeepsTheLinesAHookPrintsAgain(t *testing.T) {
+	f := gitFixture(t, map[string]string{"a.txt": "a\n"})
+	f.write(".git/hooks/pre-commit", "#!/bin/sh\nfor f in a b c; do echo '---'; echo ok; done\necho '}'; echo '}'\n")
+	if err := os.Chmod(filepath.Join(f.directory, ".git/hooks/pre-commit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write("a.txt", "b\n")
+	if out := f.run("git commit -am change"); strings.Count(out, "---\nok\n") != 3 || !strings.Contains(out, "}\n}\n") {
+		t.Errorf("commit:\n%s", out)
+	}
+}
+
 func TestGitPrintsALineItsSSHRepeatsOnce(t *testing.T) {
 	f := gitFixture(t, map[string]string{"a.txt": "a\n"})
 	warn := filepath.Join(t.TempDir(), "ssh")
