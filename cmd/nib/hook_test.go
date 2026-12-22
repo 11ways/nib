@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,6 +14,9 @@ import (
 // Claude Code starts nib hook twice for every tool call, so it must have answered before the packages it never uses are set up: the runtime
 // tells the order. The test binary links what nib does.
 func TestTheHookAnswersBeforeTheRestOfNibStarts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the hook asks the server through package net there")
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

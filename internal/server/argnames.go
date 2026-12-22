@@ -180,12 +180,12 @@ func fit(tool string, takes []string, args arguments, notes *[]string) error {
 	if len(empty) > 0 {
 		*notes = append(*notes, fmt.Sprintf("[%s empty, so left out]", wasOrWere(empty)))
 	}
-	return leave(tool, takes, args, left, notes)
+	return leave(tool, takes, left, notes)
 }
 
 // leave tells of the arguments left, which the tool lacks: a note says they were left out, but one that may change what a call that acts was
 // meant to do refuses it.
-func leave(tool string, takes []string, args arguments, left map[string]foreign, notes *[]string) error {
+func leave(tool string, takes []string, left map[string]foreign, notes *[]string) error {
 	if len(left) == 0 {
 		return nil
 	}
