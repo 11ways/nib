@@ -145,6 +145,9 @@ The 2048-character test covers this description too.
   does each OpenCode session (section 13).
 - **Calls run in parallel.** No call waits for another; a command past its timeout goes on as a job instead of holding
   anything.
+- **Ending.** SIGTERM, SIGINT and, unless nib's parent had it ignored, SIGHUP end nib as its client's going does: each
+  call that runs is cancelled (the MCP SDK would wait for it), with `server.ErrEnding` as its context's cause, its
+  programs are ended, then the sessions' jobs. A call deaf to that holds nib for 6 seconds at most.
 - **Each call:**
   - re-applies stdin `/dev/null` and the terminal sink as stdout and stderr, so an `exec >file` from an earlier call
     cannot capture later ones [m3];

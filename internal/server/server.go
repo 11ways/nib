@@ -229,6 +229,9 @@ type Server struct {
 	channel *channel
 	// activity is what the server knows of the session's work, which the timers wait on.
 	activity *activity
+	// ending is done once Run was told to end, which end does.
+	ending context.Context
+	end    context.CancelFunc
 }
 
 // originDepth bounds how far up a chain of OpenCode sessions that never called nib a session's start goes to start them first.
@@ -288,6 +291,7 @@ func New(options Options) *Server {
 		e = engine.New()
 	}
 	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity()}
+	s.ending, s.end = context.WithCancel(context.Background())
 	if options.NamesFile != "" && options.Names != nil {
 		s.defined.Automatic(options.NamesFile, options.Names.Base)
 		s.defined.Ignored = engine.Ignored
@@ -789,6 +793,8 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 				return failure(nil, errors.New("arguments must be a JSON object")), nil
 			}
 		}
+		ctx, done := s.untilEnding(ctx)
+		defer done()
 		c := s.open(request)
 		counted := true
 		end := s.state(c.key).usage.begin(c.agent, request.Params.Name, s.isHosted(request.Params.Name), request.Params.Arguments)

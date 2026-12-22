@@ -136,7 +136,7 @@ func main() {
 		options.NamesFile = file
 		table.AddLearned(file)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := signal.NotifyContext(context.Background(), endings()...)
 	defer stop()
 	options.Providers, options.Alerts = startProviders(ctx, specs, directory, options.Sandbox && os.Getenv("NIB_PROVIDERS_SANDBOX") != "1")
 	// nib shape run by a program of the same Claude Code session (another MCP server, a Bash command, a hook) or by one of this server's
@@ -229,6 +229,16 @@ func startProviders(ctx context.Context, specs []providers.Spec, directory strin
 	}
 	wait.Wait()
 	return slices.DeleteFunc(started, func(p *providers.Provider) bool { return p == nil }), slices.DeleteFunc(failed, func(a server.Alert) bool { return a.ID == "" })
+}
+
+// endings are the signals that end nib after the programs it runs, which a signal nib does not take would leave running. The end of the
+// terminal is one, but for a nib whose parent had it ignored, as nohup does.
+func endings() []os.Signal {
+	signals := []os.Signal{syscall.SIGTERM, syscall.SIGINT}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signals
 }
 
 // outlive makes nib take and drop each of signals, so a write past a file size limit fails with EFBIG rather than ending nib mid-write. An

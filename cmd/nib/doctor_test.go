@@ -21,8 +21,16 @@ import (
 	"github.com/11ways/nib/internal/setup"
 )
 
+// serveEnv set to "1" makes this test binary run as nib itself.
+const serveEnv = "NIB_TEST_SERVE"
+
 func TestMain(m *testing.M) {
 	providertest.Serve()
+	if os.Getenv(serveEnv) == "1" {
+		os.Unsetenv(serveEnv)
+		main()
+		return
+	}
 	os.Exit(m.Run())
 }
 
