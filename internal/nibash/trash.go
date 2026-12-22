@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	"mvdan.cc/sh/v3/interp"
+	"github.com/11ways/nib/internal/sh/interp"
 
 	"github.com/11ways/nib/internal/platform"
 	"github.com/11ways/nib/internal/trash"

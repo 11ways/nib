@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/interp"
+	"github.com/11ways/nib/internal/sh/expand"
+	"github.com/11ways/nib/internal/sh/interp"
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/11ways/nib/internal/fallback"

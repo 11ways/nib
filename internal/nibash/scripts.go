@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"mvdan.cc/sh/v3/expand"
+	"github.com/11ways/nib/internal/sh/expand"
 	"mvdan.cc/sh/v3/syntax"
 )
 

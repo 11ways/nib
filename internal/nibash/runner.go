@@ -4,7 +4,7 @@ import (
 	"context"
 	"reflect"
 
-	"mvdan.cc/sh/v3/interp"
+	"github.com/11ways/nib/internal/sh/interp"
 )
 
 // runnerOf is the interpreter a handler runs in: the call's own, or a copy mvdan made for a subshell, a $(...), or a pipeline stage but the

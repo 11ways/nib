@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"mvdan.cc/sh/v3/expand"
+	"github.com/11ways/nib/internal/sh/expand"
 
 	"github.com/11ways/nib/internal/names"
 )

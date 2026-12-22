@@ -7,7 +7,7 @@ import (
 	"io"
 	"strconv"
 
-	"mvdan.cc/sh/v3/interp"
+	"github.com/11ways/nib/internal/sh/interp"
 )
 
 // stopped is what ended a call's shell before its command line did, a directory change whose failure the command left unhandled or a signal:

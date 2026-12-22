@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"mvdan.cc/sh/v3/interp"
+	"github.com/11ways/nib/internal/sh/interp"
 	"mvdan.cc/sh/v3/syntax"
 )
 
