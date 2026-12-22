@@ -279,8 +279,8 @@ func (d *doctor) models(ctx context.Context) {
 		}
 	}
 	size := ""
-	if info, err := os.Stat(choice.Ledger); err == nil {
-		size = fmt.Sprintf(" (%.1f MB)", float64(info.Size())/1e6)
+	if bytes := decider.LedgerSize(choice.Ledger); bytes > 0 {
+		size = fmt.Sprintf(" (%.1f MB)", float64(bytes)/1e6)
 	}
 	d.ok("%s model calls recorded in %s%s; nib stats counts them", grouped(len(events)), d.short(choice.Ledger), size)
 }

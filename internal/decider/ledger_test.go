@@ -2,6 +2,7 @@ package decider
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -149,5 +150,54 @@ func TestTheLedgerIsInTheStateFolderUnlessTurnedOffOrMoved(t *testing.T) {
 	}
 	if events, err := ReadLedger(filepath.Join(t.TempDir(), "none.jsonl")); err != nil || events != nil {
 		t.Fatalf("a missing ledger has no events: %v %v", events, err)
+	}
+}
+
+// A new process learns from the ledger's end which models were refused, and the counts go on, also right after the ledger rolled over.
+func TestWhatTheLedgerTellsGoesOnAcrossARollOver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), LedgerFile)
+	ledger := Ledger{path}
+	refused := Event{Call: CallDecider, Asked: []string{"m"}, Failure: "OpenRouter 403: Key limit exceeded"}
+	if err := os.WriteFile(path, []byte(strings.Repeat("an older line\n", ledgerLimit/14+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	add := func(e Event) {
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		e.Time = time.Now()
+		if err := json.NewEncoder(file).Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(refused)
+	ledger.record(Event{Call: CallSummary, Asked: []string{"s"}, Who: "s"}, time.Now())
+	if info, err := os.Stat(path); err != nil || info.Size() > 1000 {
+		t.Fatalf("the ledger did not roll over: %v %v", info, err)
+	}
+	if size := LedgerSize(path); size < ledgerLimit {
+		t.Errorf("the size tells %d bytes, without what was rolled over", size)
+	}
+	events := ledgered(t, path)
+	if len(events) != 2 || events[0].Who != "" || events[1].Who != "s" {
+		t.Fatalf("events %+v", events)
+	}
+	if silence, ok := Unanswered(events, CallDecider); !ok || silence.Count != 1 {
+		t.Errorf("unanswered: %+v %v", silence, ok)
+	}
+	var s standing
+	s.remember(ledger, []string{"m"}, CallDecider)
+	if troubles := s.Troubles(); len(troubles) != 1 || troubles[0].Why != "OpenRouter 403: Key limit exceeded" {
+		t.Fatalf("a new process remembers %+v", troubles)
+	}
+}
+
+func TestALongCommandIsCutInTheLedger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), LedgerFile)
+	Ledger{path}.record(Event{Call: CallRules, Command: strings.Repeat("é", commandChars+20)}, time.Now())
+	if got, want := ledgered(t, path)[0].Command, strings.Repeat("é", commandChars)+"... (20 more characters)"; got != want {
+		t.Fatalf("%d characters, ending %q", len([]rune(got)), got[len(got)-40:])
 	}
 }

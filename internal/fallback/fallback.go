@@ -3,18 +3,12 @@
 package fallback
 
 import (
-	"bufio"
-	"encoding/json"
-	"errors"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/11ways/nib/internal/platform"
+	"github.com/11ways/nib/internal/statelog"
 )
 
-// File is the log's name in nib's state folder; past Limit bytes it becomes File+".1", replacing the one before.
+// File is the log's name in nib's state folder; past Limit bytes it rolls over.
 const (
 	File  = "fallbacks.jsonl"
 	Limit = 4 << 20
@@ -42,70 +36,13 @@ type Event struct {
 
 // Default is the log NIB_FALLBACK_LOG names: unset, the file in nib's state folder; "off", none.
 func Default(getenv func(string) string) string {
-	switch name := getenv("NIB_FALLBACK_LOG"); name {
-	case "off":
-		return ""
-	case "":
-		if state := platform.StateHome(getenv); state != "" {
-			return filepath.Join(state, "nib", File)
-		}
-		return ""
-	default:
-		return name
-	}
+	return statelog.Path(getenv, "NIB_FALLBACK_LOG", File)
 }
 
-// Record appends events to the log at path, rolling it over past Limit; a log that cannot be written is skipped, as it must never fail a
-// call.
-func Record(path string, events []Event) {
-	if path == "" || len(events) == 0 || os.MkdirAll(filepath.Dir(path), 0o700) != nil {
-		return
-	}
-	if info, err := os.Stat(path); err == nil && info.Size() > Limit {
-		_ = os.Rename(path, path+".1")
-	}
-	var data []byte
-	for _, e := range events {
-		line, err := json.Marshal(e)
-		if err != nil {
-			continue
-		}
-		data = append(append(data, line...), '\n')
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return
-	}
-	// One write keeps lines whole when several nib processes append at once.
-	file.Write(data)
-	file.Close()
-}
+// Record appends events to the log at path, "" for none.
+func Record(path string, events []Event) { statelog.Append(path, Limit, events...) }
 
-// Read is every event in the log at path and the one it rolled over from, oldest first; missing files have none, and a line that is not an
-// event is skipped.
+// Read is every event in the log at path, the part it rolled over from included, oldest first.
 func Read(path string) ([]Event, error) {
-	var events []Event
-	for _, name := range []string{path + ".1", path} {
-		file, err := os.Open(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		lines := bufio.NewScanner(file)
-		lines.Buffer(make([]byte, 0, 64*1024), 1<<20)
-		for lines.Scan() {
-			var e Event
-			if json.Unmarshal(lines.Bytes(), &e) == nil && e.Command != "" {
-				events = append(events, e)
-			}
-		}
-		err = lines.Err()
-		file.Close()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return events, nil
+	return statelog.Read(path, func(e Event) bool { return e.Command != "" })
 }

@@ -1,16 +1,10 @@
 package decider
 
 import (
-	"bufio"
-	"encoding/json"
-	"errors"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
+	"fmt"
 	"time"
 
-	"github.com/11ways/nib/internal/platform"
+	"github.com/11ways/nib/internal/statelog"
 )
 
 // The calls a decider or summarizer makes of a model, as an Observer hears of them and the ledger records them.
@@ -20,11 +14,16 @@ const (
 	CallSummary = "summary"
 )
 
-// LedgerFile is the ledger's name in nib's state folder.
-const LedgerFile = "models.jsonl"
+// LedgerFile is the ledger's name in nib's state folder; past ledgerLimit bytes it rolls over, so it holds the last 8 to 16 MiB, some
+// weeks of busy use. commandChars caps the command an event quotes, which may carry a whole file in a heredoc.
+const (
+	LedgerFile   = "models.jsonl"
+	ledgerLimit  = 8 << 20
+	commandChars = 4000
+)
 
 // Event is one decision, rule verdict or summary as the ledger keeps it: what was asked, who answered, what it cost and what came of it.
-// It holds no program output, only its size and what the model made of it.
+// It holds no program output, only its size and what the model made of it, and no text that looks like a secret (redacted).
 type Event struct {
 	Time time.Time `json:"time"`
 	Call string    `json:"call"`
@@ -70,37 +69,23 @@ type Ledger struct{ path string }
 
 // DefaultLedger is the ledger NIB_DECIDER_LEDGER names: unset, the file in nib's state folder; "off", none.
 func DefaultLedger(getenv func(string) string) string {
-	switch name := getenv("NIB_DECIDER_LEDGER"); name {
-	case "off":
-		return ""
-	case "":
-		if state := platform.StateHome(getenv); state != "" {
-			return filepath.Join(state, "nib", LedgerFile)
-		}
-		return ""
-	default:
-		return name
-	}
+	return statelog.Path(getenv, "NIB_DECIDER_LEDGER", LedgerFile)
 }
 
-// record appends e, stamped with the time now; a ledger that cannot be written is skipped, since it must never fail a call.
+// record appends e, stamped with the time now, without what looks like a secret in the texts it quotes.
 func (l Ledger) record(e Event, started time.Time) {
 	if l.path == "" {
 		return
 	}
 	e.Time = time.Now().UTC()
 	e.Millis = time.Since(started).Milliseconds()
-	data, err := json.Marshal(e)
-	if err != nil || os.MkdirAll(filepath.Dir(l.path), 0o700) != nil {
-		return
+	for _, text := range []*string{&e.Command, &e.Purpose, &e.Expect, &e.Failure} {
+		*text = redacted(*text)
 	}
-	file, err := os.OpenFile(l.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return
+	if command := []rune(e.Command); len(command) > commandChars {
+		e.Command = fmt.Sprintf("%s... (%d more characters)", string(command[:commandChars]), len(command)-commandChars)
 	}
-	// One write per line keeps lines whole when several nib processes append at once.
-	file.Write(append(data, '\n'))
-	file.Close()
+	statelog.Append(l.path, ledgerLimit, e)
 }
 
 // usage puts u's counts into e.
@@ -108,48 +93,19 @@ func (e *Event) usage(u Usage) {
 	e.Requests, e.Cached, e.InputTokens, e.Cost = u.Requests, u.Cached, u.InputTokens, u.Cost
 }
 
-// ReadLedger is every event in the ledger at path, oldest first; a missing file has none, and a line that is not an event is skipped.
-func ReadLedger(path string) ([]Event, error) {
-	file, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	return readEvents(file)
-}
+// isEvent tells an event from any other line of JSON.
+func isEvent(e Event) bool { return e.Call != "" }
+
+// ReadLedger is every event in the ledger at path, the part it rolled over from included, oldest first; a missing file has none.
+func ReadLedger(path string) ([]Event, error) { return statelog.Read(path, isEvent) }
+
+// LedgerSize is how many bytes the ledger at path holds, the part it rolled over from included.
+func LedgerSize(path string) int64 { return statelog.Size(path) }
 
 // tail is the events in the last bytes of the ledger; none when it cannot be read.
 func (l Ledger) tail(bytes int64) []Event {
 	if l.path == "" {
 		return nil
 	}
-	file, err := os.Open(l.path)
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	if info, err := file.Stat(); err != nil || info.Size() > bytes {
-		if _, err := file.Seek(-bytes, io.SeekEnd); err != nil {
-			return nil
-		}
-	}
-	// The line the cut went through is no event, and skipped as such.
-	events, _ := readEvents(file)
-	return events
-}
-
-func readEvents(from io.Reader) ([]Event, error) {
-	var events []Event
-	lines := bufio.NewScanner(from)
-	lines.Buffer(make([]byte, 0, 64*1024), 16<<20)
-	for lines.Scan() {
-		var e Event
-		if json.Unmarshal(lines.Bytes(), &e) == nil && e.Call != "" {
-			events = append(events, e)
-		}
-	}
-	return events, lines.Err()
+	return statelog.Tail(l.path, bytes, isEvent)
 }

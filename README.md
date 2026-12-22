@@ -384,7 +384,19 @@ Every decision, rule verdict and summary is appended as one JSON line to `~/.loc
 the models asked and the one that answered, why others failed, requests, cached answers, input tokens, cost and time,
 the command and its description, and what came of it (windows picked, each rule's score and the ones that refused it,
 the summary's ranges). It holds no program output. `nib stats [--since 7d|12h|DATE] [--limit N]` counts it by call and
-model and lists the latest refusals and close calls; `jq` reads the rest.
+model and lists the latest refusals and close calls; `jq` reads the rest. Past 8 MiB the ledger becomes `models.jsonl.1`,
+replacing the one before, and a new one begins; `nib stats` and `nib doctor` read both.
+
+The command, description, `expect` and failures a line quotes have what looks like a secret replaced by `[redacted]`,
+and a command is cut after 4,000 characters. Taken for a secret are:
+
+- a value of 8 characters or more given to a name that ends in `key`, `token`, `secret`, `password`, `passwd`,
+  `passphrase` or `credentials`, as `NAME=value`, `name: value` or `--name value`, but for a `$VARIABLE`;
+- what follows `Bearer` or `Basic`, the password in a URL, and a PEM private key;
+- a token told by how it begins: `sk-`, `rk_`, `pk_`, `ghp_` and its kin, `github_pat_`, `glpat-`, `xoxb-`, `AKIA`,
+  `ASIA`, `AIza`, `ya29.`, `npm_`, `hf_`, `pypi-`, or a JSON web token;
+- a run of 32 or more letters and digits in both cases with at least 4 digits. A hash or a UUID stays, and so does a
+  secret of any other form.
 
 Every form nib's own commands hand to a real program is counted in `~/.local/state/nib/fallbacks.jsonl`: an option or
 pattern feature `grep`, `sed`, `cut` and the others lack, a `printf` form left to bash, by its reason (`option -P`,
