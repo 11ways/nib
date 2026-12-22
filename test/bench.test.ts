@@ -189,6 +189,11 @@ describe("harness output", () => {
       'corrected: [grep takes paths, a list like ["a.txt"]; path was read that way]',
       "corrected: [after 30 is over its limit of 20, so 20 was used]",
     ])
+    expect(await notes("grep", { pattern: "two", "-i": true, output_mode: "content", type: "txt" })).toEqual([
+      "corrected: [-i was read as ignoreCase, output_mode as mode, nib's names for them]",
+      "corrected: [mode content was read as matches, nib's name for it]",
+      expect.stringMatching(/^corrected: \[grep takes no type \(use glob, like \*\.go\): left out; it takes after, .*\]$/),
+    ])
     expect(await notes("read", { paths: '["a.txt"]' })).toEqual(['corrected: [paths was a string holding a JSON list; it was read as the list ["a.txt"], so send the list itself]'])
     expect(await notes("read", { paths: '["a.txt"]>' })).toEqual(['corrected: [paths was a string holding a JSON list; it was read as the list ["a.txt"], and the tool-call markup after it (">") was dropped, so send the list itself]'])
     const first = await tag()

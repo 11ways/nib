@@ -229,6 +229,8 @@ type Server struct {
 	channel *channel
 	// activity is what the server knows of the session's work, which the timers wait on.
 	activity *activity
+	// takes are the arguments each of nib's own tools takes, by tool; a hosted provider judges its own.
+	takes map[string][]string
 	// ending is done once Run was told to end, which end does.
 	ending context.Context
 	end    context.CancelFunc
@@ -325,18 +327,24 @@ func New(options Options) *Server {
 	// Claude Code loads these into each session and finds the others, a provider's and nibash_status, when a search asks for them; the same
 	// key on the whole server would load them all.
 	always := mcp.Meta{"anthropic/alwaysLoad": true}
-	s.AddTool(&mcp.Tool{Name: "read", Description: readDescription, InputSchema: json.RawMessage(readSchema), Annotations: readOnly, Meta: always}, s.handle(s.read, false))
-	s.AddTool(&mcp.Tool{Name: "grep", Description: grepDescription, InputSchema: json.RawMessage(grepSchema), Annotations: readOnly, Meta: always}, s.handle(s.grep, false))
-	s.AddTool(&mcp.Tool{Name: "find", Description: findDescription, InputSchema: json.RawMessage(findSchema(options.Shell != nil && options.Shell.Expects())), Annotations: readOnly, Meta: always}, s.handle(s.find, false))
-	s.AddTool(&mcp.Tool{Name: "edit", Description: EditDescription, InputSchema: json.RawMessage(editSchema), Annotations: writes, Meta: always}, s.handle(s.edit, true))
-	s.AddTool(&mcp.Tool{Name: "write", Description: writeDescription, InputSchema: json.RawMessage(writeSchema), Annotations: writes, Meta: always}, s.handle(s.write, true))
+	s.takes = map[string][]string{}
+	own := func(tool *mcp.Tool, schema string, run action, writes bool) {
+		tool.InputSchema = json.RawMessage(schema)
+		s.takes[tool.Name] = taken(schema)
+		s.AddTool(tool, s.handle(run, writes))
+	}
+	own(&mcp.Tool{Name: "read", Description: readDescription, Annotations: readOnly, Meta: always}, readSchema, s.read, false)
+	own(&mcp.Tool{Name: "grep", Description: grepDescription, Annotations: readOnly, Meta: always}, grepSchema, s.grep, false)
+	own(&mcp.Tool{Name: "find", Description: findDescription, Annotations: readOnly, Meta: always}, findSchema(options.Shell != nil && options.Shell.Expects()), s.find, false)
+	own(&mcp.Tool{Name: "edit", Description: EditDescription, Annotations: writes, Meta: always}, editSchema, s.edit, true)
+	own(&mcp.Tool{Name: "write", Description: writeDescription, Annotations: writes, Meta: always}, writeSchema, s.write, true)
 	if options.Shell != nil {
-		s.AddTool(&mcp.Tool{Name: "nibash", Description: options.Shell.Description(), InputSchema: json.RawMessage(nibashSchema(options.Shell.Expects())), Annotations: writes, Meta: always}, s.handle(s.nibash, false))
-		s.AddTool(&mcp.Tool{Name: "nibash_status", Description: statusDescription, InputSchema: json.RawMessage(statusSchema), Annotations: readOnly}, s.handle(s.nibashStatus, false))
-		s.AddTool(&mcp.Tool{Name: engine.Skim, Description: skimDescription, InputSchema: json.RawMessage(skimSchema), Annotations: readOnly, Meta: always}, s.handle(s.skim, false))
+		own(&mcp.Tool{Name: "nibash", Description: options.Shell.Description(), Annotations: writes, Meta: always}, nibashSchema(options.Shell.Expects()), s.nibash, false)
+		own(&mcp.Tool{Name: "nibash_status", Description: statusDescription, Annotations: readOnly}, statusSchema, s.nibashStatus, false)
+		own(&mcp.Tool{Name: engine.Skim, Description: skimDescription, Annotations: readOnly, Meta: always}, skimSchema, s.skim, false)
 	}
 	if options.Channel {
-		s.AddTool(&mcp.Tool{Name: timerTool, Description: timerDescription, InputSchema: json.RawMessage(timerSchema), Meta: always}, s.handle(s.timer, false))
+		own(&mcp.Tool{Name: timerTool, Description: timerDescription, Meta: always}, timerSchema, s.timer, false)
 	}
 	for _, p := range options.Providers {
 		for _, tool := range p.Tools {
@@ -816,6 +824,11 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 		}
 		var roots []string
 		result, err := protect(func() (engine.Result, error) {
+			if takes := s.takes[request.Params.Name]; takes != nil {
+				if err := fit(request.Params.Name, takes, args, &notes); err != nil {
+					return engine.Result{}, err
+				}
+			}
 			if s.options.Sandbox || (s.options.ConfirmOutsideRoots && writes) {
 				listed, err := s.roots(ctx, c)
 				if err != nil {
@@ -1033,50 +1046,13 @@ func quoteList(items []string) string {
 	return unescapeHTML(string(data))
 }
 
-var readAliases = []string{"filePath", "file_path", "path", "file"}
-
-// readPaths are tool's paths (read's or skim's), also from arguments in another read tool's shape: a path under another name, with offset
-// (taken as the first line) and limit. A note then shows nib's own shape for the same read.
+// readPaths are tool's paths, read's or skim's.
 func readPaths(tool string, args arguments, notes *[]string) ([]string, error) {
-	if args.has("paths") {
-		return args.list("paths", notes)
+	paths, err := args.list("paths", notes)
+	if err == nil && len(paths) == 0 {
+		err = fmt.Errorf(`%s needs paths, a list like ["src/a.ts", "src/b.ts:120-180"]`, tool)
 	}
-	name := ""
-	for _, key := range readAliases {
-		if value, ok, _ := args.text(key); ok && value != "" {
-			name = key
-			break
-		}
-	}
-	if name == "" {
-		return nil, fmt.Errorf(`%s needs paths, a list like ["src/a.ts", "src/b.ts:120-180"]`, tool)
-	}
-	file, _, _ := args.text(name)
-	offset, _ := args.number("offset", math.MinInt32)
-	limit, _ := args.number("limit", math.MinInt32)
-	start := 1
-	if offset != nil && *offset > 0 {
-		start = *offset
-	}
-	entry := file
-	switch {
-	case limit != nil && *limit > 0:
-		entry = fmt.Sprintf("%s:%d+%d", file, start, *limit)
-	case args.has("offset"):
-		entry = fmt.Sprintf("%s:%d-", file, start)
-	}
-	used := []string{name}
-	for _, key := range []string{"offset", "limit"} {
-		if args.has(key) {
-			used = append(used, key)
-		}
-	}
-	verb := "were"
-	if len(used) == 1 {
-		verb = "was"
-	}
-	*notes = append(*notes, fmt.Sprintf("[%s takes paths, like %s; %s %s read that way]", tool, quoteList([]string{entry}), strings.Join(used, ", "), verb))
-	return []string{entry}, nil
+	return paths, err
 }
 
 // patchText is a patch, also when it arrives as one line of JSON escapes; one line can never be a patch, so that is decoded, with a note.
@@ -1172,18 +1148,9 @@ func (s *Server) grep(ctx *engine.Context, args arguments, notes *[]string, _ *c
 	if !ok || pattern == "" {
 		return engine.Result{}, errors.New("grep needs a pattern")
 	}
-	var paths []string
-	// Other grep tools name a single search root path.
-	if !args.has("paths") {
-		if alias, ok, _ := args.text("path"); ok && alias != "" {
-			*notes = append(*notes, fmt.Sprintf("[grep takes paths, a list like %s; path was read that way]", quoteList([]string{alias})))
-			paths = []string{alias}
-		}
-	}
-	if paths == nil {
-		if paths, err = args.list("paths", notes); err != nil {
-			return engine.Result{}, err
-		}
+	paths, err := args.list("paths", notes)
+	if err != nil {
+		return engine.Result{}, err
 	}
 	glob, err := args.globs(notes)
 	if err != nil {

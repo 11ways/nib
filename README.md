@@ -106,9 +106,12 @@ hooks matching `Edit|Write` only run for them when they also match `mcp__nib__.*
 | `skim` | `paths[]`, `expect` | Reads long files (logs, test reports) for what `expect` asks, without edit anchors. |
 | `timer` | optional `message`, `every`, `idle`, `once`, `cancel` | Only with nib's channel, and only for the main agent: sends it `message` later. |
 
-`skim` is offered only with nibash. Tool arguments are lenient: numbers as strings, another tool's argument names
-(`file_path`, `offset`, `limit`), and JSON lists sent as strings are accepted with a note. No reply is written over 8 MiB: a larger
-one becomes an error for its call, since Claude Code drops a stdio server that writes 16 MiB without a line break.
+`skim` is offered only with nibash. Tool arguments are lenient: numbers as strings and JSON lists sent as strings are
+accepted with a note, and so is an argument under another tool's name that can mean one thing here (`path` for `paths`,
+`offset` and `limit` as the line range of the one file read, `context` as `before` and `after`, `-i`, `output_mode`).
+Any other name is told: a note says it was left out, and a call that edits, writes or runs something is refused where
+the argument may have asked for less than the call does. No reply is written over 8 MiB: a larger one becomes an error
+for its call, since Claude Code drops a stdio server that writes 16 MiB without a line break.
 
 ### read
 

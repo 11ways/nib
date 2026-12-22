@@ -675,6 +675,12 @@ it, naming the file. `rules.go` checks a parsed call before anything runs, backg
 Apart from the display form of paths, `read`, `grep`, `find`, `edit` and `write` behave as before, and their
 descriptions do not change.
 
+- **Argument names** (`internal/server/argnames.go`): a tool's schema is the one list of what it takes. A name it lacks is
+  compared without case, dashes and underscores, then looked up among the names other tools have for the same thing; one
+  with a single meaning is read as that, with a note. The rest are named, never dropped untold: `read`, `grep`, `find`,
+  `skim` and `nibash_status` answer with a note, while `edit`, `write`, `nibash` and `timer` refuse the call unless it
+  does the same without the argument (`description` on an edit, or a value of `false`). A hosted provider judges its own.
+
 ## 8. Setup and the hook
 
 nib owns the shell, so the 780-line shell-parsing hook goes away.

@@ -168,12 +168,13 @@ const FAILURE_CHARS = 300
  */
 export const NOTE_PATTERNS: { kind: Note["kind"]; pattern: RegExp }[] = [
   { kind: "corrected", pattern: /^\[read takes paths, like .*\]$/gm },
-  { kind: "corrected", pattern: /^\[grep takes paths, a list like .*\]$/gm },
+  { kind: "corrected", pattern: /^\[(?:grep|find) takes paths, a list like .*\]$/gm },
   { kind: "corrected", pattern: /^\[\S+ \d+ is over its limit of \d+, so \d+ was used\]$/gm },
   { kind: "corrected", pattern: /^The - rows matched the file, so the edit was applied;.*$/gm },
   { kind: "corrected", pattern: /^\[\w+ was a string holding a JSON list;.*\]$/gm },
   { kind: "corrected", pattern: /^\[the patch came as one line with escaped line breaks.*\]$/gm },
-  { kind: "corrected", pattern: /^\[mode \S+ was read as \S+, nib's name for it\]$/gm },
+  { kind: "corrected", pattern: /^\[\S+(?: \S+)? was read as .*, nib's names? for (?:it|them)\]$/gm },
+  { kind: "corrected", pattern: /^\[\w+ takes no .*: left out; it takes .*\]$/gm },
   { kind: "corrected", pattern: /^PUT \S+ was read as PUT \S+; a range is written N\.=M, with a dot\.$/gm },
   { kind: "warned", pattern: /^Recovered (by remapping stale line numbers|from a stale tag).*$/gm },
   { kind: "warned", pattern: /^Tag #[0-9A-F]{4} was never issued for this file;.*$/gm },
