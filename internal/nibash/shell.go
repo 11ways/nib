@@ -341,6 +341,8 @@ type call struct {
 	system []string
 	// trashed are the absolute paths the call's deleting commands moved to the trash, in order, and deleted those they deleted instead.
 	trashed, deleted []string
+	// gone is whether a program ran the system's rm, whose files are in no trash.
+	gone bool
 	// rows carries the rows nib's own writers send in band through a pipe a nib command reads as bytes.
 	rows *rowBand
 	// piped are the row commands whose output went through a real program to the model, which an agent is told of once.

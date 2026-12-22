@@ -305,3 +305,73 @@ func sameLines(a, b string) bool {
 	}
 	return slices.Equal(lines(a), lines(b))
 }
+
+// TestWhatXargsAndFindDeleteWithRmGoesToTheTrash runs rm through the two programs that mostly run it on a command line, and forms that only
+// the system's rm sees, which the closing note names.
+func TestWhatXargsAndFindDeleteWithRmGoesToTheTrash(t *testing.T) {
+	files := map[string]string{}
+	for _, name := range []string{"a.o", "b.o", "c d.o", "e.o", "sub/f.o", "sub/g.o", "keep.c", "x/y/z.tmp", "n1", "n2", "n3", "w1", "w2", "w3"} {
+		files[name] = name + "\n"
+	}
+	f := newFixture(t, files)
+	gone := func(names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if _, err := os.Lstat(filepath.Join(f.directory, name)); err == nil {
+				t.Errorf("%s is still there", name)
+			}
+		}
+	}
+	trashed := func(command string, names ...string) {
+		t.Helper()
+		out := f.run(command)
+		if !strings.Contains(out, "trash restore") {
+			t.Errorf("%s: %q", command, out)
+		}
+		gone(names...)
+		for _, name := range names {
+			if back := f.run("trash restore '" + name + "'"); !strings.HasPrefix(back, "restored ") {
+				t.Errorf("%s: %s is not in the trash: %q", command, name, back)
+			}
+		}
+	}
+	trashed("ls *.o | grep -v ' ' | xargs rm -f", "a.o", "b.o", "e.o")
+	trashed("find . -name '*.o' -print0 | xargs -0 -n 1 rm", "a.o", "b.o", "c d.o", "e.o", "sub/f.o", "sub/g.o")
+	trashed("ls a.o b.o | xargs -I{} -P4 rm ./{}", "a.o", "b.o")
+	trashed("find sub -name '*.o' -exec rm {} +", "sub/f.o", "sub/g.o")
+	trashed("find . -name '*.o' -exec rm -f {} ';'", "a.o", "b.o", "c d.o", "e.o", "sub/f.o", "sub/g.o")
+	trashed("find x -type d -name y -exec rm -rf {} +", "x/y")
+	notes := regexp.MustCompile(`\n\[(in the trash|moved to|exit).*`)
+	expect(t, notes.ReplaceAllString(f.run("printf 'n1 missing n2' | xargs rm; echo $?"), ""), "rm: cannot remove 'missing': No such file or directory\n123")
+	expect(t, notes.ReplaceAllString(f.run("printf 'n3' | xargs rm -v; echo $?; true | xargs -r rm; echo $?"), ""), "removed 'n3'\n0\n0")
+	gone("n1", "n2", "n3")
+	note := "[a program ran the system's rm: what that deleted is gone, not in the trash; nibash's own rm, on the command line itself, moves files there]"
+	expect(t, f.run("bash -c 'cd . && rm w1'"), note)
+	expect(t, f.run("timeout 5 rm w2"), note)
+	expect(t, f.run("echo w3 | xargs -t rm 2>/dev/null"), note)
+	gone("w1", "w2", "w3")
+	if out := f.run("bash -c 'echo rm x'; echo keep.c | xargs grep keep"); strings.Contains(out, "system's rm") {
+		t.Errorf("nothing was deleted: %q", out)
+	}
+}
+
+func TestFindDeletesTheFoldersItsDeletesLeaveEmpty(t *testing.T) {
+	f := newFixture(t, map[string]string{"t/full/x": "x\n"})
+	if err := os.MkdirAll(filepath.Join(f.directory, "t/a/b/c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notes := regexp.MustCompile(`\n\[(in the trash|moved to).*`)
+	expect(t, notes.ReplaceAllString(f.run("find t -mindepth 1 -type d -empty -print -delete; find t | sort"), ""), "t/a/b/c\nt/a/b\nt/a\nt\nt/full\nt/full/x")
+}
+
+func TestGitCleanReadsThePatternOfItsExcludeOption(t *testing.T) {
+	f := newFixture(t, map[string]string{"nose": "n\n", "quiet": "q\n", "junk": "j\n"})
+	f.git("init", "-q")
+	out := f.run("git clean -fdx -enose -e quiet; git clean -fdxqenose")
+	if !strings.HasPrefix(out, "Removing junk\n[") || !strings.Contains(out, "trash") {
+		t.Fatalf("got %q", out)
+	}
+	if out := f.run("trash restore junk quiet; ls"); out != "restored 'junk'\nrestored 'quiet'\njunk\nnose\nquiet" {
+		t.Fatalf("got %q", out)
+	}
+}

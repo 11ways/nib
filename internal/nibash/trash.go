@@ -24,8 +24,9 @@ import (
 	"github.com/11ways/nib/internal/trash"
 )
 
-// trashing runs the commands that delete files, rm, unlink, git rm, git clean and find -delete, so that what they delete goes to the trash,
-// and nibash's trash list and trash restore; handled is false for every other command, and for those forms that delete nothing.
+// trashing runs the commands that delete files, rm, unlink, git rm, git clean, find -delete and rm through find or xargs, so that what they
+// delete goes to the trash, and nibash's trash list and trash restore; handled is false for every other command, and for those forms that
+// delete nothing.
 func (c *call) trashing(ctx context.Context, mode, name string, args []string) (handled bool, err error) {
 	switch filepath.Base(name) {
 	case "rm":
@@ -42,8 +43,16 @@ func (c *call) trashing(ctx context.Context, mode, name string, args []string) (
 		if slices.Contains(args[1:], "-delete") {
 			return c.findDelete(ctx, name, args)
 		}
+		handled, err = c.deletesThrough(ctx, name, args)
+	case "xargs":
+		handled, err = c.deletesThrough(ctx, name, args)
 	}
-	return false, nil
+	if !handled && c.removesForGood(ctx, name, args[1:]) {
+		c.mu.Lock()
+		c.gone = true
+		c.mu.Unlock()
+	}
+	return handled, err
 }
 
 func statusError(status int) error {
@@ -94,7 +103,7 @@ const deletedLesson = "deleted, not in the trash, as a memory filesystem held it
 // trashNote is the closing note of a call that trashed or deleted paths, "" when it did neither.
 func (c *call) trashNote() string {
 	c.mu.Lock()
-	trashed, deleted := slices.Clone(c.trashed), slices.Clone(c.deleted)
+	trashed, deleted, gone := slices.Clone(c.trashed), slices.Clone(c.deleted), c.gone
 	c.mu.Unlock()
 	what := func(paths []string) string {
 		if len(paths) > 3 {
@@ -120,6 +129,9 @@ func (c *call) trashNote() string {
 		notes = append(notes, "["+fmt.Sprintf(deletedLesson, what(deleted))+"]")
 	default:
 		notes = append(notes, "[deleted: "+what(deleted)+"]")
+	}
+	if gone {
+		notes = append(notes, "[a program ran the system's rm: what that deleted is gone, not in the trash; nibash's own rm, on the command line itself, moves files there]")
 	}
 	return strings.Join(notes, "\n")
 }
@@ -257,10 +269,18 @@ var rmLong = []string{"dir", "force", "interactive", "one-file-system", "no-pres
 // rm is coreutils' rm, except that what it removes goes to the trash: the same options, messages, prompts and exit status, and an option
 // it would take that nibash's does not, --no-preserve-root, refused rather than run.
 func (c *call) rm(ctx context.Context, args []string) int {
+	if stdin := interp.HandlerCtx(ctx).Stdin; stdin != nil {
+		return c.rmReading(ctx, args, stdin)
+	}
+	return c.rmReading(ctx, args, nil)
+}
+
+// rmReading is rm with the answers to its questions read from stdin, nil for none.
+func (c *call) rmReading(ctx context.Context, args []string, stdin io.Reader) int {
 	hc := interp.HandlerCtx(ctx)
 	r := &rmRun{call: c, argv0: args[0], stdout: hc.Stdout, stderr: hc.Stderr, directory: hc.Dir}
-	if hc.Stdin != nil {
-		r.answers = bufio.NewReader(hc.Stdin)
+	if stdin != nil {
+		r.answers = bufio.NewReader(stdin)
 	}
 	try := func() int {
 		fmt.Fprintf(r.stderr, "Try '%s --help' for more information.\n", r.argv0)
@@ -823,37 +843,62 @@ func statusOf(err error) int {
 	return 1
 }
 
-// gitFlag is whether the words before "--" hold the long option or a bundle of short ones with the letter.
+// gitFlag is whether the words before "--" hold the long option or a bundle of short ones with the letter. The one short option of git clean
+// and git rm with a value is clean's -e, whose value is the rest of its word, or the next one.
 func gitFlag(words []string, long string, short byte) bool {
-	for _, w := range words {
+	for i := 0; i < len(words); i++ {
+		w := words[i]
 		if w == "--" {
 			return false
 		}
-		if w == long || short != 0 && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.IndexByte(w[1:], short) >= 0 {
+		if w == long {
 			return true
+		}
+		flags, value, excludes := shortFlags(w)
+		if short != 0 && strings.IndexByte(flags, short) >= 0 {
+			return true
+		}
+		if excludes && value == "" || w == "--exclude" {
+			i++
 		}
 	}
 	return false
 }
 
+// shortFlags are the letters of a bundle of short options before an -e, whose pattern is value when the word goes on; "" for any other word.
+func shortFlags(word string) (flags, value string, excludes bool) {
+	if !strings.HasPrefix(word, "-") || strings.HasPrefix(word, "--") {
+		return "", "", false
+	}
+	return strings.Cut(word[1:], "e")
+}
+
 // withoutQuiet are the words with -q and --quiet left out, so a dry run lists what the real one removes.
 func withoutQuiet(words []string) []string {
 	var kept []string
-	ended := false
-	for _, w := range words {
-		switch {
-		case ended:
-		case w == "--":
-			ended = true
-		case w == "--quiet" || w == "-q":
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if w == "--" {
+			return append(kept, words[i:]...)
+		}
+		if w == "--quiet" {
 			continue
-		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "q"):
-			w = strings.ReplaceAll(w, "q", "")
+		}
+		flags, value, excludes := shortFlags(w)
+		if strings.Contains(flags, "q") {
+			w = "-" + strings.ReplaceAll(flags, "q", "")
+			if excludes {
+				w += "e" + value
+			}
 			if w == "-" {
 				continue
 			}
 		}
 		kept = append(kept, w)
+		if (excludes && value == "" || w == "--exclude") && i+1 < len(words) {
+			i++
+			kept = append(kept, words[i])
+		}
 	}
 	return kept
 }
@@ -1003,20 +1048,48 @@ func (c *call) findDelete(ctx context.Context, name string, args []string) (bool
 	}
 	argv[0] = name
 	hc := interp.HandlerCtx(ctx)
-	out, status := c.capture(ctx, argv, hc.Stderr)
 	utf := utf8Locale(hc)
-	text := string(out)
+	out, status := c.capture(ctx, argv, hc.Stderr)
+	deleted, failed := c.deleteMarked(hc, name, string(out), marker, utf, nil)
+	// A folder is empty for find once it deleted what the folder held, which the run that only printed the paths did not see: it looks again
+	// until nothing more goes.
+	printed := map[string]bool{}
+	for deleted && slices.Contains(expression, "-empty") {
+		for _, line := range strings.SplitAfter(string(out), "\n") {
+			printed[line] = true
+		}
+		out, _ = c.capture(ctx, argv, io.Discard)
+		var more bool
+		deleted, more = c.deleteMarked(hc, name, string(out), marker, utf, printed)
+		failed = failed || more
+	}
+	if failed {
+		status = max(status, 1)
+	}
+	return true, statusError(status)
+}
+
+// deleteMarked moves each path find printed behind marker to the trash and prints the rest of text but for the lines printed holds; deleted is
+// whether any went, failed whether one could not.
+func (c *call) deleteMarked(hc interp.HandlerContext, name, text, marker string, utf bool, printed map[string]bool) (deleted, failed bool) {
+	show := func(text string) {
+		for _, line := range strings.SplitAfter(text, "\n") {
+			if !printed[line] {
+				_, _ = io.WriteString(hc.Stdout, line)
+			}
+		}
+	}
 	for {
 		at := strings.Index(text, marker)
 		if at < 0 {
-			io.WriteString(hc.Stdout, text)
-			break
+			show(text)
+			return deleted, failed
 		}
-		io.WriteString(hc.Stdout, text[:at])
+		show(text[:at])
 		text = text[at+len(marker):]
 		end := strings.IndexByte(text, 0)
 		if end < 0 {
-			break
+			return deleted, failed
 		}
 		shown := text[:end]
 		text = text[end+1:]
@@ -1032,11 +1105,13 @@ func (c *call) findDelete(ctx context.Context, name string, args []string) (bool
 			err = syscall.ENOTEMPTY
 		case err == nil:
 			err = c.trashOne(path)
+			deleted = deleted || err == nil
 		}
 		if err != nil {
-			fmt.Fprintf(hc.Stderr, "%s: cannot delete %s: %s\n", name, quoteLocale(shown, utf), errText(err))
-			status = max(status, 1)
+			if printed == nil {
+				fmt.Fprintf(hc.Stderr, "%s: cannot delete %s: %s\n", name, quoteLocale(shown, utf), errText(err))
+			}
+			failed = true
 		}
 	}
-	return true, statusError(status)
 }
