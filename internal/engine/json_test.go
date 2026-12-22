@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -19,7 +20,7 @@ func TestJSONProblemNamesTheFirstFlawAndItsLine(t *testing.T) {
 		}
 	}
 	// Only a .json file that was sound, or is new, gets a warning.
-	ctx := &Context{Session: "s"}
+	ctx := &Context{Ctx: context.Background(), Session: "s"}
 	store := New().Store
 	if got := dataWarnings(ctx, store, "en.json", []string{`{"a": 1}`}, []string{`{"a": 1, "a": 2}`}); len(got) != 1 {
 		t.Fatalf("got %v", got)
@@ -33,7 +34,7 @@ func TestJSONProblemNamesTheFirstFlawAndItsLine(t *testing.T) {
 }
 
 func TestYAMLAndTOMLAreCheckedByTheirGrammars(t *testing.T) {
-	ctx := &Context{Session: "s"}
+	ctx := &Context{Ctx: context.Background(), Session: "s"}
 	store := New().Store
 	if got := dataWarnings(ctx, store, "ci.yml", []string{"a:", "  - 1"}, []string{"a:", "  - 1", "b: [c"}); len(got) != 1 || got[0] != "The file is not valid YAML now: line 3 holds its first error." {
 		t.Fatalf("got %v", got)

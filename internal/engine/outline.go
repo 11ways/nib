@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -348,14 +349,14 @@ func blockRange(lines []string, line int, data bool) (int, error) {
 
 // resolveBlocks gives block edits their resolved end: a block replace or cut spans the whole block, a block insert goes after it. In a
 // language nib has a grammar for, the syntax tree says where the block ends; in any other file, indentation does.
-func resolveBlocks(path string, edits []snapshots.LineEdit, lines []string) ([]snapshots.LineEdit, error) {
+func resolveBlocks(ctx context.Context, path string, edits []snapshots.LineEdit, lines []string) ([]snapshots.LineEdit, error) {
 	resolved := make([]snapshots.LineEdit, len(edits))
 	for i, edit := range edits {
 		if !edit.Block {
 			resolved[i] = edit
 			continue
 		}
-		end, err := syntax.Block(path, []byte(strings.Join(lines, "\n")), edit.Start)
+		end, err := syntax.Block(ctx, path, []byte(strings.Join(lines, "\n")), edit.Start)
 		switch {
 		case errors.Is(err, syntax.ErrNoGrammar):
 			end, err = blockRange(lines, edit.Start, syntax.DataFormat(path))

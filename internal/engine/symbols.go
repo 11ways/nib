@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -20,7 +21,7 @@ var templateTag = regexp.MustCompile(`\{%-?\s*(/?)(block|snippet)\b\s*(?:"([^"]*
 // symbolRanges are the lines of each declaration of symbol in lines, as the file's syntax tree has them (Outer.inner names inner declared
 // in Outer); a Hawkeye template's are its blocks and snippets, and a Markdown heading's its section. A file nib has no grammar for, or a
 // declaration that did not parse cleanly, is refused rather than guessed at.
-func symbolRanges(display string, lines []string, symbol string) ([]lineRange, error) {
+func symbolRanges(ctx context.Context, display string, lines []string, symbol string) ([]lineRange, error) {
 	if strings.HasPrefix(symbol, "#") {
 		return headingRanges(display, lines, symbol)
 	}
@@ -31,9 +32,12 @@ func symbolRanges(display string, lines []string, symbol string) ([]lineRange, e
 		}
 		return templateRanges(display, lines, symbol)
 	}
-	found, err := syntax.Find(display, []byte(strings.Join(lines, "\n")), symbol)
+	found, err := syntax.Find(ctx, display, []byte(strings.Join(lines, "\n")), symbol)
 	if errors.Is(err, syntax.ErrNoGrammar) {
 		return nil, fmt.Errorf("%s: nib reads declarations by parsing and has no grammar for %s files; grep %s instead", display, filepath.Ext(display), names[len(names)-1])
+	}
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v; grep %s instead", display, err, names[len(names)-1])

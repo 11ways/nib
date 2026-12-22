@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -159,7 +160,7 @@ public class Foo<T extends Bar> extends Base implements Map.Entry<String, java.u
     }
 }
 `
-	found, err := Inspect("Foo.java", []byte(src))
+	found, err := Inspect(context.Background(), "Foo.java", []byte(src))
 	if err != nil || found.ErrorLine != 0 || !found.Types || !found.TopLevel {
 		t.Fatalf("%+v %v", found, err)
 	}
@@ -176,11 +177,11 @@ public class Foo<T extends Bar> extends Base implements Map.Entry<String, java.u
 	if !found.Implicit["String"] || found.Implicit["List"] {
 		t.Error("java.lang is implicit, java.util is not")
 	}
-	broken, err := Inspect("Foo.java", []byte("class Foo {\n  void f( {\n}\n"))
+	broken, err := Inspect(context.Background(), "Foo.java", []byte("class Foo {\n  void f( {\n}\n"))
 	if err != nil || broken.ErrorLine == 0 {
 		t.Errorf("a parse error: %+v %v", broken, err)
 	}
-	kotlin, err := Inspect("A.kt", []byte("class A\n"))
+	kotlin, err := Inspect(context.Background(), "A.kt", []byte("class A\n"))
 	if err != nil || kotlin.Types {
 		t.Errorf("kotlin names are not told apart: %+v %v", kotlin, err)
 	}

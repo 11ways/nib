@@ -1,9 +1,12 @@
 package syntax
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	grammarruntime "github.com/odvcencio/gotreesitter/grammars/runtime"
 )
@@ -429,7 +432,7 @@ func TestFindDeclarations(t *testing.T) {
 		{"f.js", falsePos2, "render", "ERR nib found no declaration of render"},
 		{"f.js", falsePos2, "View.init", "2-4"},
 	} {
-		found, err := Find(c.file, []byte(strings.TrimPrefix(c.src, "\n")), c.symbol)
+		found, err := Find(context.Background(), c.file, []byte(strings.TrimPrefix(c.src, "\n")), c.symbol)
 		var got []string
 		if err != nil {
 			got = append(got, "ERR "+err.Error())
@@ -446,23 +449,23 @@ func TestFindDeclarations(t *testing.T) {
 func TestFindInZigAndWhatItRefuses(t *testing.T) {
 	zig := "/// A repository.\npub const Repo = struct {\n    store: Store,\n\n    pub fn add(self: *Repo, v: u32) !void {\n        const local = v;\n        _ = local;\n    }\n};\n\nfn helper() void {}\n"
 	for symbol, want := range map[string]string{"Repo": "1-9", "Repo.add": "5-8", "store": "3-3", "helper": "11-11"} {
-		found, err := Find("a.zig", []byte(zig), symbol)
+		found, err := Find(context.Background(), "a.zig", []byte(zig), symbol)
 		if err != nil || len(found) != 1 || fmt.Sprintf("%d-%d", found[0].Start, found[0].End) != want {
 			t.Errorf("%s: got %v %v, want %s", symbol, found, err, want)
 		}
 	}
-	if _, err := Find("a.zig", []byte(zig), "local"); err == nil {
+	if _, err := Find(context.Background(), "a.zig", []byte(zig), "local"); err == nil {
 		t.Error("a local is not a declaration")
 	}
-	if _, err := Find("notes.md", []byte("# Title\n"), "Title"); err != ErrNoGrammar {
+	if _, err := Find(context.Background(), "notes.md", []byte("# Title\n"), "Title"); err != ErrNoGrammar {
 		t.Errorf("a file without a grammar is refused, got %v", err)
 	}
 	// A declaration whose lines did not parse is refused with its line; a name the file lacks, past a parse error, may still be there.
 	broken := "class A {\n  void ok() {}\n  void bad( {\n  }\n}\n"
-	if _, err := Find("A.java", []byte(broken), "bad"); err == nil || !strings.Contains(err.Error(), "did not parse cleanly") {
+	if _, err := Find(context.Background(), "A.java", []byte(broken), "bad"); err == nil || !strings.Contains(err.Error(), "did not parse cleanly") {
 		t.Errorf("got %v", err)
 	}
-	if _, err := Find("A.java", []byte(broken), "missing"); err == nil || !strings.Contains(err.Error(), "so it may be there") {
+	if _, err := Find(context.Background(), "A.java", []byte(broken), "missing"); err == nil || !strings.Contains(err.Error(), "so it may be there") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -487,7 +490,7 @@ func TestBlockEndsWhereTheTreeSays(t *testing.T) {
 		{"Two.java", java2, 3, "ERR " + ErrNotABlock.Error()},
 		{"x.md", "# a\n", 1, "ERR " + ErrNoGrammar.Error()},
 	} {
-		end, err := Block(c.file, []byte(strings.TrimPrefix(c.src, "\n")), c.line)
+		end, err := Block(context.Background(), c.file, []byte(strings.TrimPrefix(c.src, "\n")), c.line)
 		got := fmt.Sprint(end)
 		if err != nil {
 			got = "ERR " + err.Error()
@@ -510,16 +513,16 @@ func TestDataFormatsParseOnlyForTheEditCheck(t *testing.T) {
 		{"a.toml", "[a]\nb = 1\nc = \"x\"\n", "[a]\nb = 1\nc = \"x\n", 3},
 		{"a.toml", "[a]\nb = [1, 2]\nd = 2\n", "[a]\nb = [1, 2\nd = 2\n", 2},
 	} {
-		if found, err := Inspect(c.file, []byte(c.good)); err != nil || found.ErrorLine != 0 || found.Types {
+		if found, err := Inspect(context.Background(), c.file, []byte(c.good)); err != nil || found.ErrorLine != 0 || found.Types {
 			t.Errorf("%s: got %+v %v", c.file, found, err)
 		}
-		if found, err := Inspect(c.file, []byte(c.bad)); err != nil || found.ErrorLine != c.line {
+		if found, err := Inspect(context.Background(), c.file, []byte(c.bad)); err != nil || found.ErrorLine != c.line {
 			t.Errorf("%s %q: got error line %d %v, want %d", c.file, c.bad, found.ErrorLine, err, c.line)
 		}
-		if _, err := Find(c.file, []byte(c.good), "a"); err != ErrNoGrammar {
+		if _, err := Find(context.Background(), c.file, []byte(c.good), "a"); err != ErrNoGrammar {
 			t.Errorf("%s: a data format declares nothing, got %v", c.file, err)
 		}
-		if _, err := Block(c.file, []byte(c.good), 1); err != ErrNoGrammar {
+		if _, err := Block(context.Background(), c.file, []byte(c.good), 1); err != ErrNoGrammar {
 			t.Errorf("%s: a data format's blocks are the indentation rule's, got %v", c.file, err)
 		}
 	}
@@ -530,11 +533,47 @@ func TestDataFormatsParseOnlyForTheEditCheck(t *testing.T) {
 
 func TestAtMostTwoGrammarsStayDecoded(t *testing.T) {
 	for _, file := range []string{"a.go", "a.py", "a.zig", "A.java"} {
-		if _, err := Find(file, []byte("x\n"), "x"); err == ErrNoGrammar {
+		if _, err := Find(context.Background(), file, []byte("x\n"), "x"); err == ErrNoGrammar {
 			t.Fatal(err)
 		}
 	}
 	if loaded, limit := grammarruntime.EmbeddedLanguageCacheStats(); loaded > 2 || limit != 2 {
 		t.Fatalf("%d grammars decoded, limit %d", loaded, limit)
+	}
+}
+
+// byteTable is sound C whose parse grows with the square of its length: 6 KB of it took 8 s, twice that 97 s.
+func byteTable(rows int) []byte {
+	return []byte("static const unsigned char b[] = {\n" + strings.Repeat("  0x89, 0x50, 0x4e, 0x47,\n", rows) + "};\n\nint get(int i) {\n  return b[i];\n}\n")
+}
+
+func TestAParseThatTakesTooLongIsGivenUp(t *testing.T) {
+	src := byteTable(500)
+	for name, ask := range map[string]func(context.Context) error{
+		"Find":    func(ctx context.Context) error { _, err := Find(ctx, "a.c", src, "get"); return err },
+		"Block":   func(ctx context.Context) error { _, err := Block(ctx, "a.c", src, 504); return err },
+		"Inspect": func(ctx context.Context) error { _, err := Inspect(ctx, "a.c", src); return err },
+	} {
+		started := time.Now()
+		err := ask(context.Background())
+		var unfinished *Unfinished
+		if !errors.As(err, &unfinished) || !strings.Contains(err.Error(), "the C parser did not finish this file in 700ms") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if took := time.Since(started); took > 5*time.Second {
+			t.Errorf("%s took %s", name, took)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := Find(ctx, "a.c", src, "get"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a cancelled parse: %v", err)
+	}
+	if took := time.Since(started); took > 400*time.Millisecond {
+		t.Errorf("a cancelled parse went on for %s", took)
+	}
+	if found, err := Find(context.Background(), "a.c", byteTable(4), "get"); err != nil || len(found) != 1 || found[0] != (Range{8, 10}) {
+		t.Errorf("a short table: %v %v", found, err)
 	}
 }

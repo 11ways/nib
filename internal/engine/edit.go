@@ -1817,7 +1817,10 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 		}
 	}
 	lessons := append(append(writtenLessons(r.edits), oldRowsLesson(r.edits)...), subs.lessons...)
-	requested, err := resolveBlocks(t.canonical, quotes.edits, basis.Lines)
+	requested, err := resolveBlocks(ctx.Ctx, t.canonical, quotes.edits, basis.Lines)
+	if ctx.aborted() != nil {
+		return nil, ctx.aborted()
+	}
 	if err == nil {
 		requested, err = orderEdits(requested)
 	}

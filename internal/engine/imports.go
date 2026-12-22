@@ -176,17 +176,20 @@ func codeWarnings(ctx *Context, store *snapshots.Store, t *target, before *text,
 		}
 		return nil
 	}
-	after, err := syntax.Inspect(t.canonical, []byte(body))
-	if err != nil {
+	if store.Taught(ctx.Session, uncheckedSlow+t.canonical) {
 		return nil
+	}
+	after, err := syntax.Inspect(ctx.Ctx, t.canonical, []byte(body))
+	if err != nil {
+		return slowWarning(ctx, store, t.canonical, "Edits to this file get no syntax or import checks", err)
 	}
 	if after.ErrorLine > 0 {
 		if bracketed {
 			return nil
 		}
-		earlier, err := syntax.Inspect(t.canonical, []byte(before.body))
+		earlier, err := syntax.Inspect(ctx.Ctx, t.canonical, []byte(before.body))
 		if err != nil {
-			return nil
+			return slowWarning(ctx, store, t.canonical, "Edits to this file get no syntax or import checks", err)
 		}
 		if earlier.ErrorLine > 0 {
 			if store.Teach(ctx.Session, "unchecked-broken:"+t.canonical) {
@@ -287,6 +290,19 @@ func codeWarnings(ctx *Context, store *snapshots.Store, t *target, before *text,
 		warnings = append(warnings, fmt.Sprintf(form, listNames(named), t.display, strings.Join(sure, ", ")))
 	}
 	return append(warnings, unsure...)
+}
+
+// uncheckedSlow starts the lesson that a file's parse was given up, after which the session's changes to it are not parsed again: each
+// would cost as long as the first.
+const uncheckedSlow = "unchecked-slow:"
+
+// slowWarning says once that changes to file go unchecked, as its parse was given up; nil for another failure, as a cancelled call.
+func slowWarning(ctx *Context, store *snapshots.Store, file, what string, err error) []string {
+	var unfinished *syntax.Unfinished
+	if errors.As(err, &unfinished) && store.Teach(ctx.Session, uncheckedSlow+file) {
+		return []string{fmt.Sprintf("%s: %v.", what, unfinished)}
+	}
+	return nil
 }
 
 // listNames is names as prose: "A", "A and B", "A, B and C".

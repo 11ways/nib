@@ -3,10 +3,12 @@
 package syntax
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	ts "github.com/odvcencio/gotreesitter"
@@ -50,25 +52,58 @@ type tree struct {
 	src      []byte
 }
 
-func parse(path string, src []byte) (*tree, error) {
+// Unfinished is returned for a file whose parse was given up: it says nothing of the file, neither that it is sound nor that it is not.
+type Unfinished struct{ reason string }
+
+func (e *Unfinished) Error() string { return e.reason }
+
+// parseTimeout bounds one parse: code takes 1 to 5 ms per KiB, but some that is sound, such as a long table of bytes in C, takes time and
+// memory that grow with the square of its length, and with no bound 12 KiB of it held a server for 97 seconds.
+func parseTimeout(size int) time.Duration {
+	return min(500*time.Millisecond+time.Duration(size>>10)*20*time.Millisecond, 15*time.Second)
+}
+
+// parse parses src, the file at path, until ctx is done or parseTimeout passes; a tree the parser stopped in is refused, never read as far
+// as it goes.
+func parse(ctx context.Context, path string, src []byte) (*tree, error) {
 	l := languageOf(path)
 	if l == nil {
 		return nil, ErrNoGrammar
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	grammar := l.grammar()
-	parsed, err := ts.NewParser(grammar).Parse(src)
+	parser := ts.NewParser(grammar)
+	limit := parseTimeout(len(src))
+	parser.SetTimeoutMicros(uint64(limit.Microseconds()))
+	var cancelled uint32
+	parser.SetCancellationFlag(&cancelled)
+	defer context.AfterFunc(ctx, func() { atomic.StoreUint32(&cancelled, 1) })()
+	parsed, err := parser.Parse(src)
 	if err != nil {
 		return nil, err
+	}
+	if parsed.ParseStoppedEarly() {
+		reason := parsed.ParseStopReason()
+		parsed.Release()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if reason == ts.ParseStopTimeout {
+			return nil, &Unfinished{fmt.Sprintf("the %s parser did not finish this file in %s", l.name, limit.Round(100*time.Millisecond))}
+		}
+		return nil, &Unfinished{fmt.Sprintf("the %s parser gave this file up (%s)", l.name, reason)}
 	}
 	return &tree{language: l, grammar: grammar, root: parsed.RootNode(), tree: parsed, src: src}, nil
 }
 
 // parseDeclaring is parse for what a file declares; a data format, which declares nothing, has no grammar for that.
-func parseDeclaring(path string, src []byte) (*tree, error) {
+func parseDeclaring(ctx context.Context, path string, src []byte) (*tree, error) {
 	if l := languageOf(path); l != nil && l.data {
 		return nil, ErrNoGrammar
 	}
-	return parse(path, src)
+	return parse(ctx, path, src)
 }
 
 // Supported reports whether nib has a grammar for the code in the file at path; a data format's is DataFormat.
@@ -93,8 +128,8 @@ func Language(path string) string {
 
 // Find is the lines of each declaration of symbol in src, the file at path, where Outer.inner names inner declared directly inside Outer (or
 // belonging to it, as a Go method to its receiver's type); a bare name takes the declarations at the least depth, so overloads come together.
-func Find(path string, src []byte, symbol string) ([]Range, error) {
-	t, err := parseDeclaring(path, src)
+func Find(ctx context.Context, path string, src []byte, symbol string) ([]Range, error) {
+	t, err := parseDeclaring(ctx, path, src)
 	if err != nil {
 		return nil, err
 	}
@@ -271,8 +306,8 @@ var leading = map[string]bool{"modifiers": true, "annotation": true, "marker_ann
 // first part after its comments, annotations and modifiers does, so a signature line under its annotations ends with its method; from a
 // comment or attribute line, through the declaration they stand above. ErrNoGrammar leaves the caller to its own rule; ErrNotABlock when
 // it spans only that line.
-func Block(path string, src []byte, line int) (int, error) {
-	t, err := parseDeclaring(path, src)
+func Block(ctx context.Context, path string, src []byte, line int) (int, error) {
+	t, err := parseDeclaring(ctx, path, src)
 	if err != nil {
 		return 0, err
 	}

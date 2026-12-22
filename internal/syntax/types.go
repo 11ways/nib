@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"context"
 	"strings"
 	"unicode"
 
@@ -31,8 +32,8 @@ type Inspection struct {
 }
 
 // Inspect parses src, the file at path, once for what an edit's checks need; ErrNoGrammar for a language without a grammar.
-func Inspect(path string, src []byte) (Inspection, error) {
-	t, err := parse(path, src)
+func Inspect(ctx context.Context, path string, src []byte) (Inspection, error) {
+	t, err := parse(ctx, path, src)
 	if err != nil {
 		return Inspection{}, err
 	}

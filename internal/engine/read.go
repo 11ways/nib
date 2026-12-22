@@ -1542,7 +1542,10 @@ func (e *Engine) recordPlain(ctx *Context, t *target, rows []blockRow) {
 func (e *Engine) textBlock(ctx *Context, t *target, source *text, sel selection, maxLineLength int, explicit bool) (*block, error) {
 	anchored := viewOf(source)
 	for _, symbol := range sel.symbols {
-		found, err := symbolRanges(t.display, anchored.Lines, symbol)
+		found, err := symbolRanges(ctx.Ctx, t.display, anchored.Lines, symbol)
+		if ctx.aborted() != nil {
+			return nil, ctx.aborted()
+		}
 		if err != nil {
 			return noteBlock("[" + err.Error() + "]"), nil
 		}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -83,7 +84,7 @@ describe("x", () => {
 		{"x.py", python, "Repo.save", "2-3"},
 		{"x.py", python, "load", "5-6"},
 	} {
-		found, err := symbolRanges(c.name, c.lines, c.symbol)
+		found, err := symbolRanges(context.Background(), c.name, c.lines, c.symbol)
 		if err != nil {
 			t.Errorf("%s:%s: %v", c.name, c.symbol, err)
 			continue
@@ -101,7 +102,7 @@ describe("x", () => {
 		"Repo.flush": "Repo.java: nib found no declaration of Repo.flush; grep flush instead",
 		"missing":    "Repo.java: nib found no declaration of missing; grep missing instead",
 	} {
-		_, err := symbolRanges("Repo.java", java, symbol)
+		_, err := symbolRanges(context.Background(), "Repo.java", java, symbol)
 		if want == "" {
 			if err != nil {
 				t.Errorf("%s: %v", symbol, err)
@@ -116,10 +117,10 @@ describe("x", () => {
 
 func TestACallIsNotADeclaration(t *testing.T) {
 	lines := strings.Split("describe(\"x\", () => {\n  test(\"y\", () => {})\n})\n", "\n")
-	if _, err := symbolRanges("x.ts", lines, "describe"); err == nil || !strings.Contains(err.Error(), "no declaration of describe") {
+	if _, err := symbolRanges(context.Background(), "x.ts", lines, "describe"); err == nil || !strings.Contains(err.Error(), "no declaration of describe") {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := symbolRanges("notes.txt", lines, "describe"); err == nil || !strings.Contains(err.Error(), "has no grammar for .txt files") {
+	if _, err := symbolRanges(context.Background(), "notes.txt", lines, "describe"); err == nil || !strings.Contains(err.Error(), "has no grammar for .txt files") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -135,11 +136,11 @@ func TestAMarkdownHeadingReadsItsSection(t *testing.T) {
 		"# Other":        {{12, 13}},
 		"# Report":       {{1, 11}},
 	} {
-		if got, err := symbolRanges("r.md", lines, wanted); err != nil || !slices.Equal(got, want) {
+		if got, err := symbolRanges(context.Background(), "r.md", lines, wanted); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: got %v %v, want %v", wanted, got, err, want)
 		}
 	}
-	if _, err := symbolRanges("r.md", lines, "## Missing"); err == nil || !strings.Contains(err.Error(), `no heading that begins with "## Missing"; of that level it has: ## Fix round | ## Fix round 2`) {
+	if _, err := symbolRanges(context.Background(), "r.md", lines, "## Missing"); err == nil || !strings.Contains(err.Error(), `no heading that begins with "## Missing"; of that level it has: ## Fix round | ## Fix round 2`) {
 		t.Fatalf("got %v", err)
 	}
 	// Through a read: the section's rows, and a path that exists under the whole name wins.
@@ -164,15 +165,15 @@ func TestTemplateSymbolsAreBlocksAndSnippets(t *testing.T) {
   <li>{{ item.name }}</li>
 {% /snippet %}`, "\n")
 	for symbol, want := range map[string]string{"main": "2-6", "inner": "4-4", "row": "7-9"} {
-		found, err := symbolRanges("page.hwk", lines, symbol)
+		found, err := symbolRanges(context.Background(), "page.hwk", lines, symbol)
 		if err != nil || len(found) != 1 || fmt.Sprintf("%d-%d", found[0].start, found[0].end) != want {
 			t.Errorf("%s: got %v %v, want %s", symbol, found, err, want)
 		}
 	}
-	if _, err := symbolRanges("page.hwk", lines, "main.inner"); err == nil {
+	if _, err := symbolRanges(context.Background(), "page.hwk", lines, "main.inner"); err == nil {
 		t.Error("a template's names stand alone")
 	}
-	if _, err := symbolRanges("page.hwk", lines, "layout"); err == nil || !strings.Contains(err.Error(), "no block or snippet named layout") {
+	if _, err := symbolRanges(context.Background(), "page.hwk", lines, "layout"); err == nil || !strings.Contains(err.Error(), "no block or snippet named layout") {
 		t.Errorf("got %v", err)
 	}
 }

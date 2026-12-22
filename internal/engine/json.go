@@ -88,22 +88,36 @@ func dataWarnings(ctx *Context, store *snapshots.Store, file string, before, aft
 			}
 			return nil
 		}
+		if store.Taught(ctx.Session, uncheckedSlow+file) {
+			return nil
+		}
 	}
-	problem := dataProblem(file, text)
-	if problem == "" || (before != nil && dataProblem(file, strings.Join(before, "\n")) != "") {
+	unchecked := fmt.Sprintf("Changes to this file get no %s check", format)
+	problem, err := dataProblem(ctx, file, text)
+	if err != nil {
+		return slowWarning(ctx, store, file, unchecked, err)
+	}
+	if problem == "" {
 		return nil
+	}
+	if before != nil {
+		if earlier, err := dataProblem(ctx, file, strings.Join(before, "\n")); err != nil {
+			return slowWarning(ctx, store, file, unchecked, err)
+		} else if earlier != "" {
+			return nil
+		}
 	}
 	return []string{fmt.Sprintf("The file is not valid %s now: %s.", format, problem)}
 }
 
 // dataProblem is the first way text fails as the data format of file, "" when it is sound.
-func dataProblem(file, text string) string {
+func dataProblem(ctx *Context, file, text string) (string, error) {
 	if !syntax.DataFormat(file) {
-		return jsonProblem(text)
+		return jsonProblem(text), nil
 	}
-	found, err := syntax.Inspect(file, []byte(text))
+	found, err := syntax.Inspect(ctx.Ctx, file, []byte(text))
 	if err != nil || found.ErrorLine == 0 {
-		return ""
+		return "", err
 	}
-	return fmt.Sprintf("line %d holds its first error", found.ErrorLine)
+	return fmt.Sprintf("line %d holds its first error", found.ErrorLine), nil
 }
