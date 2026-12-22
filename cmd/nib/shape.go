@@ -101,7 +101,10 @@ func runShape(args []string) int {
 	if r.command == "" {
 		r.command = "cat " + path
 	}
-	choice, err := deciderChoice()
+	choice, problem, err := deciderChoice(os.Getenv)
+	if problem != nil {
+		fmt.Fprintln(os.Stderr, "nib shape: the decider choice nib setup remembered is not used:", problem)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nib shape:", err)
 		return 1

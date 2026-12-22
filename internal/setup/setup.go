@@ -315,6 +315,14 @@ func listAt(json object, key, where string) ([]any, error) {
 	return found, nil
 }
 
+// loadsAll says whether a local nib entry has Claude Code load every tool of nib's into each session. nib marks its own tools for that
+// itself, so the key only adds those of hosted providers, tens of thousands of characters most sessions never use, and setup takes it out.
+func loadsAll(server object) bool {
+	_, local := program(server)
+	value, _ := server.get("alwaysLoad")
+	return local && value == true
+}
+
 // addServer adds nib to an MCP config's servers, or points a nib entry at command (see repoint), and takes out the entries of the providers
 // nib now hosts.
 func addServer(json object, key string, command []string, changes []providers.Spec) ([]change, error) {
@@ -325,6 +333,10 @@ func addServer(json object, key string, command []string, changes []providers.Sp
 	removed := removeHosted(servers, changes)
 	if current, ok := servers.get("nib"); ok {
 		if server, ok := current.(object); ok {
+			if loadsAll(server) {
+				server.remove("alwaysLoad")
+				removed = append([]change{{what: "nib's alwaysLoad, so hosted tools load when used", removed: true}}, removed...)
+			}
 			return append(repoint(server, command, changes, false), removed...), nil
 		}
 		return removed, nil
@@ -851,10 +863,7 @@ func Setup(options Options) []string {
 	allowStep := func(json object, _ *[]string) ([]change, error) { return allow(json) }
 	// Claude Code keeps user-scope servers, and local-scope ones by project folder, in a file it rewrites while it runs: setup only reads it,
 	// and its own CLI changes it.
-	registry := filepath.Join(home, ".claude.json")
-	if dir := env("CLAUDE_CONFIG_DIR"); dir != "" {
-		registry = filepath.Join(dir, ".claude.json")
-	}
+	registry := registryFile(home, env)
 	user, projects := registrations(registry, "nib")
 	claude := options.Claude
 	if claude == nil {
@@ -862,13 +871,13 @@ func Setup(options Options) []string {
 			claude = runClaude
 		}
 	}
-	// replace re-registers a nib entry at its scope, pointed at command and hosting what the changes ask, with its other keys (alwaysLoad,
-	// env) kept; dir is a local scope's project folder, the one Claude Code's CLI must run in.
+	// replace re-registers a nib entry at its scope, pointed at command and hosting what the changes ask, without alwaysLoad (loadsAll) and
+	// with its other keys, such as env, kept; dir is a local scope's project folder, the one Claude Code's CLI must run in.
 	replace := func(scope, dir string, server object) {
 		words, _ := program(server)
 		want := wanted(command, words, options.Providers)
-		old, ok := staleProgram(server, want)
-		if !ok {
+		old, stale := staleProgram(server, want)
+		if !stale && !loadsAll(server) {
 			return
 		}
 		where, cd := "for this user", ""
@@ -876,10 +885,13 @@ func Setup(options Options) []string {
 			where, cd = "in "+tilde(dir), "cd "+quote(dir)+" && "
 		}
 		what := fmt.Sprintf("the stale nib registration %s (%s)", where, described(old))
-		if rest, _ := split(old); !differs(rest, command) {
+		if !stale {
+			what = fmt.Sprintf("the nib registration %s, so hosted tools load when used (without alwaysLoad)", where)
+		} else if rest, _ := split(old); !differs(rest, command) {
 			what = fmt.Sprintf("the nib registration %s, to host %s instead of %s", where, hostingText(want), hostingText(old))
 		}
 		repoint(server, command, options.Providers, false)
+		server.remove("alwaysLoad")
 		remove := []string{"mcp", "remove", "--scope", scope, "nib"}
 		add := []string{"mcp", "add-json", "--scope", scope, "nib", compact(server)}
 		switch {
@@ -958,10 +970,7 @@ func Setup(options Options) []string {
 		}
 		return report
 	}
-	config := env("CLAUDE_CONFIG_DIR")
-	if config == "" {
-		config = filepath.Join(home, ".claude")
-	}
+	config := ConfigFolder(home, env)
 	// The nibash mod goes where every config folder's sessions load it from; the env block of a user settings file names it to Claude Code.
 	mod := modFolder(home, env)
 	steps := all(hookStep, denyStep, allowStep)
@@ -982,7 +991,7 @@ func Setup(options Options) []string {
 	switch {
 	case user != nil:
 		userWords, _ := program(user)
-		if _, stale := staleProgram(user, wanted(command, userWords, options.Providers)); stale {
+		if _, stale := staleProgram(user, wanted(command, userWords, options.Providers)); stale || loadsAll(user) {
 			replace("user", "", user)
 		} else if !options.Quiet {
 			report = append(report, "claude mcp: nib is already registered for this user")

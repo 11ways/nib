@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"runtime/debug"
+	"strings"
 	"testing"
 
 	"github.com/11ways/nib/internal/providers"
@@ -68,10 +69,10 @@ func TestServerFlagsReadProviders(t *testing.T) {
 
 func TestProvidersAreOffInTheSandboxUnlessAllowed(t *testing.T) {
 	// The sandbox check comes before any start, so a program that does not exist is never run.
-	if started := startProviders(context.Background(), []providers.Spec{{Name: "zemble", Program: "/nonexistent"}}, t.TempDir(), true); started != nil {
+	if started, alerts := startProviders(context.Background(), []providers.Spec{{Name: "zemble", Program: "/nonexistent"}}, t.TempDir(), true); started != nil || alerts != nil {
 		t.Fatalf("started %v", started)
 	}
-	if started := startProviders(context.Background(), []providers.Spec{{Name: "zemble", Program: "/nonexistent"}}, t.TempDir(), false); len(started) != 0 {
+	if started, alerts := startProviders(context.Background(), []providers.Spec{{Name: "zemble", Program: "/nonexistent"}}, t.TempDir(), false); len(started) != 0 || len(alerts) != 1 || !strings.Contains(alerts[0].Text, "the provider zemble: ") {
 		t.Fatalf("a provider that cannot start is left out, got %v", started)
 	}
 }

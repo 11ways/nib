@@ -1,0 +1,300 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/11ways/nib/internal/decider"
+	"github.com/11ways/nib/internal/providers/providertest"
+	"github.com/11ways/nib/internal/server"
+	"github.com/11ways/nib/internal/setup"
+)
+
+func TestMain(m *testing.M) {
+	providertest.Serve()
+	os.Exit(m.Run())
+}
+
+// patient is a machine of its own for nib doctor: a home folder where nib is set up for the user as nib setup does it, and a PATH holding
+// this test binary as nib and stubs of the programs nib needs.
+type patient struct {
+	t                             *testing.T
+	root, home, bin, project, run string
+}
+
+func newPatient(t *testing.T) *patient {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the stubs are shell scripts")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &patient{t, root, filepath.Join(root, "home"), filepath.Join(root, "bin"), filepath.Join(root, "work", "project"), filepath.Join(root, "run")}
+	for _, dir := range []string{p.home, p.bin, p.project, filepath.Join(root, "tmp")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(p.run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range os.Environ() {
+		if name, _, _ := strings.Cut(name, "="); strings.HasPrefix(name, "NIB_") || strings.HasPrefix(name, "XDG_") || strings.HasPrefix(name, "CLAUDE") || name == "OPENROUTER_API_KEY" || name == "OPENCODE_CONFIG_DIR" {
+			t.Setenv(name, "")
+			os.Unsetenv(name)
+		}
+	}
+	t.Setenv("HOME", p.home)
+	t.Setenv("XDG_RUNTIME_DIR", p.run)
+	t.Setenv("TMPDIR", filepath.Join(root, "tmp"))
+	t.Setenv("PATH", p.bin)
+	for _, name := range []string{"rg", "git", "claude"} {
+		p.write(filepath.Join(p.bin, name), "#!/bin/sh\n", 0o755)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(p.bin, "nib")); err != nil {
+		t.Fatal(err)
+	}
+	p.register(`{"command": "nib", "args": []}`)
+	for _, line := range setup.Setup(setup.Options{Directory: p.project, User: true, Claude: func(string, []string) (int, string) { return 1, "not in a test" }}) {
+		if strings.Contains(line, "could not") || strings.Contains(line, "failed") {
+			t.Fatal(line)
+		}
+	}
+	return p
+}
+
+func (p *patient) write(path, content string, mode os.FileMode) {
+	p.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// register makes entry the user's nib registration.
+func (p *patient) register(entry string) {
+	p.write(filepath.Join(p.home, ".claude.json"), `{"mcpServers": {"nib": `+entry+`}}`, 0o644)
+}
+
+// examined is what doctor finds but for its ok lines, each as "level: text", and the exit status. A .git of the real temporary folder,
+// above the patient's own, is not its.
+func (p *patient) examined() (found []string, status int) {
+	p.t.Helper()
+	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d.examine(context.Background())
+	d.findings = slices.DeleteFunc(d.findings, func(f finding) bool {
+		return strings.Contains(f.text, "/.git is no") && !strings.HasPrefix(f.text, p.root)
+	})
+	for _, f := range d.findings {
+		if f.level != levelOK {
+			found = append(found, f.level+": "+f.text)
+		}
+	}
+	return found, d.report(io.Discard)
+}
+
+// finds fails the test unless doctor finds exactly one thing for each of want, which it begins with, in order.
+func (p *patient) finds(status int, want ...string) {
+	p.t.Helper()
+	found, got := p.examined()
+	same := len(found) == len(want)
+	for i := 0; same && i < len(want); i++ {
+		same = strings.HasPrefix(found[i], want[i])
+	}
+	if !same || got != status {
+		p.t.Fatalf("exit %d, not %d; found:\n%s\nwant:\n%s", got, status, strings.Join(found, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestDoctorFindsNothingWrongWhereNibSetupRan(t *testing.T) {
+	p := newPatient(t)
+	p.finds(0)
+	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d.program()
+	d.registration()
+	var out strings.Builder
+	if status := d.report(&out); status != 0 {
+		t.Fatalf("exit %d", status)
+	}
+	want := fmt.Sprintf(`ok    nib %s at %s/nib, the one PATH finds
+ok    registered for this user in ~/.claude.json
+ok    nib setup --user finds nothing missing (config folder ~/.claude)
+
+nib works
+`, version(), p.bin)
+	if out.String() != want {
+		t.Fatalf("got\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
+func TestDoctorTellsHowClaudeCodeWouldNotStartNib(t *testing.T) {
+	p := newPatient(t)
+	p.register(`{"command": "/gone/nib", "args": []}`)
+	p.finds(1, "fail: Claude Code starts nib for this user by /gone/nib (~/.claude.json), which cannot run", "warn: claude mcp: would replace the stale nib registration for this user (/gone/nib)")
+	p.register(`{"command": "nib", "args": [], "alwaysLoad": true}`)
+	p.finds(0, "warn: claude mcp: would replace the nib registration for this user, so hosted tools load when used")
+	p.register("null")
+	p.finds(1, "fail: Claude Code has no nib registered for this folder (config folder ~/.claude)")
+	// A project's own registration is checked by its own files, not the user's.
+	p.write(filepath.Join(p.project, ".mcp.json"), `{"mcpServers": {"nib": {"command": "nib", "args": []}}}`, 0o644)
+	p.finds(0, "warn: .claude/settings.local.json: would add approval of the nib server")
+}
+
+func TestDoctorTellsWhichProgramsAreMissing(t *testing.T) {
+	p := newPatient(t)
+	os.Remove(filepath.Join(p.bin, "rg"))
+	os.Remove(filepath.Join(p.bin, "git"))
+	p.finds(1, "fail: rg (ripgrep) is not on PATH", "warn: git is not on PATH")
+	p.register(`{"command": "nib", "args": [], "env": {"NIB_SANDBOX": "1"}}`)
+	p.finds(1, "fail: rg", "warn: git", "fail: NIB_SANDBOX=1 needs bwrap")
+	os.Remove(filepath.Join(p.bin, "nib"))
+	p.write(filepath.Join(p.bin, "nib"), "#!/bin/sh\n", 0o755)
+	if found, _ := p.examined(); !strings.HasPrefix(found[0], "warn: nib ") || !strings.Contains(found[0], ", but PATH finds another copy at "+p.bin+"/nib") {
+		t.Fatalf("%q", found)
+	}
+}
+
+func TestDoctorTellsWhatOpenRouterSaysOfTheKeyAndHowLongNoModelAnswered(t *testing.T) {
+	p := newPatient(t)
+	status, body := 200, ""
+	openRouter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/key" || r.Header.Get("Authorization") != "Bearer k" {
+			t.Errorf("%s with %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	}))
+	defer openRouter.Close()
+	t.Setenv("MY_KEY", "k")
+	p.register(`{"command": "nib", "args": [], "env": {"NIB_DECIDER": "openrouter", "NIB_DECIDER_KEY": "${MY_KEY}", "NIB_DECIDER_URL": "` + openRouter.URL + `/api/alpha/decisions"}}`)
+	body = `{"data": {"usage": 80, "limit": 50, "limit_remaining": 0, "limit_reset": null}}`
+	p.finds(1, "fail: nib's OpenRouter key has spent its $50.00 limit, so no model on OpenRouter answers")
+	body = `{"data": {"usage": 80, "limit": 50, "limit_remaining": 4.5, "limit_reset": "weekly"}}`
+	p.finds(0, "warn: nib's OpenRouter key has $4.50 left of its $50.00 weekly limit")
+	body = `{"data": {"usage": 80, "limit": null, "limit_remaining": null}}`
+	p.finds(0)
+	status, body = 401, `{"error": {"message": "User not found."}}`
+	p.finds(1, "fail: OpenRouter refuses nib's key: OpenRouter 401: User not found")
+	status = 503
+	p.finds(0, "warn: OpenRouter was not asked about nib's key: OpenRouter 503")
+
+	status, body = 200, `{"data": {"usage": 1}}`
+	var ledger strings.Builder
+	record := func(e decider.Event) {
+		data, _ := json.Marshal(e)
+		ledger.Write(append(data, '\n'))
+	}
+	since := time.Date(2026, 11, 22, 3, 56, 0, 0, time.Local)
+	for i := range quietFrom {
+		if i == quietFrom-1 {
+			// One question short of silence may be chance.
+			p.write(filepath.Join(p.home, ".local", "state", "nib", decider.LedgerFile), ledger.String(), 0o600)
+			p.finds(0)
+		}
+		record(decider.Event{Time: since.Add(time.Duration(i) * time.Minute), Call: decider.CallDecider, Asked: []string{"m"}, Failure: "OpenRouter 403"})
+	}
+	p.write(filepath.Join(p.home, ".local", "state", "nib", decider.LedgerFile), ledger.String(), 0o600)
+	p.finds(0, "warn: no decision model has answered since 2026-11-22 03:56, the last 5 questions in a row; the last failure: OpenRouter 403")
+
+	p.register(`{"command": "nib", "args": [], "env": {"NIB_DECIDER": "openrouter"}}`)
+	p.finds(1, "fail: nib does not start with this decider: NIB_DECIDER=openrouter needs an OpenRouter key")
+}
+
+func TestDoctorStartsEachProvider(t *testing.T) {
+	p := newPatient(t)
+	t.Setenv(providertest.Env, "1")
+	entry := func(program string) string {
+		return `{"command": "nib", "args": ["--provider", "fake=` + program + `"]}`
+	}
+	p.register(entry("nib"))
+	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d.providers(context.Background(), d.registration())
+	if !slices.ContainsFunc(d.findings, func(f finding) bool {
+		return f.level == levelOK && strings.HasPrefix(f.text, "the provider fake starts and offers ")
+	}) {
+		t.Fatalf("%+v", d.findings)
+	}
+	p.register(entry("/gone/fake"))
+	if found, status := p.examined(); status != 1 || !slices.ContainsFunc(found, func(f string) bool { return strings.HasPrefix(f, "fail: the provider fake: ") }) {
+		t.Fatalf("exit %d, %q", status, found)
+	}
+}
+
+func TestDoctorFindsFoldersNibCannotTrustAndStrayRepositories(t *testing.T) {
+	p := newPatient(t)
+	if err := os.Mkdir(server.RuntimeDirectory(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(p.root, "work", ".git")
+	if err := os.Mkdir(stray, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A real repository's .git, or a worktree's file, is what it should be.
+	p.write(filepath.Join(p.project, ".git", "HEAD"), "ref: refs/heads/master\n", 0o644)
+	p.write(filepath.Join(p.root, ".git"), "gitdir: /elsewhere\n", 0o644)
+	p.write(filepath.Join(p.project, "nib.json"), "{", 0o644)
+	p.finds(1, "warn: nib.json is not valid JSON", "fail: "+server.RuntimeDirectory()+" is not a folder only you may enter", "warn: "+stray+" is no git repository")
+	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d.repositories()
+	if d.findings[0].fix != "rmdir "+stray {
+		t.Fatalf("%+v", d.findings[0])
+	}
+	p.write(filepath.Join(stray, "config"), "", 0o644)
+	d.findings = nil
+	if d.repositories(); d.findings[0].fix != "see what is in it" {
+		t.Fatalf("a folder that holds something is not to be removed unseen: %+v", d.findings[0])
+	}
+}
+
+func TestDoctorTellsWhichRunningServersAreAnotherNib(t *testing.T) {
+	p := newPatient(t)
+	hook := server.Alert{ID: "hook", Text: "the hook is silent"}
+	refused := server.Alert{ID: server.AlertModel + "x", Text: "refused"}
+	about := func(key string, a server.About) {
+		session(t, key, func(server.ShapeRequest) server.ShapeAnswer { return server.ShapeAnswer{About: &a} })
+	}
+	about("claude-a", server.About{Pid: 1, Version: version(), Directory: p.project, Alerts: []server.Alert{hook, refused}})
+	p.finds(0, "warn: "+p.project+": the hook is silent")
+	about("claude-b", server.About{Pid: 2, Version: "v0.1.0", Directory: filepath.Join(p.home, "one"), Alerts: []server.Alert{hook}})
+	about("claude-c", server.About{Pid: 3, Version: version(), Directory: filepath.Join(p.home, "two"), Replaced: true})
+	session(t, "claude-pid-4", func(server.ShapeRequest) server.ShapeAnswer {
+		return server.ShapeAnswer{Status: 2, Error: "not an absolute path"}
+	})
+	p.finds(0, "warn: 2 running servers are another nib than this one: ~/one, ~/two", "warn: 1 running server is an older nib, from before nib doctor", "warn: ~/one: the hook is silent (and in 1 more)")
+}
+
+func TestDoctorTakesNoOptions(t *testing.T) {
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+	os.Stderr, _ = os.Open(os.DevNull)
+	if status := runDoctor([]string{"--fix"}); status != 2 {
+		t.Fatalf("exit %d", status)
+	}
+}
+
+func TestCountsAreGroupedByThousands(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567"} {
+		if got := grouped(n); got != want {
+			t.Errorf("%d is %q, not %q", n, got, want)
+		}
+	}
+}

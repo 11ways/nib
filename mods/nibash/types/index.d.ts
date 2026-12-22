@@ -10,8 +10,11 @@ export type ModelCall = { kind: string; model: string; started: number }
 /** A tool call of a hosted provider (zemble_search) running, as nibash_status reports it; started is Unix milliseconds. */
 export type ProviderCall = { agent: string; tool: string; started: number }
 
+/** Something wrong with nib that the user can put right; id stays the same while it is the same trouble. */
+export type Alert = { id: string; text: string }
+
 /** One nibash_status answer, with when it was asked. */
-export type Status = { commands: Command[]; jobs: Job[]; models?: ModelCall[]; summaries?: boolean; calls?: ProviderCall[]; at: number }
+export type Status = { commands: Command[]; jobs: Job[]; models?: ModelCall[]; summaries?: boolean; calls?: ProviderCall[]; alerts?: Alert[]; at: number }
 
 /** A path nib moved to the trash that is still there; path is absolute and what a restore takes. */
 export type TrashEntry = { path: string; shown: string; when: number; dir?: boolean }

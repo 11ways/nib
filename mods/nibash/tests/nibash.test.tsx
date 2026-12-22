@@ -23,6 +23,9 @@ describe('reading nibash_status', () => {
     expect(parse(undefined, 0)).toBeUndefined()
     expect(parse({ commands: [{ ...go, started: 'soon' }], jobs: [] }, 0)).toBeUndefined()
     expect(parse({ commands: [], jobs: [{ ...bench, running: 'yes' }] }, 0)).toBeUndefined()
+    const alerts = [{ id: 'model:x', text: 'Key limit exceeded' }]
+    expect(parse({ commands: [], jobs: [], alerts }, 0)).toEqual({ commands: [], jobs: [], alerts, at: 0 })
+    expect(parse({ commands: [], jobs: [], alerts: [{ id: 'model:x' }] }, 0)).toBeUndefined()
   })
 
   test('the band leaves out ended jobs past a window; the pane keeps them', () => {
@@ -153,6 +156,31 @@ test('the pane shows each command and job with its last output lines', async ($,
   for (const line of ['ok  internal/engine', 'run 1 of 3', 'run 2 of 3']) {
     expect(await pane.find({ text: new RegExp(line) })).toBeDefined()
   }
+})
+
+test('an alert is toasted once, stays in the pane while nib gives it, and toasts again only after it was gone', async ($, on) => {
+  const clock = mock.clock(on, { now: 43_000 })
+  const refused = { id: 'model:limit', text: 'Key limit exceeded since 14:05' }
+  let alerts = [refused]
+  on('mcp.call', async () => ({ value: { content: [], isError: false, structuredContent: { commands: [], jobs: [], alerts } } }))
+  const toasts: string[] = []
+  on('ui.toast', async (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('tool.call', { tool: 'mcp__nib__nibash' }, async () => ({ result: 'done' }))
+  const call = async () => {
+    await $.tool.call({ tool: 'mcp__nib__nibash', command: 'go test ./...' })
+    await clock.settle()
+  }
+  await call()
+  await call()
+  expect(toasts).toEqual([`nib: ${refused.text} (nib doctor checks more)`])
+  const pane = await $.ui.mount({ plugin: 'nibash', surface: 'terminal', component: 'Pane', requestId: 'nibash', props: { title: 'nibash', isFocused: false } as never })
+  expect(await pane.find({ text: /Key limit exceeded/ })).toBeDefined()
+  alerts = []
+  await call()
+  expect(await pane.find({ text: /Key limit exceeded/ })).toBeUndefined()
+  alerts = [refused]
+  await call()
+  expect(toasts).toHaveLength(2)
 })
 
 test('/nibash opens the pane and a second /nibash closes it again', async ($, on) => {

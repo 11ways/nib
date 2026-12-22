@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Command, Job, ModelCall, NameList, ProviderCall, SeenList, Status, Tokens, TrashEntry, Views } from '../types'
+import type { Alert, Command, Job, ModelCall, NameList, ProviderCall, SeenList, Status, Tokens, TrashEntry, Views } from '../types'
 
 /** The pane's id, and the slash command that opens it. */
 const PANE = 'nibash'
@@ -87,6 +87,13 @@ function providerCall(value: unknown): ProviderCall | undefined {
   return { agent: v.agent, tool: v.tool, started: v.started }
 }
 
+/** Something wrong with nib, as nibash_status gives it. */
+function alert(value: unknown): Alert | undefined {
+  const v = value as Record<string, unknown> | null
+  if (typeof v !== 'object' || v === null || typeof v.id !== 'string' || typeof v.text !== 'string') return undefined
+  return { id: v.id, text: v.text }
+}
+
 /** Reads a nibash_status answer; undefined for anything else, so a server that is not nib, or another version of it, shows nothing. */
 export function parse(content: unknown, at: number): Status | undefined {
   const v = content as Record<string, unknown> | null
@@ -110,6 +117,11 @@ export function parse(content: unknown, at: number): Status | undefined {
     const calls = Array.isArray(v.calls) ? v.calls.map(providerCall) : undefined
     if (calls === undefined || calls.some(c => c === undefined)) return undefined
     status.calls = calls as ProviderCall[]
+  }
+  if (v.alerts !== undefined) {
+    const alerts = Array.isArray(v.alerts) ? v.alerts.map(alert) : undefined
+    if (alerts === undefined || alerts.some(a => a === undefined)) return undefined
+    status.alerts = alerts as Alert[]
   }
   return status
 }
@@ -324,6 +336,8 @@ let inFlight = 0
 let timer: Timer | undefined
 let asking = false
 const watched = new Set<string>()
+/** The alerts the user was toasted, by id: each once, until nib no longer gives it. */
+let alerted = new Set<string>()
 /** The commands of nibash calls still in their request; Claude Code moving one to the background ends its request. */
 const waiting: string[] = []
 /**
@@ -339,7 +353,7 @@ function stop(): void {
   timer = undefined
 }
 
-/** Asks nib what runs, keeps the answer for the drawings, toasts the jobs that ended since, and stops asking once nothing runs. */
+/** Asks nib what runs, keeps the answer for the drawings, toasts the jobs that ended and the alerts that came since, and stops asking once nothing runs. */
 async function poll($: EngineInterface): Promise<void> {
   if (asking) return
   asking = true
@@ -359,6 +373,9 @@ async function poll($: EngineInterface): Promise<void> {
         $.ui.toast(`nibash job %${j.id} ended, exit ${j.exit ?? '?'}: ${described.get(said(j.command)) || short(j.command, 50)}`)
       }
     }
+    const alerts = next.alerts ?? []
+    for (const a of alerts) if (!alerted.has(a.id)) $.ui.toast(`nib: ${a.text} (nib doctor checks more)`)
+    alerted = new Set(alerts.map(a => a.id))
     await update($, status, () => next)
     // A job that just ended stays in the band a while, so nib is asked until it has gone.
     const fresh = next.jobs.some(j => !j.running && next.at - (j.ended ?? 0) < ENDED_MS)
@@ -571,19 +588,22 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const s = await read($, status)
     const all = s === null ? [] : rows(s, true, [], described)
+    const alerts = (s?.alerts ?? []).map(a => <Text key={`alert:${a.id}`} color="yellow">{a.text} <Text dimColor>nib doctor checks more</Text></Text>)
     if (all.length === 0) {
       return (
         <Box flexDirection="column">
+          {alerts}
           {s?.summaries === undefined ? null : <Text dimColor>summaries are {s.summaries ? 'on; /nibash summaries off turns them off' : 'off; /nibash summaries on turns them on'}</Text>}
           <Text dimColor>Nothing runs in nibash, and no job ended in the last 10 minutes.</Text>
         </Box>
       )
     }
     // Each row gets a share of the pane's height for its output, the running ones first.
-    const room = Math.max(all.length * 2, (e.viewport?.rows ?? 24) - 2)
+    const room = Math.max(all.length * 2, (e.viewport?.rows ?? 24) - 2 - alerts.length)
     const lines = Math.max(0, Math.floor(room / all.length) - 1)
     return (
       <Box flexDirection="column">
+        {alerts}
         {s?.summaries === undefined ? null : <Text dimColor>summaries are {s.summaries ? 'on; /nibash summaries off turns them off' : 'off; /nibash summaries on turns them on'}</Text>}
         {all.map(row => (
           <Box key={row.key} flexDirection="column">

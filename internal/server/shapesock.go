@@ -34,6 +34,8 @@ type ShapeRequest struct {
 	Dropped   int64    `json:"dropped,omitempty"`
 	Event     string   `json:"event,omitempty"`
 	Agent     string   `json:"agent,omitempty"`
+	// About asks what the server is, for nib doctor.
+	About bool `json:"about,omitempty"`
 }
 
 // ShapeAnswer is the server's answer: the shaped text, or with Status 2 why the log was refused.
@@ -41,6 +43,7 @@ type ShapeAnswer struct {
 	Text   string `json:"text"`
 	Status int    `json:"status"`
 	Error  string `json:"error,omitempty"`
+	About  *About `json:"about,omitempty"`
 }
 
 const (
@@ -148,13 +151,15 @@ func (s *Server) answerShape(ctx context.Context, conn net.Conn) {
 	if err == nil {
 		err = json.Unmarshal(line, &request)
 	}
-	if err == nil && request.Mentioned == nil && request.Event == "" && !filepath.IsAbs(request.Log) {
+	if err == nil && request.Mentioned == nil && request.Event == "" && !request.About && !filepath.IsAbs(request.Log) {
 		err = fmt.Errorf("the log %q is not an absolute path", request.Log)
 	}
 	answer := ShapeAnswer{Status: 2}
 	switch {
 	case err != nil:
 		answer.Error = err.Error()
+	case request.About:
+		answer = ShapeAnswer{About: s.about()}
 	case request.Event != "":
 		s.activity.told(request.Event, request.Agent)
 		answer = ShapeAnswer{}
@@ -249,16 +254,20 @@ func AskShape(ctx context.Context, paths []string, request ShapeRequest) (answer
 		if err != nil {
 			continue
 		}
-		answer, ok = exchange(conn, request)
+		answer, ok = exchange(ctx, conn, request)
 		return answer, ok
 	}
 	return answer, false
 }
 
-// exchange sends request on conn and reads the answer, within shapeWait.
-func exchange(conn net.Conn, request ShapeRequest) (answer ShapeAnswer, ok bool) {
+// exchange sends request on conn and reads the answer, within shapeWait or ctx's deadline.
+func exchange(ctx context.Context, conn net.Conn, request ShapeRequest) (answer ShapeAnswer, ok bool) {
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(shapeWait))
+	deadline := time.Now().Add(shapeWait)
+	if sooner, set := ctx.Deadline(); set && sooner.Before(deadline) {
+		deadline = sooner
+	}
+	_ = conn.SetDeadline(deadline)
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return answer, false
 	}

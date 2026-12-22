@@ -404,12 +404,13 @@ func TestStaleClaudeRegistrationsAreReplaced(t *testing.T) {
 	options.DryRun = true
 	equal(t, claudeLines(Setup(options)), []string{"claude mcp: would replace " + userStale, "claude mcp: would replace " + projectStale})
 	equal(t, len(calls), 0)
-	// 3. Each is removed and added again at its own scope, in its folder for a local one, pointed at this nib, with its other keys kept.
+	// 3. Each is removed and added again at its own scope, in its folder for a local one, pointed at this nib, with its other keys kept but
+	// alwaysLoad, which nib's own tools ask for themselves.
 	options.DryRun = false
 	equal(t, claudeLines(Setup(options)), []string{"claude mcp: replaced " + userStale, "claude mcp: replaced " + projectStale})
 	equal(t, calls, []claudeCall{
 		{"", []string{"mcp", "remove", "--scope", "user", "nib"}},
-		{"", []string{"mcp", "add-json", "--scope", "user", "nib", `{"alwaysLoad":true,"args":[],"command":"` + mine + `","type":"stdio"}`}},
+		{"", []string{"mcp", "add-json", "--scope", "user", "nib", `{"args":[],"command":"` + mine + `","type":"stdio"}`}},
 		{project, []string{"mcp", "remove", "--scope", "local", "nib"}},
 		{project, []string{"mcp", "add-json", "--scope", "local", "nib", `{"args":[],"command":"` + mine + `","type":"stdio"}`}},
 	})
@@ -418,6 +419,14 @@ func TestStaleClaudeRegistrationsAreReplaced(t *testing.T) {
 	writeJSON(t, registry, map[string]any{"mcpServers": map[string]any{"nib": map[string]any{"type": "stdio", "command": link}}, "projects": map[string]any{same: local(map[string]any{"command": mine})}})
 	equal(t, claudeLines(Setup(options)), []string{"claude mcp: nib is already registered for this user"})
 	equal(t, len(calls), 0)
+	// One that starts this nib and loads every hosted tool into each session is replaced for that alone.
+	writeJSON(t, registry, map[string]any{"mcpServers": map[string]any{"nib": map[string]any{"type": "stdio", "command": mine, "args": []any{"--provider", "zemble=zemble"}, "alwaysLoad": true, "env": map[string]any{"A": "1"}}}})
+	equal(t, claudeLines(Setup(options)), []string{"claude mcp: replaced the nib registration for this user, so hosted tools load when used (without alwaysLoad)"})
+	equal(t, calls, []claudeCall{
+		{"", []string{"mcp", "remove", "--scope", "user", "nib"}},
+		{"", []string{"mcp", "add-json", "--scope", "user", "nib", `{"args":["--provider","zemble=zemble"],"command":"` + mine + `","env":{"A":"1"},"type":"stdio"}`}},
+	})
+	calls = nil
 	// 5. A failed removal adds nothing.
 	writeJSON(t, registry, map[string]any{"mcpServers": map[string]any{"nib": map[string]any{"command": other}}})
 	options.Claude = func(dir string, args []string) (int, string) {
@@ -454,7 +463,10 @@ func TestAStaleProjectServerIsRepointed(t *testing.T) {
 	equal(t, []string{report[0], report[len(report)-1]}, []string{".mcp.json: added " + stale, "claude mcp: replaced " + local})
 	equal(t, readJSON(t, filepath.Join(directory, ".mcp.json")), map[string]any{"mcpServers": map[string]any{"nib": map[string]any{"type": "stdio", "command": "nib", "args": []any{}, "env": map[string]any{"NIB_SANDBOX": "1"}}}})
 	equal(t, calls, []claudeCall{{directory, []string{"mcp", "remove", "--scope", "local", "nib"}}, {directory, []string{"mcp", "add-json", "--scope", "local", "nib", `{"args":[],"command":"nib"}`}}})
-	// 3. A matching entry stays as it is.
+	// 3. A matching entry stays as it is, but for an alwaysLoad.
 	writeJSON(t, filepath.Join(home, ".claude.json"), map[string]any{})
 	equal(t, Setup(options)[0], ".mcp.json: already set up")
+	writeJSON(t, filepath.Join(directory, ".mcp.json"), map[string]any{"mcpServers": map[string]any{"nib": map[string]any{"type": "stdio", "command": "nib", "args": []any{}, "alwaysLoad": true}}})
+	equal(t, Setup(options)[0], ".mcp.json: removed nib's alwaysLoad, so hosted tools load when used")
+	equal(t, readJSON(t, filepath.Join(directory, ".mcp.json")), map[string]any{"mcpServers": map[string]any{"nib": map[string]any{"type": "stdio", "command": "nib", "args": []any{}}}})
 }

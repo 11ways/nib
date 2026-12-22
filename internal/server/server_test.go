@@ -427,10 +427,9 @@ func (c *client) latestSeen(session, path string) []int {
 		return nil
 	}
 	var lines []int
-	for line := range versions[0].Seen {
+	for line := range versions[0].Seen.All() {
 		lines = append(lines, line)
 	}
-	slices.Sort(lines)
 	return lines
 }
 
@@ -536,8 +535,9 @@ type fakeShell struct {
 	logs    []string
 	// calls are the nibash calls that reached the shell.
 	calls []ShellCall
-	// hint is what Hint says.
-	hint string
+	// hint is what Hint says, and alerts what Status alerts to.
+	hint   string
+	alerts []Alert
 }
 
 func (f *fakeShell) ReadLog(_ context.Context, key any, paths []string, expect string, _ *engine.Context) (engine.Result, error) {
@@ -573,7 +573,7 @@ func (f *fakeShell) Hint(string) string  { return f.hint }
 func (f *fakeShell) Status(owns func(key any) (string, bool), _ int) ShellStatus {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	status := ShellStatus{Commands: []RunningCommand{}, Jobs: []ShellJob{}, Models: f.models, Summaries: &SummaryState{On: !f.off}}
+	status := ShellStatus{Commands: []RunningCommand{}, Jobs: []ShellJob{}, Models: f.models, Summaries: &SummaryState{On: !f.off}, Alerts: slices.Clone(f.alerts)}
 	for _, key := range f.ran {
 		if agent, ok := owns(key); ok {
 			status.Commands = append(status.Commands, RunningCommand{Agent: agent, Command: "fake", Started: time.Now().UnixMilli()})

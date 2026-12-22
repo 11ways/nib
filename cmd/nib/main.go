@@ -29,6 +29,7 @@ const usage = `nib: hashline file tools and a shell for coding agents
                        also offer the tools of PROGRAM (run as PROGRAM nib-provider) as NAME_TOOL; repeatable
   nib setup            register nib in this folder (.mcp.json, .claude/settings.local.json, opencode.json); --user for every project, --dry-run to preview,
                        --provider NAME=PROGRAM to host a provider (NAME= stops hosting it), --decider KIND[:MODEL,...], --summary LIST and --opencode PROGRAM for every nib
+  nib doctor           check nib as a session in this folder gets it: program, registration, models and their key, providers, running servers
   nib hook             Claude Code hook: refuses the built-in Read for files nib reads better, tells nib's server which subagent calls it, and tells the agent the named directories a message uses
   nib shape --log PATH --purpose TEXT [--exit N] [--command TEXT]
                        print what nibash would show of a program whose whole output is the log at PATH, for tools that keep their own logs
@@ -80,6 +81,8 @@ func main() {
 			os.Exit(runSetup(os.Args[2:]))
 		case "shape":
 			os.Exit(runShape(os.Args[2:]))
+		case "doctor":
+			os.Exit(runDoctor(os.Args[2:]))
 		case "stats":
 			os.Exit(runStats(os.Args[2:]))
 		case "--version", "-v":
@@ -104,7 +107,10 @@ func main() {
 	for _, note := range notes {
 		fmt.Fprintln(os.Stderr, "nib: "+note)
 	}
-	choice, err := deciderChoice()
+	choice, problem, err := deciderChoice(os.Getenv)
+	if problem != nil {
+		fmt.Fprintln(os.Stderr, "nib: the decider choice nib setup remembered is not used:", problem)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nib:", err)
 		os.Exit(1)
@@ -132,12 +138,15 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	options.Providers = startProviders(ctx, specs, directory, options.Sandbox && os.Getenv("NIB_PROVIDERS_SANDBOX") != "1")
-	s := newServer(options, choice.New(), choice.Summarizer())
+	options.Providers, options.Alerts = startProviders(ctx, specs, directory, options.Sandbox && os.Getenv("NIB_PROVIDERS_SANDBOX") != "1")
 	// nib shape run by a program of the same Claude Code session (another MCP server, a Bash command, a hook) or by one of this server's
 	// own programs asks this server.
 	key := server.ShapeKey(os.Getenv)
-	if listener, err := server.ListenShape(key); err != nil {
+	listener, err := server.ListenShape(key)
+	// Under Claude Code nib's hook tells the session's socket of every tool call.
+	options.Hooked = listener != nil && server.ParentKey(os.Getenv) != ""
+	s := newServer(options, choice.New(), choice.Summarizer())
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "nib: nib shape requests are not taken:", err)
 	} else if listener != nil {
 		os.Setenv(server.ShapeSocketEnv, server.SocketPath(key))
@@ -162,15 +171,13 @@ func main() {
 	}
 }
 
-// deciderChoice is the decider and summarizers this environment chooses: a choice nib setup remembered applies unless the environment makes one
-// of its own.
-func deciderChoice() (decider.Config, error) {
+// deciderChoice is the decider and summarizers env chooses: a choice nib setup remembered applies unless env makes one of its own; problem is
+// why a remembered one is not used.
+func deciderChoice(env func(string) string) (choice decider.Config, problem, err error) {
 	home, _ := os.UserHomeDir()
-	saved, err := setup.RememberedDecider(home, os.Getenv)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "nib: the decider choice nib setup remembered is not used:", err)
-	}
-	return decider.Parse(decider.Layered(os.Getenv, saved))
+	saved, problem := setup.RememberedDecider(home, env)
+	choice, err = decider.Parse(decider.Layered(env, saved))
+	return choice, problem, err
 }
 
 // serverFlags reads the server's flags: --provider NAME=PROGRAM or --provider=NAME=PROGRAM, each name once.
@@ -197,18 +204,20 @@ func serverFlags(args []string) ([]providers.Spec, error) {
 	return specs, nil
 }
 
-// startProviders starts every provider at once, leaving out with a note on stderr each that fails, and all of them when sandboxed.
-func startProviders(ctx context.Context, specs []providers.Spec, directory string, sandboxed bool) []*providers.Provider {
+// startProviders starts every provider at once, leaving out with a note on stderr and an alert each that fails, and all of them when sandboxed.
+func startProviders(ctx context.Context, specs []providers.Spec, directory string, sandboxed bool) ([]*providers.Provider, []server.Alert) {
 	if len(specs) > 0 && sandboxed {
 		fmt.Fprintln(os.Stderr, "nib: providers are off under NIB_SANDBOX=1, as they run outside the sandbox; set NIB_PROVIDERS_SANDBOX=1 too to host them")
-		return nil
+		return nil, nil
 	}
 	started := make([]*providers.Provider, len(specs))
+	failed := make([]server.Alert, len(specs))
 	var wait sync.WaitGroup
 	for i, spec := range specs {
 		wait.Go(func() {
 			p, err := providers.Start(ctx, spec, directory)
 			if err != nil {
+				failed[i] = server.Alert{ID: "provider:" + spec.Name, Text: fmt.Sprintf("the provider %v; its tools are not offered in this session", err)}
 				fmt.Fprintf(os.Stderr, "nib: provider %v; its tools are not offered\n", err)
 				return
 			}
@@ -219,7 +228,7 @@ func startProviders(ctx context.Context, specs []providers.Spec, directory strin
 		})
 	}
 	wait.Wait()
-	return slices.DeleteFunc(started, func(p *providers.Provider) bool { return p == nil })
+	return slices.DeleteFunc(started, func(p *providers.Provider) bool { return p == nil }), slices.DeleteFunc(failed, func(a server.Alert) bool { return a.ID == "" })
 }
 
 // outlive makes nib take and drop each of signals, so a write past a file size limit fails with EFBIG rather than ending nib mid-write. An

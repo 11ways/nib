@@ -62,6 +62,11 @@ type Options struct {
 	// NamesFile, when set, turns on naming the directories an agent's paths keep running through, and keeps the names agents get there
 	// for the next server of Names.Base.
 	NamesFile string
+	// Alerts are what went wrong as this server started, such as a provider that did not.
+	Alerts []Alert
+	// Hooked is whether nib's hook should be telling this server of the session's tool calls, as it is under Claude Code with the session's
+	// socket listening.
+	Hooked bool
 	// NamesKept, when set, is the private folder where the names each agent with a lasting key got are kept across server restarts.
 	NamesKept string
 }
@@ -107,6 +112,17 @@ type ShellStatus struct {
 	Summaries *SummaryState `json:"summaries,omitempty"`
 	// Calls are the hosted providers' tool calls running now, which a program outside nib may take long to answer.
 	Calls []Flight `json:"calls,omitempty"`
+	// Alerts are what the user should know is wrong with nib itself, which agents only ever see a part of.
+	Alerts []Alert `json:"alerts,omitempty"`
+}
+
+// AlertModel begins the ids of alerts about a model that is refused.
+const AlertModel = "model:"
+
+// Alert is one thing wrong with nib that the user can put right; ID stays the same while it is the same trouble, so a client tells it once.
+type Alert struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
 }
 
 // RunningCommand is a nibash call still running; times are Unix milliseconds.
@@ -193,6 +209,7 @@ var openCodeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 type Server struct {
 	*mcp.Server
 	options  Options
+	program  executable
 	engine   *engine.Engine
 	mu       sync.Mutex
 	sessions map[*mcp.ServerSession]*session
@@ -270,7 +287,7 @@ func New(options Options) *Server {
 	if e == nil {
 		e = engine.New()
 	}
-	s := &Server{options: options, engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity()}
+	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity()}
 	if options.NamesFile != "" && options.Names != nil {
 		s.defined.Automatic(options.NamesFile, options.Names.Base)
 		s.defined.Ignored = engine.Ignored
@@ -301,6 +318,8 @@ func New(options Options) *Server {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	destructive := true
 	writes := &mcp.ToolAnnotations{DestructiveHint: &destructive}
+	// Claude Code loads these into each session and finds the others, a provider's and nibash_status, when a search asks for them; the same
+	// key on the whole server would load them all.
 	always := mcp.Meta{"anthropic/alwaysLoad": true}
 	s.AddTool(&mcp.Tool{Name: "read", Description: readDescription, InputSchema: json.RawMessage(readSchema), Annotations: readOnly, Meta: always}, s.handle(s.read, false))
 	s.AddTool(&mcp.Tool{Name: "grep", Description: grepDescription, InputSchema: json.RawMessage(grepSchema), Annotations: readOnly, Meta: always}, s.handle(s.grep, false))
@@ -313,7 +332,7 @@ func New(options Options) *Server {
 		s.AddTool(&mcp.Tool{Name: engine.Skim, Description: skimDescription, InputSchema: json.RawMessage(skimSchema), Annotations: readOnly, Meta: always}, s.handle(s.skim, false))
 	}
 	if options.Channel {
-		s.AddTool(&mcp.Tool{Name: timerTool, Description: timerDescription, InputSchema: json.RawMessage(timerSchema)}, s.handle(s.timer, false))
+		s.AddTool(&mcp.Tool{Name: timerTool, Description: timerDescription, InputSchema: json.RawMessage(timerSchema), Meta: always}, s.handle(s.timer, false))
 	}
 	for _, p := range options.Providers {
 		for _, tool := range p.Tools {
@@ -1367,6 +1386,7 @@ func (s *Server) nibashStatus(ctx *engine.Context, args arguments, notes *[]stri
 	if view == "names" {
 		status.Names = s.namesView(ctx, &s.state(c.key).usage)
 	}
+	status.Alerts = append(status.Alerts, s.alerts()...)
 	if asJSON {
 		data, err := json.Marshal(status)
 		if err != nil {
@@ -1375,6 +1395,18 @@ func (s *Server) nibashStatus(ctx *engine.Context, args arguments, notes *[]stri
 		return engine.Result{Text: string(data), Verbatim: true}, nil
 	}
 	return engine.Result{Text: statusText(status, time.Now())}, nil
+}
+
+// unhookedAfter is how many calls the server answers without a word from nib's hook before it takes the hook for missing.
+const unhookedAfter = 10
+
+// alerts are what is wrong that the server itself knows of: what its start met, and a hook that never told it anything.
+func (s *Server) alerts() []Alert {
+	alerts := slices.Clone(s.options.Alerts)
+	if s.options.Hooked && s.activity.unhooked(unhookedAfter) {
+		alerts = append(alerts, Alert{ID: "hook", Text: "nib's Claude Code hook told this session's nib nothing, so subagents, compactions and idle time go unseen; run nib setup"})
+	}
+	return alerts
 }
 
 // statusText is a status as the model reads it: one row per command and job, its output lines after it behind "| ", which no anchor starts with.
@@ -1400,6 +1432,9 @@ func statusText(status ShellStatus, now time.Time) string {
 		}
 		lines = append(lines, fmt.Sprintf("job %%%d [%s] %s: %s; output: %s", job.ID, job.Agent, state, job.Command, job.Log))
 		tail(job.Tail)
+	}
+	for _, a := range status.Alerts {
+		lines = append(lines, "alert: "+a.Text)
 	}
 	lines = append(lines, viewLines(status)...)
 	if len(lines) == 0 {

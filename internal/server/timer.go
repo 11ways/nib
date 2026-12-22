@@ -68,6 +68,9 @@ type activity struct {
 	last   time.Time
 	flying int
 	turn   bool
+	// calls counts the nib calls that ended, and heard is set once the hook told anything.
+	calls  int
+	heard  bool
 	timers []*timer
 	next   int
 	// push sends a message to the main agent; set by the first timer made.
@@ -90,16 +93,24 @@ func (a *activity) begin(main bool) func() {
 	return func() {
 		a.mu.Lock()
 		a.flying--
+		a.calls++
 		a.last = a.now()
 		a.mu.Unlock()
 	}
+}
+
+// unhooked is whether calls nib calls ended and the hook, which tells of each, told nothing.
+func (a *activity) unhooked(calls int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.heard && a.calls >= calls
 }
 
 // told notes what the session's hook saw: event of the agent named, "" for the main agent.
 func (a *activity) told(event, agent string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.last = a.now()
+	a.last, a.heard = a.now(), true
 	if agent != "" {
 		return
 	}
