@@ -132,6 +132,9 @@ func TestOpenCodeRunsStandaloneInAFolderOfItsOwnWithTheKeyAndNoTools(t *testing.
 	// The user's own OpenCode settings in the environment must not reach the run.
 	t.Setenv("OPENCODE_CONFIG", "/user/opencode.json")
 	t.Setenv("XDG_DATA_HOME", filepath.Dir(data))
+	// Nor nib's own key, while a key every tool shares may be the one OpenCode uses.
+	t.Setenv("NIB_DECIDER_KEY", "nibs-own")
+	t.Setenv("OPENROUTER_API_KEY", "shared")
 	s := openCodeSummarizer(t, program, "opencode:deepseek/deepseek-flash", data, 5*time.Second)
 	in := SummaryInput{Command: "serve", TimedOut: true, Log: []string{"start", "waiting on lock", "tick"}, Excerpt: []int{1, 2, 3}}
 	got := s.Summarize(context.Background(), in)
@@ -161,7 +164,7 @@ func TestOpenCodeRunsStandaloneInAFolderOfItsOwnWithTheKeyAndNoTools(t *testing.
 	}
 	for name, want := range map[string]string{"HOME": home, "XDG_DATA_HOME": home + "/data", "XDG_CONFIG_HOME": home + "/config",
 		"XDG_STATE_HOME": home + "/state", "XDG_CACHE_HOME": home + "/cache", "TMPDIR": home + "/tmp", "OPENCODE_DB": ":memory:",
-		"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG": ""} {
+		"OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG": "", "NIB_DECIDER_KEY": "", "OPENROUTER_API_KEY": "shared"} {
 		if vars[name] != want {
 			t.Errorf("%s=%q, want %q", name, vars[name], want)
 		}

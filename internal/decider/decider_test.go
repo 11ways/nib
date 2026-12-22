@@ -3,6 +3,7 @@ package decider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -41,6 +42,8 @@ func TestParseReadsEveryVariableAndRefusesWhatItCannotHonour(t *testing.T) {
 		{"NIB_DECIDER": "magic"},
 		{"NIB_DECIDER": "openrouter"},
 		{"NIB_DECIDER": "openrouter", "NIB_DECIDER_KEY": "k", "NIB_SANDBOX": "1"},
+		{"NIB_DECIDER_SUMMARY": "vendor/model", "NIB_DECIDER_KEY": "k", "NIB_SANDBOX": "1"},
+		{"NIB_DECIDER_SUMMARY": "opencode:vendor/model", "NIB_SANDBOX": "1"},
 		{"NIB_DECIDER": "openrouter", "NIB_DECIDER_KEY": "k", "NIB_DECIDER_TIMEOUT": "soon"},
 	} {
 		if _, err := Parse(env(bad)); err == nil {
@@ -49,6 +52,33 @@ func TestParseReadsEveryVariableAndRefusesWhatItCannotHonour(t *testing.T) {
 	}
 	if _, err := Parse(env(map[string]string{"NIB_DECIDER": "magic"})); !strings.Contains(err.Error(), "fixed, keywords, openrouter") {
 		t.Errorf("the error must list the kinds: %v", err)
+	}
+}
+
+// Whatever sends output off the machine needs the sandbox's opt-in, the programs that run summaries on the user's own login too.
+func TestTheSandboxAllowsNoSummarizerUnasked(t *testing.T) {
+	fakeClaude(t, "", 0)
+	for _, entry := range []string{"claude-p:haiku", "opencode:vendor/model", "vendor/model"} {
+		vars := map[string]string{"NIB_DECIDER_SUMMARY": entry, "NIB_DECIDER_KEY": "k", "NIB_SANDBOX": "1"}
+		if _, err := Parse(env(vars)); err == nil || !strings.Contains(err.Error(), "allows only with NIB_DECIDER_SANDBOX=1") {
+			t.Errorf("%s in the sandbox: %v", entry, err)
+		}
+		vars["NIB_DECIDER_SANDBOX"] = "1"
+		if c, err := Parse(env(vars)); err != nil || len(c.Summary) != 1 {
+			t.Errorf("%s in the sandbox that allows it: %v", entry, err)
+		}
+	}
+}
+
+func TestSecretsAreEveryVariableTheKeyComesFrom(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range Secrets {
+		if key, _, err := findKey(env(map[string]string{name: "k", "HOME": home})); key != "k" || err != nil {
+			t.Errorf("%s gives %q, %v", name, key, err)
+		}
+	}
+	if _, err := Parse(env(map[string]string{"NIB_DECIDER": "openrouter", "HOME": home})); !errors.Is(err, ErrNoKey) || !strings.Contains(err.Error(), "needs an OpenRouter key; nib looked in "+strings.Join(Secrets, ", ")) {
+		t.Errorf("without a key: %v", err)
 	}
 }
 

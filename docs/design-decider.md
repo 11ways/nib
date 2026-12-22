@@ -17,8 +17,8 @@ of always the first 100 and last 200. Same trigger and budget as before (over 40
 2. **Every cut is announced**: each row a decider chose among is numbered with its log line (`N|TEXT`), so the numbers
    show each gap; the fixed cut names its one gap; a closing note says who chose.
 3. **The whole output stays in the log.**
-4. **Output leaves the machine only when asked:** `NIB_DECIDER=openrouter`, and under `NIB_SANDBOX=1` also
-   `NIB_DECIDER_SANDBOX=1`; any other combination with `openrouter` stops nib at startup.
+4. **Output leaves the machine only when asked:** `NIB_DECIDER=openrouter` or `NIB_DECIDER_SUMMARY`, and under
+   `NIB_SANDBOX=1` also `NIB_DECIDER_SANDBOX=1`; either without it stops a sandboxed nib at startup.
 5. **Failure is never worse than keywords:** a failed model leaves keywords to decide, with the reason in the note.
 
 **Non-goals:** summaries; rewriting, reordering or merging rows; background jobs (their output goes only to a log);
@@ -250,7 +250,7 @@ directory under the roots is writable by sandboxed programs.
 | `NIB_DECIDER_TIMEOUT` | `30000` | ms for the whole decision |
 | `NIB_DECIDER_SUMMARY`, `_URL`, `_TIMEOUT` | unset, OpenRouter's chat endpoint, `30000` | summarizers (section 16) |
 | `NIB_DECIDER_CACHE` | unset | directory for answers on disk |
-| `NIB_DECIDER_SANDBOX` | unset | `1` allows `openrouter` under `NIB_SANDBOX=1`; without it nib stops at startup (review M9) |
+| `NIB_DECIDER_SANDBOX` | unset | `1` allows `openrouter`, and a summarizer of any kind, under `NIB_SANDBOX=1`; without it nib stops at startup (review M9) |
 
 ## 10. Privacy (review M7)
 
@@ -260,6 +260,10 @@ sends the secrets in it; the README says so plainly. There is no secret-pattern 
 security). Never sent: nib's file rows, the kept start and end, the log path, the working directory. Every request, a
 summary's included, carries the ZDR and no-collection flags; OpenRouter's own prompt logging is an account setting the
 README tells users to check.
+
+The variables nib takes its key from are `decider.Secrets`, the one list both the lookup and whoever starts a program for
+nib go by. The programs `claude-p` and `opencode` summarizers run get no `NIB_DECIDER_KEY`; `OPENROUTER_API_KEY`, which
+every tool shares, may be the one OpenCode uses and stays.
 
 ## 11. Cost and expected saving (review M2)
 

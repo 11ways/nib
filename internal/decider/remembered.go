@@ -2,6 +2,7 @@ package decider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,10 +63,22 @@ func OpenCodeVars(program string) map[string]string {
 	return map[string]string{"NIB_DECIDER_OPENCODE": program}
 }
 
-// findKey is the OpenRouter key: from NIB_DECIDER_KEY or OPENROUTER_API_KEY, else the key file in nib's config folder, else OpenCode's
+// ErrNoKey is in the error of a configuration whose models need an OpenRouter key where nib found none.
+var ErrNoKey = errors.New("an OpenRouter key")
+
+// Secrets are the variables nib takes its OpenRouter key from, in the order it looks: nib's own first, then the one every tool shares. The
+// programs nibash starts must not see what nib keeps to itself.
+var Secrets = []string{"NIB_DECIDER_KEY", "OPENROUTER_API_KEY"}
+
+// programEnv is environ without nib's own key, for a program a summarizer runs, which has a login of its own.
+func programEnv(environ []string) []string {
+	return slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, Secrets[0]+"=") })
+}
+
+// findKey is the OpenRouter key: from the first of Secrets that is set, else the key file in nib's config folder, else OpenCode's
 // openrouter entry in its auth.json, read only; looked names where it searched, for an error.
 func findKey(getenv func(string) string) (key, looked string, err error) {
-	places := []string{"NIB_DECIDER_KEY", "OPENROUTER_API_KEY"}
+	places := slices.Clone(Secrets)
 	for _, name := range places {
 		if key = getenv(name); key != "" {
 			return key, "", nil

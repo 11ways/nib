@@ -233,6 +233,11 @@ func (d *doctor) models(ctx context.Context) {
 	if problem != nil {
 		d.warn("", "the decider choice nib setup remembered is not used: %v", problem)
 	}
+	if errors.Is(err, decider.ErrNoKey) && os.Getenv(server.ShapeSocketEnv) != "" {
+		// Not what sessions get: this doctor's own environment lacks the key.
+		d.warn("run nib doctor in a terminal", "nib doctor runs inside nibash, which keeps nib's key from programs, and found none elsewhere, so the models were not checked")
+		return
+	}
 	if err != nil {
 		d.fail("nib setup --decider KIND, or the variable it names", "nib does not start with this decider: %v", err)
 		return

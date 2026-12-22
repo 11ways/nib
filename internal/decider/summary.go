@@ -590,6 +590,7 @@ func (s *summaries) claude(ctx context.Context, e SummaryEntry, prompt, text str
 	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", e.Model, "--tools", "", "--output-format", "json", "--system-prompt", prompt,
 		"--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands")
 	cmd.Dir = dir
+	cmd.Env = programEnv(os.Environ())
 	cmd.Stdin = strings.NewReader(text)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout

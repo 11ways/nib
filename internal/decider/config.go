@@ -103,7 +103,7 @@ func Parse(getenv func(string) string) (Config, error) {
 			return "", err
 		}
 		if key == "" {
-			return "", fmt.Errorf("%s needs an OpenRouter key; nib looked in %s", what, looked)
+			return "", fmt.Errorf("%s needs %w; nib looked in %s", what, ErrNoKey, looked)
 		}
 		return key, nil
 	}
@@ -120,6 +120,10 @@ func Parse(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 		c.Summary = entries
+		// Each kind sends the output elsewhere, claude-p and opencode through programs that run outside the sandbox.
+		if !sandboxAllows(getenv) {
+			return Config{}, errors.New("NIB_DECIDER_SUMMARY sends program output to its summarizers' models, " + sandboxRefuses)
+		}
 		if slices.ContainsFunc(entries, func(e SummaryEntry) bool { return e.Program == "" }) {
 			if c.Key, err = needKey("NIB_DECIDER_SUMMARY names an OpenRouter model, which"); err != nil {
 				return Config{}, err
@@ -146,8 +150,8 @@ func Parse(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if getenv("NIB_SANDBOX") == "1" && getenv("NIB_DECIDER_SANDBOX") != "1" {
-		return Config{}, errors.New("NIB_DECIDER=openrouter sends program output to OpenRouter, which NIB_SANDBOX=1 allows only with NIB_DECIDER_SANDBOX=1")
+	if !sandboxAllows(getenv) {
+		return Config{}, errors.New("NIB_DECIDER=openrouter sends program output to OpenRouter, " + sandboxRefuses)
 	}
 	if models := getenv("NIB_DECIDER_MODEL"); models != "" {
 		c.Models = nil
@@ -167,6 +171,13 @@ func Parse(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+const sandboxRefuses = "which NIB_SANDBOX=1 allows only with NIB_DECIDER_SANDBOX=1"
+
+// sandboxAllows is whether output may leave the machine: always outside sandbox mode, and inside it once the user said so.
+func sandboxAllows(getenv func(string) string) bool {
+	return getenv("NIB_SANDBOX") != "1" || getenv("NIB_DECIDER_SANDBOX") == "1"
 }
 
 // milliseconds reads a variable holding a number of milliseconds; unset keeps otherwise.

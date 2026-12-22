@@ -446,7 +446,9 @@ path; sending the same call again lets it through.
   without it. Reads are not restricted.
 - `NIB_SANDBOX=1`: every tool, reads included, stays inside the roots, judged after resolving symlinks. nibash's
   programs run in bwrap with the system read-only, the roots writable, a private `/tmp` and no network
-  (`NIB_SANDBOX_NETWORK=1` allows it). Without bwrap nib refuses to start unless `NIB_SHELL=0`.
+  (`NIB_SANDBOX_NETWORK=1` allows it). Without bwrap nib refuses to start unless `NIB_SHELL=0`. A decision model or a
+  summarizer, `claude-p` and `opencode` too, sends output out of the sandbox, so nib starts with one only when
+  `NIB_DECIDER_SANDBOX=1` allows it.
 
 ## Providers
 
@@ -487,7 +489,7 @@ hook that never reported. Its slash commands open panes: `/nibash` (commands and
 | `NIB_DECIDER_CACHE` | unset | directory to cache decisions and summaries on disk |
 | `NIB_DECIDER_LEDGER` | `~/.local/state/nib/models.jsonl` | the ledger of model calls `nib stats` reads; `off` keeps none |
 | `NIB_FALLBACK_LOG` | `~/.local/state/nib/fallbacks.jsonl` | the log of fallbacks `nib stats fallbacks` reads; `off` keeps none |
-| `NIB_DECIDER_SANDBOX` | unset | `1` allows `openrouter` under `NIB_SANDBOX=1` |
+| `NIB_DECIDER_SANDBOX` | unset | `1` allows `openrouter` and every summarizer under `NIB_SANDBOX=1` |
 
 nib keeps its files under the home folder on every OS (`XDG_*` variables move them): settings in `~/.config/nib`,
 state in `~/.local/state/nib`, the mod in `~/.local/share/nib`.

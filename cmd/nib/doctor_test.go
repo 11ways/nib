@@ -225,6 +225,9 @@ func TestDoctorTellsWhatOpenRouterSaysOfTheKeyAndHowLongNoModelAnswered(t *testi
 
 	p.register(`{"command": "nib", "args": [], "env": {"NIB_DECIDER": "openrouter"}}`)
 	p.finds(1, "fail: nib does not start with this decider: NIB_DECIDER=openrouter needs an OpenRouter key")
+	// A program nibash started was not given the key a session has.
+	t.Setenv(server.ShapeSocketEnv, "/run/nib.sock")
+	p.finds(0, "warn: nib doctor runs inside nibash, which keeps nib's key from programs")
 }
 
 func TestDoctorStartsEachProvider(t *testing.T) {
