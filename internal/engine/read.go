@@ -433,8 +433,27 @@ func repeatKeys(lines []PlainLine, masked bool) []string {
 	return keys
 }
 
-// MaskDigits is a line's text with every run of digits masked, as Repeats compares masked lines.
-func MaskDigits(text string) string { return digits.ReplaceAllString(text, "0") }
+// MaskDigits is a line's text with every run of digits masked, as Repeats compares masked lines. It runs on every line of a log, so like
+// PlainText it takes no regex.
+func MaskDigits(text string) string {
+	digit := func(b byte) bool { return b >= '0' && b <= '9' }
+	at := 0
+	for at < len(text) && !digit(text[at]) {
+		at++
+	}
+	if at == len(text) {
+		return text
+	}
+	masked := append(make([]byte, 0, len(text)), text[:at]...)
+	for ; at < len(text); at++ {
+		if !digit(text[at]) {
+			masked = append(masked, text[at])
+		} else if at == 0 || !digit(text[at-1]) {
+			masked = append(masked, '0')
+		}
+	}
+	return string(masked)
+}
 
 // Numbers are a line's runs of digits, in order: what MaskDigits masks.
 func Numbers(text string) []string { return digits.FindAllString(text, -1) }
@@ -1359,11 +1378,24 @@ func (e *Engine) sinceBlock(ctx *Context, t *target, source *text, since string,
 	}
 }
 
-var controlChars = regexp.MustCompile(`[\x00-\x08\x0b-\x1f\x7f]`)
-
 // PlainText is a line for looking only: escape codes and other control characters removed.
 func PlainText(content string) string {
-	return controlChars.ReplaceAllString(visible(content), "")
+	content = visible(content)
+	control := func(b byte) bool { return b < 9 || b > 10 && b < 32 || b == 127 }
+	at := 0
+	for at < len(content) && !control(content[at]) {
+		at++
+	}
+	if at == len(content) {
+		return content
+	}
+	plain := append(make([]byte, 0, len(content)), content[:at]...)
+	for ; at < len(content); at++ {
+		if !control(content[at]) {
+			plain = append(plain, content[at])
+		}
+	}
+	return string(plain)
 }
 
 // plainBlock is lines for looking only: no numbers, tag or snapshot, escape codes stripped, long lines shortened and, unless collapse is false,

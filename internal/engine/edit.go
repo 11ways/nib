@@ -668,8 +668,9 @@ const (
 )
 
 // alike says how alike two lines are, from 0 to 1: their common start and end, indentation aside, against the longer one.
-func alike(a, b string) float64 {
-	x, y := js.Units(js.Trim(a)), js.Units(js.Trim(b))
+func alike(a, b string) float64 { return alikeUnits(js.Units(js.Trim(a)), js.Units(js.Trim(b))) }
+
+func alikeUnits(x, y []uint16) float64 {
 	if min(len(x), len(y)) < alikeMinChars {
 		return 0
 	}
@@ -712,9 +713,13 @@ func offByOne(path string, source *text, edits []snapshots.LineEdit, result appl
 		if edit.Operation != snapshots.Replace || len(edit.Content) == 0 || edit.Quoted {
 			continue
 		}
+		written := map[string]bool{}
+		for _, row := range edit.Content {
+			written[row] = true
+		}
 		added := true
 		for line := edit.Start; line <= edit.End && added; line++ {
-			added = slices.Contains(edit.Content, lineContent(source.lines[line-1]))
+			added = written[lineContent(source.lines[line-1])]
 		}
 		neighbour := func(kept, row string) float64 {
 			if added && syntax.DistinctImports(path, kept, row) {
@@ -736,6 +741,56 @@ func offByOne(path string, source *text, edits []snapshots.LineEdit, result appl
 	return warnings
 }
 
+// alikeTries is how many pairs of lines one edit's checks compare for likeness, about a tenth of a second's worth, before they give up: two
+// long ranges that share little would take a time that grows with the product of their lengths, the file locked all the while.
+const alikeTries = 2_000_000
+
+// likenesses finds whether any of a patch's new rows resembles a line: is the same, indentation aside, or alike.
+type likenesses struct {
+	rows  [][]uint16
+	same  map[string]bool
+	next  int
+	tries int
+}
+
+func newLikenesses(rows []string) *likenesses {
+	l := &likenesses{rows: make([][]uint16, len(rows)), same: map[string]bool{}, tries: alikeTries}
+	for i, row := range rows {
+		trimmed := js.Trim(row)
+		l.same[trimmed] = true
+		l.rows[i] = js.Units(trimmed)
+	}
+	return l
+}
+
+// resembled looks at the rows from the one after the last found outward, as lines and the rows that replace them mostly come in one order.
+// Once tries is below 0 it is always false, and nothing it said counts.
+func (l *likenesses) resembled(line string) bool {
+	trimmed := js.Trim(line)
+	if l.same[trimmed] {
+		return true
+	}
+	units := js.Units(trimmed)
+	if len(units) < alikeMinChars {
+		return false
+	}
+	for down, up := l.next, l.next-1; down < len(l.rows) || up >= 0; down, up = down+1, up-1 {
+		for _, i := range [2]int{down, up} {
+			if i < 0 || i >= len(l.rows) {
+				continue
+			}
+			if l.tries--; l.tries < 0 {
+				return false
+			}
+			if alikeUnits(l.rows[i], units) >= alikeThreshold {
+				l.next = i + 1
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // swallowed warns about a replaced range one line too long: its first or last old line, long enough to judge, lives on in no new row of the
 // patch while the range's other lines do, so the range likely took in a line it never meant to change. A range that gains rows as well, which
 // an insert next to the meant line does, warns only when the kept lines moved to the edge the lost line left: an edge line rewritten in place
@@ -748,9 +803,8 @@ func swallowed(source *text, edits []snapshots.LineEdit, result applied) []strin
 	resembles := func(row, line string) bool {
 		return js.Trim(row) == js.Trim(line) || alike(row, line) >= alikeThreshold
 	}
-	resembled := func(line string) bool {
-		return slices.ContainsFunc(rows, func(row string) bool { return resembles(row, line) })
-	}
+	found := newLikenesses(rows)
+	resembled := found.resembled
 	var warnings []string
 	for index, edit := range edits {
 		if edit.Operation != snapshots.Replace || len(edit.Content) == 0 || edit.Quoted || edit.Opaque {
@@ -786,9 +840,9 @@ func swallowed(source *text, edits []snapshots.LineEdit, result applied) []strin
 		}
 		last := len(old) - 1
 		switch {
-		case lost(last) && live(old[:last]) && (!grows || resembles(edit.Content[len(edit.Content)-1], old[last-1])):
+		case lost(last) && live(old[:last]) && (!grows || resembles(edit.Content[len(edit.Content)-1], old[last-1])) && found.tries >= 0:
 			warnings = append(warnings, fmt.Sprintf("The edit of lines %d-%d dropped line %d, %s: no new row resembles it, while they keep the range's other lines. If the range was meant to end at line %d, this hunk, with the new tag, puts it back:\nPUT >%d:\n+%s", edit.Start, edit.End, edit.End, short(old[last]), edit.End-1, at+length, old[last]))
-		case lost(0) && live(old[1:]) && (!grows || resembles(edit.Content[0], old[1])):
+		case lost(0) && live(old[1:]) && (!grows || resembles(edit.Content[0], old[1])) && found.tries >= 0:
 			warnings = append(warnings, fmt.Sprintf("The edit of lines %d-%d dropped line %d, %s: no new row resembles it, while they keep the range's other lines. If the range was meant to start at line %d, this hunk, with the new tag, puts it back:\nPUT <%d:\n+%s", edit.Start, edit.End, edit.Start, short(old[0]), edit.Start+1, at+1, old[0]))
 		}
 	}

@@ -43,7 +43,6 @@ var (
 	declarationEnd = regexp.MustCompile("[(=:{<\\[,;\"'`]")
 	declarationGrp = regexp.MustCompile(`^` + jsSpace + `*(func|pub)` + jsSpace + `*\([^)]*\)`)
 	declarationWrd = regexp.MustCompile(`\b(function|def|fn|func|fun|class|interface|type|struct|enum|trait|impl|union|const|let|var|val|export|pub|module|namespace|object|record|protocol|extension|macro|sub|proc|local|static|public|private|protected|internal|abstract|final|async|override|readonly|declare|default|extern|inline|virtual|sealed|typealias|defmodule|defp|defn|defmacro)\b`)
-	regexPrefix    = regexp.MustCompile(`(^|[(,=:\[!&|?{};]|\breturn)` + jsSpace + `*$`)
 	escaped        = regexp.MustCompile(`\\[^\n\r\x{2028}\x{2029}]`)
 )
 
@@ -244,7 +243,7 @@ func scanCode(lines []string, code func(index int, char byte)) []bool {
 				} else {
 					at += 2 + end + 2
 				}
-			} else if char == '/' && regexPrefix.MatchString(t[:at]) {
+			} else if char == '/' && beforeRegex(t[:at]) {
 				at = regexEnd(t, at+1)
 			} else {
 				if code != nil {
@@ -255,6 +254,17 @@ func scanCode(lines []string, code func(index int, char byte)) []bool {
 		}
 	}
 	return result
+}
+
+// beforeRegex says whether a / after code opens a regex literal rather than divides: at a line's start, or after an operator, an opening
+// bracket or return. It looks back only as far as the last thing written, as a line of a bundle can hold thousands of slashes.
+func beforeRegex(code string) bool {
+	code = strings.TrimRightFunc(code, js.IsSpace)
+	if code == "" || strings.IndexByte("(,=:[!&|?{};", code[len(code)-1]) >= 0 {
+		return true
+	}
+	rest, ok := strings.CutSuffix(code, "return")
+	return ok && (rest == "" || !isWordByte(rest[len(rest)-1]))
 }
 
 // regexEnd is the offset just past a regex literal whose body starts at at; a / inside a [class] does not end it.
