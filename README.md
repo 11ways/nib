@@ -260,7 +260,7 @@ REM
 - A patch that does not parse writes nothing. When its problems all lie in some files' sections, the refusal carries a
   token holding the other sections, so `REAPPLY TOKEN` followed by only the corrected sections applies the whole patch.
 - Every section is checked before anything is written. Each file is written atomically, keeping its BOM, line endings,
-  final newline, mode and owner. Hardlinked targets are refused.
+  final newline, mode and owner. New rows end as most of the file's lines do. Hardlinked targets are refused.
 - The response gives the new tag and one unchanged row on each side of every change; rows the agent sent print as
   `[lines 40-46 as you sent them]`.
 - The edit applies but warns when a range looks one line off, brackets stop balancing, the file stops parsing, a Java

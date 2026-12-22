@@ -527,7 +527,7 @@ func snapshot(file *os.File, limit int) (*held, error) {
 
 const bom = "\xef\xbb\xbf"
 
-// text is a decoded file: BOM, body without it, raw lines with their line breaks, and the line ending edits write.
+// text is a decoded file: BOM, body without it, raw lines with their line breaks, and the line ending edits write (usualEnding).
 type text struct {
 	decoded string
 	bom     string
@@ -559,11 +559,26 @@ func decodeText(data []byte) (*text, error) {
 	}
 	t.body = decoded[len(t.bom):]
 	t.lines = rawLines(t.body)
-	t.ending = "\n"
-	if strings.Contains(t.body, "\r\n") {
-		t.ending = "\r\n"
-	}
+	t.ending = usualEnding(t.lines)
 	return t, nil
+}
+
+// usualEnding is the line break most of lines end with, or the first one's where as many end with each: a file holding one stray CRLF, as a
+// program or a paste leaves, is still an LF file.
+func usualEnding(lines []string) string {
+	crlf, lf := 0, 0
+	for _, line := range lines {
+		switch {
+		case strings.HasSuffix(line, "\r\n"):
+			crlf++
+		case strings.HasSuffix(line, "\n"):
+			lf++
+		}
+	}
+	if crlf > lf || crlf > 0 && crlf == lf && strings.HasSuffix(lines[0], "\r\n") {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 // rawLines is body.match(/[^\n]*\n|[^\n]+$/g) ?? [""]: lines with their line breaks.

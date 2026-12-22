@@ -22,6 +22,7 @@ import (
 	"github.com/11ways/nib/internal/platform"
 	"github.com/11ways/nib/internal/snapshots"
 	"github.com/11ways/nib/internal/syntax"
+	"github.com/11ways/nib/internal/tag"
 	"github.com/11ways/nib/internal/trash"
 )
 
@@ -919,13 +920,20 @@ func bracketCounter(file string) func([]string) []brackets {
 	return bracketsOf
 }
 
-// rawChanges are edits as the raw lines applyChanges writes, in the file's line ending.
+// rawChanges are edits as the raw lines applyChanges writes: in the file's line ending, but for a line that replaces one, which keeps its.
 func rawChanges(source *text, edits []snapshots.LineEdit) []rawEdit {
 	changes := make([]rawEdit, len(edits))
 	for i, e := range edits {
 		raw := make([]string, len(e.Content))
+		paired := e.Operation == snapshots.Replace && len(e.Content) == e.End-e.Start+1
 		for j, line := range e.Content {
-			raw[j] = line + source.ending
+			ending := source.ending
+			if paired {
+				if own := finalNewline(source.lines[e.Start-1+j]); own != "" {
+					ending = own
+				}
+			}
+			raw[j] = line + ending
 		}
 		changes[i] = rawEdit{e, raw}
 	}
@@ -2590,7 +2598,8 @@ func (e *Engine) Write(ctx *Context, path, content string, tagValue string) (res
 	}, nil)
 }
 
-// Append adds content's lines at the end of the file at path, as an edit's PUT >$: does and so without a tag, or creates the file.
+// Append adds content's lines at the end of the file at path, as an edit's PUT >$: does and so without a tag, or creates the file; an empty
+// file has no line ending or final newline to keep, so it gets content as it is.
 func (e *Engine) Append(ctx *Context, path, content string) (result Result, err error) {
 	if _, err := os.Lstat(ctx.resolve(path)); missing(err) {
 		return e.Write(ctx, path, content, "")
@@ -2598,8 +2607,11 @@ func (e *Engine) Append(ctx *Context, path, content string) (result Result, err 
 	if content == "" {
 		return Result{}, fmt.Errorf("nothing to append to %s: content is empty", path)
 	}
+	if info, err := os.Stat(ctx.resolve(path)); err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+		return e.Write(ctx, path, content, tag.Of(""))
+	}
 	defer func() { result.Text = e.teachRowNotes(ctx, result.Text) }()
-	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(content, "\r\n", "\n"), "\n"), "\n")
 	tail := snapshots.LineEdit{Start: snapshots.Tail, End: snapshots.Tail, Operation: snapshots.After, Edge: true, Content: lines}
 	return e.apply(ctx, []*patch.Section{{Path: path, Edits: []snapshots.LineEdit{tail}}}, nil)
 }
