@@ -446,25 +446,54 @@ type ripgrepOutput struct {
 	notes          []string
 }
 
+// withoutGit is the flag that keeps .git/ out of a search, with the call's own globs. ripgrep takes the last glob a path matches, so the flag
+// goes after them, or a glob as wide as * would bring .git/ back; with one that names .git, which asks for it, there is no flag.
+func withoutGit(globs []string) []string {
+	flags := make([]string, 0, 2*len(globs)+2)
+	named := slices.ContainsFunc(globs, func(glob string) bool {
+		return !strings.HasPrefix(glob, "!") && slices.Contains(strings.Split(glob, "/"), ".git")
+	})
+	for _, glob := range globs {
+		flags = append(flags, "--glob", glob)
+	}
+	if !named {
+		flags = append(flags, "--glob", "!.git")
+	}
+	return flags
+}
+
 // ripgrep runs rg with args over roots and the nested repositories they hold.
 func ripgrep(ctx *Context, signal context.Context, roots []string, args []string) (ripgrepOutput, error) {
+	searched, notes, err := withNested(signal, roots, args)
+	if err != nil {
+		return ripgrepOutput{}, err
+	}
+	out, err := runRipgrep(ctx, signal, searched, args)
+	out.notes = notes
+	return out, err
+}
+
+// withNested is roots with the nested repositories they hold that a search with args would leave out, and the notes on looking for them.
+func withNested(signal context.Context, roots, args []string) (searched, notes []string, err error) {
 	var globs []string
 	for index, arg := range args {
 		if index > 0 && args[index-1] == "--glob" && arg != "!.git" {
 			globs = append(globs, arg)
 		}
 	}
-	var nested, notes []string
-	if !slices.Contains(args, "--no-ignore") {
-		var err error
-		nested, notes, err = hiddenRepositories(signal, roots, globs)
-		if err != nil {
-			return ripgrepOutput{}, err
-		}
+	if slices.Contains(args, "--no-ignore") {
+		return roots, nil, nil
 	}
-	all := append(append(slices.Clone(args), "--"), roots...)
-	all = append(all, nested...)
-	cmd := exec.CommandContext(signal, "rg", all...)
+	nested, notes, err := hiddenRepositories(signal, roots, globs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(slices.Clone(roots), nested...), notes, nil
+}
+
+// runRipgrep runs rg with args over exactly searched.
+func runRipgrep(ctx *Context, signal context.Context, searched, args []string) (ripgrepOutput, error) {
+	cmd := exec.CommandContext(signal, "rg", append(append(slices.Clone(args), "--"), searched...)...)
 	cmd.Dir = ctx.Directory
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -479,15 +508,164 @@ func ripgrep(ctx *Context, signal context.Context, roots []string, args []string
 	if exit != nil && exit.ExitCode() == 2 && stdout.Len() == 0 {
 		return ripgrepOutput{}, fmt.Errorf("rg failed: %s", js.Trim(stderr.String()))
 	}
-	return ripgrepOutput{stdout.String(), stderr.String(), notes}, nil
+	return ripgrepOutput{stdout: stdout.String(), stderr: stderr.String()}, nil
+}
+
+// problemLine is what ripgrep says of a path it could not search: the path, then the system's error.
+var problemLine = regexp.MustCompile(`^(?:rg: )?(.+): ([^:]+) \(os error \d+\)$`)
+
+// problemsShown is how many of the paths ripgrep could not search a note names.
+const problemsShown = 3
+
+// unsearched is the note on the paths ripgrep says it could not search, "" for none, and the rest of what it said.
+func unsearched(ctx *Context, stderr string) (note, rest string) {
+	var problems, others []string
+	for _, line := range strings.Split(js.Trim(stderr), "\n") {
+		if found := problemLine.FindStringSubmatch(line); found == nil {
+			others = append(others, line)
+		} else if problem := ctx.display(found[1]) + ": " + found[2]; !slices.Contains(problems, problem) {
+			problems = append(problems, problem)
+		}
+	}
+	rest = js.Trim(strings.Join(others, "\n"))
+	if len(problems) == 0 {
+		return "", rest
+	}
+	slices.Sort(problems)
+	named := strings.Join(problems[:min(len(problems), problemsShown)], ", ")
+	if len(problems) > problemsShown {
+		named += fmt.Sprintf(" and %d more", len(problems)-problemsShown)
+	}
+	return fmt.Sprintf("[ripgrep could not search %s: %s]", plural(len(problems), "path"), named), rest
+}
+
+// textSearch is a grep's search: what ripgrep found, and the files under its folders ripgrep left at their first NUL byte, taking them for
+// binary, although they match.
+type textSearch struct {
+	ripgrepOutput
+	binary []string
+}
+
+// searchText runs command over roots. A file named among them is searched whole, whatever bytes it holds; in a folder ripgrep leaves a file
+// at its first NUL byte without a word, so a second search beside the first, which ends within ignoredMatchesTimeout or tells nothing, finds
+// those that match.
+func searchText(ctx *Context, signal context.Context, roots, command []string) (textSearch, error) {
+	var folders, large, named []string
+	for _, root := range roots {
+		switch info, err := os.Stat(root); {
+		case err == nil && info.IsDir():
+			folders = append(folders, root)
+		// Past what nib holds, a line of bytes without a line break has no bound; ripgrep takes a NUL for one there.
+		case err != nil || info.Size() > TextLimit:
+			large = append(large, root)
+		default:
+			named = append(named, root)
+		}
+	}
+	var found textSearch
+	add := func(out ripgrepOutput) {
+		found.stdout += out.stdout
+		found.stderr += out.stderr
+	}
+	skipped := make(chan []string, 1)
+	if len(folders)+len(large) > 0 {
+		searched, notes, err := withNested(signal, folders, command)
+		if err != nil {
+			return textSearch{}, err
+		}
+		found.notes = notes
+		if len(folders) > 0 {
+			go func() { skipped <- matchingBinaries(ctx, signal, searched, command) }()
+		} else {
+			skipped <- nil
+		}
+		out, err := runRipgrep(ctx, signal, append(slices.Clone(searched), large...), command)
+		if err != nil {
+			return textSearch{}, err
+		}
+		add(out)
+		found.binary = <-skipped
+	}
+	if len(named) > 0 {
+		out, err := runRipgrep(ctx, signal, named, append(slices.Clone(command), "--text"))
+		if err != nil {
+			return textSearch{}, err
+		}
+		add(out)
+	}
+	return found, nil
+}
+
+// matchingBinaries are the files under searched that match command, those ripgrep takes for binary included; nil when that takes too long.
+func matchingBinaries(ctx *Context, signal context.Context, searched, command []string) []string {
+	signal, cancel := context.WithTimeout(signal, ignoredMatchesTimeout)
+	defer cancel()
+	args := slices.DeleteFunc(slices.Clone(command), func(a string) bool { return a == "--json" })
+	out, err := runRipgrep(ctx, signal, searched, append(args, "--binary", "--files-with-matches"))
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(out.stdout, "\n"), "\n")
+}
+
+// strayRuns is how many runs of control characters a text file may hold, as a log cut off under its writer does, and strayShare how many
+// bytes of it make up for one more; past both it is binary.
+const (
+	strayRuns  = 8
+	strayShare = 1000
+)
+
+// textual says whether the file at path, one ripgrep took for binary, is text but for a few stray bytes, which nib can hold.
+func textual(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > TextLimit {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	runs, inside := 0, false
+	for _, b := range data {
+		control := b < 9 || b > 13 && b < 32 && b != 27 || b == 127
+		if control && !inside {
+			runs++
+		}
+		inside = control
+	}
+	return runs <= max(strayRuns, len(data)/strayShare)
+}
+
+// binaryNote names the files whose matches are left out, as ripgrep takes them for binary.
+func binaryNote(ctx *Context, files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	shown := make([]string, len(files))
+	for i, file := range files {
+		shown[i] = ctx.display(file)
+	}
+	slices.Sort(shown)
+	named := strings.Join(shown[:min(len(shown), ignoredShown)], ", ")
+	if len(shown) > ignoredShown {
+		named += fmt.Sprintf(" and %d more", len(shown)-ignoredShown)
+	}
+	verb := "match"
+	if len(files) == 1 {
+		verb = "matches"
+	}
+	return fmt.Sprintf("[%s %s too, past a NUL byte where a search of a folder stops: %s; name a file in paths to search all of it]", plural(len(files), "binary file"), verb, named)
 }
 
 // ignoredMatchesTimeout bounds the second search of a grep that found nothing, through files its ignore rules skip, which can be many
 // (dependencies, build output).
 const ignoredMatchesTimeout = 3 * time.Second
 
-// ignoredShown is how many of the ignored files that match the note names.
+// ignoredShown is how many of the ignored files that match the note names, and of the binary ones.
 const ignoredShown = 3
+
+// sniffed is how many of the files ripgrep took for binary a grep looks into for text.
+const sniffed = 100
 
 // ignoredMatches is the note for a search with command over roots that found nothing, where files its ignore rules skip do match; "" for
 // none, or when that search does not end within ignoredMatchesTimeout.
@@ -918,6 +1096,8 @@ type rgEvent struct {
 			Bytes *string `json:"bytes"`
 		} `json:"lines"`
 		Submatches []submatch `json:"submatches"`
+		// BinaryOffset is, in a file's end event, where its first NUL byte is, when ripgrep took it for binary.
+		BinaryOffset *int64 `json:"binary_offset"`
 	} `json:"data"`
 }
 
@@ -1016,7 +1196,7 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 		return result, nil
 	}
 	// The engine is ripgrep's own unless the pattern needs PCRE2's look-around or backreferences.
-	command := []string{"--json", "--no-config", "--hidden", "--glob", "!.git", "--max-columns", "0", "--engine", "auto"}
+	command := []string{"--json", "--no-config", "--hidden", "--max-columns", "0", "--engine", "auto"}
 	if args.IgnoreCase {
 		command = append(command, "--ignore-case")
 	}
@@ -1032,28 +1212,35 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 	if args.Replace != nil {
 		command = append(command, "--replace", *args.Replace)
 	}
-	for _, glob := range args.Glob {
-		command = append(command, "--glob", glob)
-	}
+	command = append(command, withoutGit(args.Glob)...)
 	command = append(command, "--regexp", args.Pattern)
 	signal, cancel := context.WithTimeout(ctx.Ctx, grepTimeout)
 	defer cancel()
-	out, err := ripgrep(ctx, signal, rootOrder, command)
+	out, err := searchText(ctx, signal, rootOrder, command)
 	if err != nil {
 		return Result{}, err
 	}
 	files := map[string]map[int]bool{}
 	spans := map[string]map[int][]span{}
 	replacedLines := map[string]map[int]replaced{}
-	for _, line := range strings.Split(out.stdout, "\n") {
-		if !strings.HasPrefix(line, `{"type":"match"`) {
-			continue
+	// cut are the files under a folder ripgrep left at a NUL byte past their first match.
+	cut := map[string]bool{}
+	collect := func(line string) {
+		ended := strings.HasPrefix(line, `{"type":"end"`)
+		if !ended && !strings.HasPrefix(line, `{"type":"match"`) {
+			return
 		}
 		var event rgEvent
 		if json.Unmarshal([]byte(line), &event) != nil || event.Data.Path.Text == nil {
-			continue
+			return
 		}
 		file := *event.Data.Path.Text
+		if ended {
+			if _, named := selectionSet[file]; event.Data.BinaryOffset != nil && !named {
+				cut[file] = true
+			}
+			return
+		}
 		lineText := ""
 		if event.Data.Lines.Text != nil {
 			lineText = *event.Data.Lines.Text
@@ -1080,20 +1267,59 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 			replacedLines[file][event.Data.LineNumber] = replaceLine(lineText, event.Data.Submatches)
 		}
 	}
+	for _, line := range strings.Split(out.stdout, "\n") {
+		collect(line)
+	}
+	// Of the files ripgrep took for binary, those that are text but for a stray byte are searched whole, and the others named.
+	left := slices.Collect(maps.Keys(cut))
+	for _, file := range out.binary {
+		if file != "" && files[file] == nil {
+			left = append(left, file)
+		}
+	}
 	// ripgrep is handed paths, not descriptors, so in the sandbox a file it found by a link changed since is dropped unless it resolves inside.
+	outside := func(string) bool { return false }
 	if ctx.Sandbox {
 		roots, err := workspaceRoots(ctx)
 		if err != nil {
 			return Result{}, err
 		}
-		for file := range files {
+		outside = func(file string) bool {
 			real, err := realpath(file)
 			if err != nil {
 				real = file
 			}
-			if !slices.ContainsFunc(roots, func(root string) bool { return within(root, real) }) {
-				delete(files, file)
-			}
+			return !slices.ContainsFunc(roots, func(root string) bool { return within(root, real) })
+		}
+	}
+	left = slices.DeleteFunc(left, outside)
+	slices.Sort(left)
+	var whole []string
+	for _, file := range left[:min(len(left), sniffed)] {
+		if textual(file) {
+			whole = append(whole, file)
+		}
+	}
+	if len(whole) > 0 {
+		again, err := runRipgrep(ctx, signal, whole, append(slices.Clone(command), "--text"))
+		if err != nil {
+			return Result{}, err
+		}
+		for _, file := range whole {
+			delete(files, file)
+			delete(spans, file)
+			delete(replacedLines, file)
+		}
+		for _, line := range strings.Split(again.stdout, "\n") {
+			collect(line)
+		}
+		left = slices.DeleteFunc(left, func(file string) bool { return slices.Contains(whole, file) })
+	}
+	maps.DeleteFunc(files, func(file string, _ map[int]bool) bool { return outside(file) })
+	unread, stderr := unsearched(ctx, out.stderr)
+	for _, note := range []string{binaryNote(ctx, left), unread} {
+		if note != "" {
+			out.notes = append(out.notes, note)
 		}
 	}
 	inside := map[string]func(int) bool{}
@@ -1118,7 +1344,7 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 	}
 	if len(files) == 0 {
 		head := "No matches found"
-		if stderr := js.Trim(out.stderr); stderr != "" {
+		if stderr != "" {
 			head = fmt.Sprintf("No matches found (rg: %s)", strings.Split(stderr, "\n")[0])
 		}
 		notes := out.notes
@@ -1211,7 +1437,7 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 		if inside[file] == nil {
 			flags = append(flags, fmt.Sprintf("--max-count=%d", shape.limit))
 		}
-		result, err := ripgrep(ctx, signal, []string{file}, append(slices.Clone(command), flags...))
+		result, err := runRipgrep(ctx, signal, []string{file}, append(slices.Clone(command), flags...))
 		if err != nil {
 			return nil, err
 		}

@@ -179,7 +179,10 @@ note under a page past that budget gives the read selectors of the other matches
 `a.go:12-20,45-50`. Pages hold 20 files (`skip` for more) and 20 matches per file (100 when one file matches). Every row
 shown whole is an edit anchor.
 
-- The search is `rg --hidden` without `.git/`, with ripgrep's `--engine auto`, so look-around runs on PCRE2.
+- The search is `rg --hidden` without `.git/` (unless a `glob` names it), with ripgrep's `--engine auto`, so look-around
+  runs on PCRE2. Paths ripgrep could not search, as for want of permission, are named.
+- A text file with a stray NUL byte is searched whole. In a folder, a binary file that matches is only named, if a search
+  through the binary files ends within 3 seconds; one named in `paths` gives its rows.
 - Git's ignore rules apply inside repositories; a nested repository its parent ignores is still searched by its own
   rules. `noIgnore` turns ignore files off. A path named in `paths` is searched even when it is ignored, and a search
   that finds nothing says which ignored files match, if a search through them ends within 3 seconds.

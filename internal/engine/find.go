@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/11ways/nib/internal/js"
 )
 
 // FindArgs are find's arguments.
@@ -90,18 +88,20 @@ func (e *Engine) Find(ctx *Context, args FindArgs) (Result, error) {
 		result.Text = fmt.Sprintf("[%s; listed the other paths]\n\n%s", strings.Join(skipped, "; "), result.Text)
 		return result, nil
 	}
-	command := []string{"--files", "--null", "--no-config", "--hidden", "--glob", "!.git"}
+	command := []string{"--files", "--null", "--no-config", "--hidden"}
 	if args.NoIgnore {
 		command = append(command, "--no-ignore")
 	}
-	for _, glob := range args.Glob {
-		command = append(command, "--glob", glob)
-	}
+	command = append(command, withoutGit(args.Glob)...)
 	signal, cancel := context.WithTimeout(ctx.Ctx, grepTimeout)
 	defer cancel()
 	out, err := ripgrep(ctx, signal, roots, command)
 	if err != nil {
 		return Result{}, err
+	}
+	unread, stderr := unsearched(ctx, out.stderr)
+	if unread != "" {
+		out.notes = append(out.notes, unread)
 	}
 	set := map[string]bool{}
 	for _, name := range strings.Split(out.stdout, "\x00") {
@@ -130,7 +130,7 @@ func (e *Engine) Find(ctx *Context, args FindArgs) (Result, error) {
 	}
 	if len(names) == 0 {
 		head := "No files found"
-		if stderr := js.Trim(out.stderr); stderr != "" {
+		if stderr != "" {
 			head = fmt.Sprintf("No files found (rg: %s)", strings.Split(stderr, "\n")[0])
 		}
 		return Result{Text: strings.Join(append([]string{head}, out.notes...), "\n\n")}, nil
