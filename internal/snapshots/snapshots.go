@@ -11,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/11ways/nib/internal/diff"
 	"github.com/11ways/nib/internal/js"
 	"github.com/11ways/nib/internal/tag"
 )
@@ -84,7 +83,6 @@ const (
 	runUnits     = 24
 	// maxForgotten bounds the evicted pairs remembered, so a refusal can say its earlier views were dropped.
 	maxForgotten = 16384
-	diffTimeout  = time.Second
 )
 
 // EvidenceMinRunes is the shortest trimmed text that, unique in a file, tells which line an anchor meant.
@@ -245,7 +243,7 @@ func (s *Store) carry(session, path string, view View) *carried {
 	// A diff keeps the order of the lines it maps, so each set is built ascending.
 	kept, moved, known := Lines{}, Lines{}, Lines{}
 	for old, at := range newest.Seen.All() {
-		if now, ok := mapping[old]; ok {
+		if now, ok := mapping.At(old); ok {
 			if now == old {
 				kept = kept.push(Run{now, now, at})
 			}
@@ -253,7 +251,7 @@ func (s *Store) carry(session, path string, view View) *carried {
 		}
 	}
 	for old, at := range newest.Known.All() {
-		if now, ok := mapping[old]; ok {
+		if now, ok := mapping.At(old); ok {
 			known = known.push(Run{now, now, at})
 		}
 	}
@@ -401,7 +399,7 @@ func (s *Store) Held(session, path string, current View) map[int]int {
 	}
 	s.mu.Unlock()
 	held := map[int]int{}
-	mappings := map[string]map[int]int{}
+	mappings := map[string]Mapping{}
 	place := func(v *Version, lines Lines, from func(old int) int) {
 		if len(lines) == 0 {
 			return
@@ -422,7 +420,7 @@ func (s *Store) Held(session, path string, current View) map[int]int {
 			mappings[v.Key] = mapping
 		}
 		for old := range lines.All() {
-			if now, ok := mapping[old]; ok {
+			if now, ok := mapping.At(old); ok {
 				if _, taken := held[now]; !taken {
 					held[now] = from(old)
 				}
@@ -607,36 +605,6 @@ func NewView(body string, lines []string) View {
 	return View{Key: strings.ReplaceAll(body, "\r\n", "\n"), Lines: lines, Tag: tag.Of(body)}
 }
 
-// LineChanges is the line diff from previous to current; ok is false when it times out.
-func LineChanges(previous, current []string) ([]diff.Change, bool) {
-	return diff.Arrays(previous, current, diffTimeout)
-}
-
-// LineMap maps 1-based previous line numbers to current ones across unchanged runs; ok is false when the diff times out.
-func LineMap(previous, current []string) (map[int]int, bool) {
-	changes, ok := LineChanges(previous, current)
-	if !ok {
-		return nil, false
-	}
-	mapping := map[int]int{}
-	before, after := 1, 1
-	for _, change := range changes {
-		switch {
-		case change.Added:
-			after += change.Count
-		case change.Removed:
-			before += change.Count
-		default:
-			for offset := 0; offset < change.Count; offset++ {
-				mapping[before+offset] = after + offset
-			}
-			before += change.Count
-			after += change.Count
-		}
-	}
-	return mapping, true
-}
-
 // AnchorLines are the lines an edit depends on: the whole replaced range, or the insertion neighbour.
 func AnchorLines(edit LineEdit) []int {
 	if edit.Edge {
@@ -707,7 +675,7 @@ func duplicates(lines []string) map[string]bool {
 }
 
 // Port of oh-my-pi validate_context: every anchor needs a neighbour that moved by the same offset.
-func contextHolds(previous, current []string, mapping map[int]int, anchors []int) bool {
+func contextHolds(previous, current []string, mapping Mapping, anchors []int) bool {
 	previousRepeated := duplicates(previous)
 	currentRepeated := duplicates(current)
 	set := map[int]bool{}
@@ -723,7 +691,7 @@ func contextHolds(previous, current []string, mapping map[int]int, anchors []int
 		before, hasBefore := sorted[index]-1, sorted[index] > 1
 		after, hasAfter := sorted[last]+1, sorted[last] < len(previous)
 		for _, line := range sorted[index : last+1] {
-			mapped, ok := mapping[line]
+			mapped, ok := mapping.At(line)
 			if !ok {
 				return false
 			}
@@ -732,7 +700,7 @@ func contextHolds(previous, current []string, mapping map[int]int, anchors []int
 				if !has {
 					return false
 				}
-				target, ok := mapping[neighbour]
+				target, ok := mapping.At(neighbour)
 				return ok && target == neighbour+offset
 			}
 			if !previousRepeated[previous[line-1]] && !currentRepeated[current[mapped-1]] {
@@ -786,7 +754,7 @@ func RemapEdits(previous *Version, current []string, edits []LineEdit) (moved bo
 	for i, edit := range edits {
 		offsets := map[int]bool{}
 		for _, line := range AnchorLines(edit) {
-			target, ok := mapping[line]
+			target, ok := mapping.At(line)
 			if !ok {
 				return false, nil, false
 			}
@@ -862,11 +830,11 @@ func RescueShifted(versions []*Version, current View, edits []LineEdit, unseen m
 			continue
 		}
 		forward, _ := LineMap(v.Lines, current.Lines)
-		backward := map[int]int{}
-		for before, after := range forward {
-			backward[after] = before
-		}
-		images = append(images, func(line int) bool { return v.Seen.Has(backward[line]) })
+		backward := forward.Back()
+		images = append(images, func(line int) bool {
+			before, ok := backward.At(line)
+			return ok && v.Seen.Has(before)
+		})
 	}
 	rescued := map[int]bool{}
 	for _, edit := range edits {
