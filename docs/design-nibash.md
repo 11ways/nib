@@ -850,7 +850,9 @@ Where the implementation departed from the text above, deliberately:
   connection, never sooner). Paused calls keep the agent of their first round, since the record is taken once. Roots and
   directory approvals stay per connection: they belong to the client and its user, not to an agent. Without a record
   every call is the main agent's, exactly as before; records left by calls that never came are pruned after 24 hours
-  whenever the hook files one.
+  whenever the hook files one. What the hook files once for a whole session or subagent (when its context was dropped,
+  when it was spawned) lives until 60 days after its last use instead: pruned like the rest, it left a session open for
+  more than a day unhooked, its timers and job messages gone, as soon as another session started.
 - **Forks.** Claude Code 2.1.301 forks with the Agent tool's `subagent_type: "fork"` (in `-p` mode only with
   `CLAUDE_CODE_FORK_SUBAGENT=1`); the fork gets a new `agent_id`, and its hook input carries `agent_type: "fork"` and no
   parent field, nor does `SubagentStart`, and its MCP calls carry only the tool_use id like any other. The parent is in

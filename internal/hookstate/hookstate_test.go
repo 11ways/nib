@@ -150,6 +150,58 @@ func TestStaleRecordsArePruned(t *testing.T) {
 	}
 }
 
+func TestWhatIsKeptOfASessionOutlivesDaysOfItsUseAndOfSilence(t *testing.T) {
+	state := private(t)
+	contexts, spawns := OpenContexts(state), OpenSpawns(state)
+	now := time.Now()
+	age := func(days float64) {
+		t.Helper()
+		at := now.Add(-time.Duration(days * 24 * float64(time.Hour)))
+		for _, path := range []string{filepath.Join(contexts.directory, "session-s1"), filepath.Join(spawns.directory, "a1")} {
+			if err := os.Chtimes(path, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	filed := func() (context, spawn bool) {
+		_, context = contexts.Of("session-s1")
+		_, spawn = spawns.Of("a1")
+		return context, spawn
+	}
+	// another is a session or subagent that starts, whose record prunes the folder.
+	another := func() {
+		t.Helper()
+		if err := contexts.Drop("session-s2", now, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := spawns.Note("a2", now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := contexts.Drop("session-s1", now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := spawns.Note("a1", now, now); err != nil {
+		t.Fatal(err)
+	}
+	age(20)
+	another()
+	if context, spawn := filed(); !context || !spawn {
+		t.Fatalf("after 20 silent days the session is unknown: context %v, spawn %v", context, spawn)
+	}
+	// That was a use of both, so their time runs from it.
+	for _, path := range []string{filepath.Join(contexts.directory, "session-s1"), filepath.Join(spawns.directory, "a1")} {
+		if info, err := os.Stat(path); err != nil || time.Since(info.ModTime()) > time.Hour {
+			t.Fatalf("the use of %s was not noted: %v", path, err)
+		}
+	}
+	age(61)
+	another()
+	if context, spawn := filed(); context || spawn {
+		t.Fatalf("what nothing used for SessionAge must go: context %v, spawn %v", context, spawn)
+	}
+}
+
 func TestFoldersOthersCanEnterAndLinksAreNotTrusted(t *testing.T) {
 	open := filepath.Join(t.TempDir(), "open")
 	if err := os.MkdirAll(filepath.Join(open, "agents"), 0o755); err != nil {

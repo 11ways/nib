@@ -16,8 +16,16 @@ import (
 	"github.com/11ways/nib/internal/platform"
 )
 
-// RecordAge is how long an agent record waits for its call; a call the user refused or that failed before reaching nib leaves one behind.
-const RecordAge = 24 * time.Hour
+const (
+	// RecordAge is how long a record filed for one call waits for it; a call the user refused or that failed before reaching nib leaves one
+	// behind.
+	RecordAge = 24 * time.Hour
+	// SessionAge is how long what the hook keeps of a session or subagent outlives its last use: a session left open over a holiday goes on
+	// as it was, and nothing files it a second time.
+	SessionAge = 60 * 24 * time.Hour
+	// usedEvery is how old a kept file's time may get before a use of it is noted.
+	usedEvery = time.Hour
+)
 
 // What the hook tells the session's server it saw, so that the server knows when the session is idle.
 const (
@@ -52,8 +60,11 @@ var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 func IsID(s string) bool { return identifier.MatchString(s) }
 
 // folder is one kind of record: a file per Claude Code id in a private folder under the state folder, each written whole before it appears,
-// and dropped once older than RecordAge.
-type folder struct{ directory string }
+// and dropped once it was not written or used for age.
+type folder struct {
+	directory string
+	age       time.Duration
+}
 
 // put files text under name.
 func (f folder) put(name, text string, now time.Time) error {
@@ -81,13 +92,14 @@ func (f folder) put(name, text string, now time.Time) error {
 	return err
 }
 
-// get is the text filed under name, ok false when there is none, it is a link or longer than limit; take removes it.
+// get is the text filed under name, ok false when there is none, it is a link or longer than limit; take removes it, and else its use counts.
 func (f folder) get(name string, limit int, take bool) (text string, ok bool) {
 	if !identifier.MatchString(name) || !Private(f.directory, false) {
 		return "", false
 	}
 	path := filepath.Join(f.directory, name)
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
 	file, err := os.OpenFile(path, os.O_RDONLY|platform.NoFollow, 0)
@@ -99,18 +111,20 @@ func (f folder) get(name string, limit int, take bool) (text string, ok bool) {
 	file.Close()
 	if take {
 		_ = os.Remove(path)
+	} else if now := time.Now(); now.Sub(info.ModTime()) > usedEvery {
+		_ = os.Chtimes(path, now, now)
 	}
 	return strings.TrimSpace(string(data[:n])), n <= limit
 }
 
-// prune removes records, and temporary files of a hook that died writing one, older than RecordAge.
+// prune removes records, and temporary files of a hook that died writing one, older than the folder's age.
 func (f folder) prune(now time.Time) {
 	entries, err := os.ReadDir(f.directory)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
-		if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) > RecordAge {
+		if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) > f.age {
 			_ = os.Remove(filepath.Join(f.directory, entry.Name()))
 		}
 	}
@@ -135,7 +149,9 @@ type Agent struct {
 }
 
 // OpenAgents are the agent records under state, a folder from Directory.
-func OpenAgents(state string) Agents { return Agents{folder{filepath.Join(state, "agents")}} }
+func OpenAgents(state string) Agents {
+	return Agents{folder{filepath.Join(state, "agents"), RecordAge}}
+}
 
 // recordLimit bounds what Take reads of a record: two ids, the word spawn, a moment and a path.
 const recordLimit = 2*128 + 8 + 32 + 4 + 4096
@@ -215,7 +231,9 @@ func moment(text, prefix string) time.Time {
 type Spawns struct{ folder }
 
 // OpenSpawns are the spawn moments under state, a folder from Directory.
-func OpenSpawns(state string) Spawns { return Spawns{folder{filepath.Join(state, "spawns")}} }
+func OpenSpawns(state string) Spawns {
+	return Spawns{folder{filepath.Join(state, "spawns"), SessionAge}}
+}
 
 // Note files the spawn moment of agent, zero when it could not be told, so that is not tried again either.
 func (s Spawns) Note(agent string, spawned time.Time, now time.Time) error {
@@ -244,7 +262,9 @@ const contextMoments = 32
 type Contexts struct{ folder }
 
 // OpenContexts are the context moments under state, a folder from Directory.
-func OpenContexts(state string) Contexts { return Contexts{folder{filepath.Join(state, "contexts")}} }
+func OpenContexts(state string) Contexts {
+	return Contexts{folder{filepath.Join(state, "contexts"), SessionAge}}
+}
 
 // SessionKey is the Contexts file of a session's main agent.
 func SessionKey(session string) string { return "session-" + session }
@@ -297,7 +317,7 @@ func Latest(moments []time.Time, limit time.Time) time.Time {
 type Drops struct{ folder }
 
 // OpenDrops are the per-call drop records under state, a folder from Directory.
-func OpenDrops(state string) Drops { return Drops{folder{filepath.Join(state, "drops")}} }
+func OpenDrops(state string) Drops { return Drops{folder{filepath.Join(state, "drops"), RecordAge}} }
 
 // Note files the latest moment the context of the agent making toolUse was dropped, zero for never, with its session when that is an id.
 func (d Drops) Note(toolUse string, dropped time.Time, session string, now time.Time) error {
