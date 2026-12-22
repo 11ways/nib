@@ -32,13 +32,19 @@ func alone(t *testing.T) {
 // shaped runs nib shape with args and returns its status and what it printed.
 func shaped(t *testing.T, args ...string) (int, string) {
 	t.Helper()
+	return printed(t, func() int { return runShape(args) })
+}
+
+// printed runs a subcommand and returns its status and what it printed.
+func printed(t *testing.T, run func() int) (int, string) {
+	t.Helper()
 	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	stdout := os.Stdout
 	os.Stdout = write
-	status := runShape(args)
+	status := run()
 	os.Stdout = stdout
 	write.Close()
 	out, _ := io.ReadAll(read)

@@ -406,6 +406,15 @@ value as `...` and the words of a `sed` script too, so it holds no data. A call 
 what follows the locale or the machine, then errors bash or the program reports; each `--host` adds that machine's log,
 read over ssh by its own nib.
 
+Every call nib's own tools refuse is logged in `~/.local/state/nib/refusals.jsonl`, once the same agent's next call of
+that tool tells how it went on: the tool, the reason, the call's shape, whether the next call was served or refused, what
+it changed (a patch's `files`, `tags`, `lines` or `text`, or the arguments' names) and nib's other tools called between.
+It holds no data either: a reason keeps only the words nib's own messages are made of, as in
+`Line ... does not exist in ... (file has ... lines)`, and a shape the arguments' names, the kind of each path's selector
+and a patch's operations, as in `input[[path#TAG], PUT N.=N]`. A path that fails beside others that are served is no
+refusal. `nib stats tools [--since 7d] [--limit N] [--host HOST]...` lists the reasons by tool and count, each with how
+the agents went on and its commonest shapes.
+
 ### Command rules
 
 A `nib.json` can forbid commands:
@@ -501,6 +510,7 @@ hook that never reported. Its slash commands open panes: `/nibash` (commands and
 | `NIB_DECIDER_CACHE` | unset | directory to cache decisions and summaries on disk |
 | `NIB_DECIDER_LEDGER` | `~/.local/state/nib/models.jsonl` | the ledger of model calls `nib stats` reads; `off` keeps none |
 | `NIB_FALLBACK_LOG` | `~/.local/state/nib/fallbacks.jsonl` | the log of fallbacks `nib stats fallbacks` reads; `off` keeps none |
+| `NIB_REFUSAL_LOG` | `~/.local/state/nib/refusals.jsonl` | the log of refused calls `nib stats tools` reads; `off` keeps none |
 | `NIB_DECIDER_SANDBOX` | unset | `1` allows `openrouter` and every summarizer under `NIB_SANDBOX=1` |
 
 nib keeps its files under the home folder on every OS (`XDG_*` variables move them): settings in `~/.config/nib`,

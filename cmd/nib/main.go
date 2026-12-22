@@ -40,6 +40,8 @@ const usage = `nib: hashline file tools and a shell for coding agents
                        count what the decision models and summarizers did, from the ledger every nib keeps of them
   nib stats fallbacks [--since 7d|12h|DATE] [--limit N] [--host HOST]... [--json]
                        count the forms nib's own commands handed to a real program, by reason, here and on each HOST over ssh
+  nib stats tools [--since 7d|12h|DATE] [--limit N] [--host HOST]... [--json]
+                       count the calls nib's own tools refused, by tool and reason, and how the agent's next call of the tool went
   nib --version        print the version`
 
 // Keep the release name stable even when Go stamps an untagged checkout with a pseudo-version.

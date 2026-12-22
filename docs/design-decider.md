@@ -264,8 +264,8 @@ README tells users to check.
 The ledger keeps no output, but it quotes commands, and those can carry a key: `redacted` (`redact.go`) takes out what
 looks like one before an event is written. It is a filter on nib's own file, not on what a model is sent; what it takes
 for a secret is listed in the README. The ledger rolls over at 8 MiB through `internal/statelog`, which the fallback log
-shares; `ReadLedger`, and the end of it a new process reads for remembered refusals, go on into the
-part rolled over.
+and the log of refused calls share; `ReadLedger`, and the end of it a new process reads for remembered refusals, go on
+into the part rolled over.
 
 The variables nib takes its key from are `decider.Secrets`, the one list both the lookup and whoever starts a program for
 nib go by. The programs `claude-p` and `opencode` summarizers run get no `NIB_DECIDER_KEY`; `OPENROUTER_API_KEY`, which

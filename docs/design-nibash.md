@@ -717,6 +717,11 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
   trouble does), and the mod toasts each id once. A new process takes up the refusals at the end of the ledger, so a
   session that starts with a spent key tells so at its first call; it still asks the models, as the key may have been
   topped up.
+- **Refused calls** are logged for `nib stats tools` (`internal/refusal`), as it took reading a month of transcripts to
+  learn which refusals agents meet and whether they were right: of 451 refusals of moved lines, 186 were followed by other
+  line numbers. The server holds a refusal until the same agent's next call of the tool ended, or it closes, and writes
+  one line. The refusals are the engine's error texts, which name paths and quote files, so a reason keeps only words of
+  nib's own messages, a list a test takes from the sources; what is not on it, or is quoted, prints as `...`.
 - **Built-in `Read`** stays enabled in Claude Code for PDFs and notebooks.
   - `nib hook` now only refuses `Read` of anything else, naming the exact `mcp__nib__read` call. Any other tool passes
     untouched, so an older install whose matcher still lists `Bash` behaves correctly [missing].

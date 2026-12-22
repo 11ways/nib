@@ -12,6 +12,7 @@ import (
 	"github.com/11ways/nib/internal/names"
 	"github.com/11ways/nib/internal/nibash"
 	"github.com/11ways/nib/internal/opencode"
+	"github.com/11ways/nib/internal/refusal"
 	"github.com/11ways/nib/internal/server"
 	"github.com/11ways/nib/internal/setup"
 )
@@ -26,6 +27,7 @@ func newServer(options server.Options, choose decider.Decider, summarize decider
 		options.Engine.Store.Keep(filepath.Join(state, "seen"))
 		options.NamesKept = filepath.Join(state, "agents")
 	}
+	options.RefusalLog = refusal.Default(os.Getenv)
 	options.Agent = hookstate.OpenAgents(hookstate.Directory()).Take
 	options.Dropped = hookstate.OpenDrops(hookstate.Directory()).Take
 	options.Origin = func(session string) (opencode.Origin, bool) {

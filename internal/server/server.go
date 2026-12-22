@@ -2,6 +2,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -66,6 +67,8 @@ type Options struct {
 	// Hooked is whether nib's hook should be telling this server of the session's tool calls, as it is under Claude Code with the session's
 	// socket listening.
 	Hooked bool
+	// RefusalLog is the file each refused call of nib's own tools is logged in, for nib stats tools; "" logs none.
+	RefusalLog string
 	// NamesKept, when set, is the private folder where the names each agent with a lasting key got are kept across server restarts.
 	NamesKept string
 }
@@ -222,6 +225,8 @@ type Server struct {
 	channel *channel
 	// activity is what the server knows of the session's work, which the timers wait on.
 	activity *activity
+	// refusals logs the refused calls.
+	refusals refusals
 	// takes are the arguments each of nib's own tools takes, by tool; a hosted provider judges its own.
 	takes map[string][]string
 	// ending is done once Run was told to end, which end does.
@@ -285,7 +290,7 @@ func New(options Options) *Server {
 	if e == nil {
 		e = engine.New()
 	}
-	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity()}
+	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity(), refusals: refusals{log: options.RefusalLog}}
 	s.ending, s.end = context.WithCancel(context.Background())
 	if options.NamesFile != "" && options.Names != nil {
 		s.defined.Automatic(options.NamesFile, options.Names.Base)
@@ -357,6 +362,7 @@ func (s *Server) Close() {
 	}
 	s.leaving.Wait()
 	s.activity.close()
+	s.refusals.close()
 	s.engine.Store.Flush()
 }
 
@@ -817,10 +823,9 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 	return func(ctx context.Context, request *mcp.CallToolRequest) (res *mcp.CallToolResult, _ error) {
 		var notes []string
 		args := arguments{}
-		if len(request.Params.Arguments) > 0 {
-			if err := json.Unmarshal(request.Params.Arguments, &args); err != nil {
-				return failure(nil, errors.New("arguments must be a JSON object")), nil
-			}
+		var malformed error
+		if len(request.Params.Arguments) > 0 && json.Unmarshal(request.Params.Arguments, &args) != nil {
+			malformed = errors.New("arguments must be a JSON object")
 		}
 		ctx, done := s.untilEnding(ctx)
 		defer done()
@@ -845,10 +850,14 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 			}
 		}
 		notes = append(notes, c.told...)
+		judged := func(error, bool) {}
+		if s.takes[request.Params.Name] != nil && request.Params.Name != "nibash_status" {
+			judged = s.refusals.begin(c.agent, request.Params.Name, s.directory(c), request.Params.Arguments)
+		}
 		var roots []string
 		result, err := protect(func() (engine.Result, error) {
-			if settled != nil {
-				return engine.Result{}, settled
+			if err := cmp.Or(malformed, settled); err != nil {
+				return engine.Result{}, err
 			}
 			if takes := s.takes[request.Params.Name]; takes != nil {
 				if err := fit(request.Params.Name, takes, args, &notes); err != nil {
@@ -868,9 +877,11 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 		if errors.As(err, &paused) {
 			if q, ok := paused.Request.(question); ok {
 				counted = false
+				judged(nil, false)
 				return s.pause(c, q), nil
 			}
 		}
+		judged(err, ctx.Err() == nil)
 		// What this call has to tell prints before the response, whose paths already use the names it made; an answer for a program, which
 		// carries no notes, leaves both to the agent's next call.
 		if !result.Verbatim {

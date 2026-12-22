@@ -76,8 +76,13 @@ func sinceTime(value string, now time.Time) (time.Time, error) {
 
 // runStats prints what the decision models and summarizers did, from the ledger every nib appends to.
 func runStats(args []string) int {
-	if len(args) > 0 && args[0] == "fallbacks" {
-		return runFallbacks(args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case "fallbacks":
+			return runFallbacks(args[1:])
+		case "tools":
+			return runRefusals(args[1:])
+		}
 	}
 	r, err := statsFlags(args, time.Now())
 	if err != nil {
