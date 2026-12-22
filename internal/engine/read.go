@@ -880,20 +880,20 @@ func (e *Engine) Read(ctx *Context, args ReadArgs) (result Result, err error) {
 		}
 	}
 	ctx.preview(named)
-	for _, entry := range args.Paths {
+	one := func(entry string) (*block, error) {
 		input, since, sel, err := readEntry(ctx, entry)
 		if err != nil {
-			return Result{}, err
+			return nil, err
 		}
 		narrowed := sel.ranges != nil || sel.tail > 0 || sel.symbols != nil || sel.query != ""
 		if since != "" && (narrowed || args.Info || args.Plain) {
-			return Result{}, fmt.Errorf("%s: path#TAG shows what changed since that tag, so it takes no line selector, info or plain", entry)
+			return nil, fmt.Errorf("%s: path#TAG shows what changed since that tag, so it takes no line selector, info or plain", entry)
 		}
 		if args.Info && narrowed {
-			return Result{}, fmt.Errorf("%s: info describes whole files, so it takes no line selector", entry)
+			return nil, fmt.Errorf("%s: info describes whole files, so it takes no line selector", entry)
 		}
 		if args.Plain && sel.symbols != nil {
-			return Result{}, fmt.Errorf("%s: a symbol is read as numbered rows, so it takes no plain", entry)
+			return nil, fmt.Errorf("%s: a symbol is read as numbered rows, so it takes no plain", entry)
 		}
 		single = len(args.Paths) == 1 && len(sel.ranges) == 1 && sel.ranges[0].end == sel.ranges[0].start
 		t, err := resolveTarget(input, ctx, false)
@@ -907,40 +907,29 @@ func (e *Engine) Read(ctx *Context, args ReadArgs) (result Result, err error) {
 		if errors.As(err, &nf) {
 			// A path that names nothing may be PATH@REV, which only then reads as one.
 			rev, revErr := e.revisionOf(ctx, entry)
-			var none *noCommit
-			switch {
-			case errors.As(revErr, &none):
-				absent = append(absent, none.message)
-				blocks = append(blocks, noteBlock("["+none.message+"]"))
-				continue
-			case revErr != nil:
-				return Result{}, revErr
-			case rev != nil:
-				b, err := e.revisionBlock(ctx, rev, args, maxLineLength)
-				if err != nil {
-					return Result{}, err
-				}
-				blocks = append(blocks, b)
-				continue
+			if revErr != nil {
+				return nil, revErr
 			}
+			if rev != nil {
+				return e.revisionBlock(ctx, rev, args, maxLineLength)
+			}
+			return nil, errors.New(missingPath(entry, ctx))
 		}
 		if err != nil {
-			var out *Outside
-			switch {
-			case errors.As(err, &out):
-				absent = append(absent, out.message)
-			case errors.As(err, &nf):
-				absent = append(absent, missingPath(entry, ctx))
-			default:
+			return nil, err
+		}
+		return e.entryBlock(ctx, t, sel, since, args, maxLineLength, &images)
+	}
+	for _, entry := range args.Paths {
+		b, err := one(entry)
+		if err != nil {
+			if ctx.aborted() != nil {
 				return Result{}, err
 			}
-			// A path that names nothing, or that the sandbox refuses, is noted in its place, so the other files of a read still come back.
-			blocks = append(blocks, noteBlock("["+absent[len(absent)-1]+"]"))
-			continue
-		}
-		b, err := e.entryBlock(ctx, t, sel, since, args, maxLineLength, &images)
-		if err != nil {
-			return Result{}, err
+			// A path that names nothing, that the sandbox refuses or that cannot be read is noted in its place, so the other files of a read
+			// still come back.
+			absent = append(absent, entryProblem(entry, err))
+			b = noteBlock("[" + absent[len(absent)-1] + "]")
 		}
 		blocks = append(blocks, b)
 	}
@@ -953,6 +942,21 @@ func (e *Engine) Read(ctx *Context, args ReadArgs) (result Result, err error) {
 		return Result{}, errors.New(strings.Join(absent, "; "))
 	}
 	return Result{Text: strings.Join(append(caps, parts...), "\n\n"), Images: images}, nil
+}
+
+// entryProblem is why entry could not be read, naming it.
+func entryProblem(entry string, err error) string {
+	// The system names the file by its own path, or by its last part alone.
+	var system *os.PathError
+	if errors.As(err, &system) {
+		return fmt.Sprintf("%s: %v", entry, system.Err)
+	}
+	var none *noCommit
+	var out *Outside
+	if errors.As(err, &none) || errors.As(err, &out) || strings.Contains(err.Error(), entry) {
+		return err.Error()
+	}
+	return fmt.Sprintf("%s: %v", entry, err)
 }
 
 // entryBlock is read's block for one resolved path: a listing, facts, plain lines, an image note, changes since a tag, or rows.

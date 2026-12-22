@@ -114,7 +114,10 @@ func (e *Engine) locationBlocks(ctx *Context, provider string, run []Piece, imag
 	}
 	b, err := e.entryBlock(ctx, t, sel, "", ReadArgs{}, LineLimit, images)
 	if err != nil {
-		return nil, err
+		if ctx.aborted() != nil {
+			return nil, err
+		}
+		b = noteBlock("[" + entryProblem(run[0].Path, err) + "]")
 	}
 	return append(notes, b), nil
 }

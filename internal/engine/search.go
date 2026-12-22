@@ -1148,7 +1148,8 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 			err = fmt.Errorf("%s: grep takes line ranges after a path, not a symbol; read the symbol, or grep its file", entry)
 		}
 		if err != nil {
-			return Result{}, err
+			skipped = append(skipped, err.Error())
+			continue
 		}
 		refused, err := outsideSandbox(ctx, file)
 		if err != nil {
@@ -1167,7 +1168,8 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 			continue
 		}
 		if chosen && found.IsDir() {
-			return Result{}, fmt.Errorf("%s: line selectors need a file, not a directory", entry)
+			skipped = append(skipped, entry+": line selectors need a file, not a directory")
+			continue
 		}
 		kept = append(kept, entry)
 		earlier, had := selections[root]
@@ -1181,7 +1183,7 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 		}
 		selectionSet[root] = true
 	}
-	// A path that names nothing, or that the sandbox refuses, is noted, and the other paths are searched without it.
+	// A path that names nothing, that the sandbox refuses or whose selector says nothing, is noted, and the others are searched without it.
 	if len(skipped) > 0 {
 		if len(kept) == 0 {
 			return Result{}, errors.New(strings.Join(skipped, "; "))
