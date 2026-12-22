@@ -41,8 +41,28 @@ type failedStep struct {
 }
 
 // predicates are the programs whose exit status 1 answers a question rather than reports a failure: no match, files that differ, a name
-// that is no command.
-var predicates = map[string]bool{"grep": true, "egrep": true, "fgrep": true, "rg": true, "diff": true, "cmp": true, "which": true}
+// that is no command, no process of a name.
+var predicates = map[string]bool{"grep": true, "egrep": true, "fgrep": true, "rg": true, "zgrep": true, "diff": true, "cmp": true, "which": true,
+	"pgrep": true, "pkill": true, "pidof": true, "killall": true, "lsof": true}
+
+// gitAnswers are git's subcommands that answer with exit status 1, each with the words that make it, none for one that always does.
+var gitAnswers = map[string][]string{"grep": nil, "check-ignore": nil, "diff": {"--quiet", "--exit-code", "--check", "--no-index"},
+	"merge-base": {"--is-ancestor"}, "show-ref": nil, "config": nil, "diff-index": {"--quiet", "--exit-code"}, "rev-parse": {"--quiet", "-q"}}
+
+// answers says whether the step's status is an answer rather than a failure.
+func (s step) answers(status int) bool {
+	if status != 1 {
+		return false
+	}
+	name := filepath.Base(s.name)
+	if name != "git" {
+		return predicates[name]
+	}
+	words := strings.Fields(s.text)
+	_, _, subcommand, rest, ok := gitArgs(words)
+	needs, known := gitAnswers[subcommand]
+	return ok && known && (needs == nil || slices.ContainsFunc(rest, func(word string) bool { return slices.Contains(needs, word) }))
+}
 
 // watch is what watchFailures found to watch: each step, and the command that runs it, by the step's number.
 type watch struct {
@@ -343,7 +363,7 @@ func (c *call) failureNote(status int) string {
 	var order []int
 	for i, f := range c.failures {
 		s := c.steps[f.step]
-		if i == told || predicates[filepath.Base(s.name)] && f.status == 1 || s.handled || s.piped != "" && f.status == sigpipe ||
+		if i == told || s.answers(f.status) || s.handled || s.piped != "" && f.status == sigpipe ||
 			!s.discarded && len(s.skipped) == 0 && s.piped == "" {
 			continue
 		}

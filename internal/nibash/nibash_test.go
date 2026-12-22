@@ -696,3 +696,18 @@ func TestTextWithNULBytesAndExtraCarriageReturnsIsShown(t *testing.T) {
 		}
 	}
 }
+
+func TestBashNibashDoesNotRunIsRefusedBeforeAnythingRan(t *testing.T) {
+	f := newFixture(t, nil)
+	for command, want := range map[string]string{
+		"touch ran; coproc cat":                         "[nothing ran: nibash has no coproc; run it in bash, with bash -c]\n[exit 2]",
+		"touch ran; f() { trap 'echo d' DEBUG; }; f":    "[nothing ran: nibash has no DEBUG traps; run it in bash, as a script or with bash <<'EOF']\n[exit 2]",
+		"touch ran\ntrap \"echo r\" RETURN\ncoproc cat": "[nothing ran: nibash has no RETURN traps and no coproc; run it in bash, as a script or with bash <<'EOF']\n[exit 2]",
+	} {
+		expect(t, f.run(command), want)
+	}
+	if _, err := os.Stat(filepath.Join(f.directory, "ran")); err == nil {
+		t.Error("part of a refused command ran")
+	}
+	expect(t, f.run("trap - DEBUG; trap -p DEBUG; echo coproc"), "coproc")
+}

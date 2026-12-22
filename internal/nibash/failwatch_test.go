@@ -32,6 +32,8 @@ func TestAFailureTheExitStatusDoesNotTellIsNamedWhereItCouldGoUnseen(t *testing.
 		// A failure whose message showed needs no note, nor does grep's answer that nothing matched.
 		{"sh -c 'echo oops >&2; exit 3'; echo done", "oops\ndone"},
 		{"grep -q zzz a.txt 2>/dev/null; echo searched", "searched"},
+		{"pgrep -x nosuchprogram_x 2>/dev/null | head -3; pkill -x nosuchprogram_x && echo killed; echo done", "done"},
+		{"git diff --no-index --quiet a.txt /dev/null 2>/dev/null; git diff --no-index --quiet a.txt /dev/null && echo same; echo compared", "compared"},
 		// The closing line names the failure the call exits with, among several commands: by its program, or as written when another
 		// command runs one of that name.
 		{"echo a && sh -c 'exit 5' && echo b", "a\n[exit 5: sh]"},

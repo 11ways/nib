@@ -740,3 +740,15 @@ sh -c 'echo out; echo err >&2' > >(sed 's/^/O:/') 2> >(sed 's/^/E:/' >&2) 2>&1; 
 sh -c 'echo out; echo err >&2' 2> >(grep -v nope | sed 's/^/E:/'); sleep 0.1
 ###
 n=0; for i in {1..20000}; do n=$((n+1)); done; echo $n
+###
+history; echo $?; fc -l; echo $?; complete -F x y; echo $?; enable -n echo; echo hi
+###
+exec -a foo bash -c 'echo $0'
+###
+(exec -a foo bash -c 'echo $0 $1' x y); echo after
+###
+compgen -A builtin ech; compgen -W 'aa ab b' a
+###
+logout 2>/dev/null; echo $?
+###
+echo ${BASH_VERSINFO[0]}; echo $BASH_VERSION | cut -c1; echo $OSTYPE $HOSTTYPE $MACHTYPE; [ -n "$BASH_VERSION" ] && echo bash

@@ -178,6 +178,9 @@ func (sess *session) callHandler(ctx context.Context, args []string) ([]string, 
 		}
 		return renamed, nil
 	}
+	if words := bashsOwn(args); words != nil {
+		return words, nil
+	}
 	if args[0] == "ulimit" {
 		return ulimitCall(ctx, args[1:]), nil
 	}

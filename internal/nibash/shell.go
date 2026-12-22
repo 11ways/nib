@@ -499,6 +499,9 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	if err != nil {
 		return engine.Result{Text: fmt.Sprintf("nibash: %v\n[exit 2]", err)}, nil
 	}
+	if refusal := unrunnable(file, request.Command); refusal != "" {
+		return engine.Result{Text: refusal + "\n[exit 2]"}, nil
+	}
 	written, functions := writtenJobs(file), writtenFunctions(file, request.Command)
 	waits := onlyWaits(file)
 	timeout := callTimeout(request, waits)

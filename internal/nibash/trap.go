@@ -146,6 +146,8 @@ options:
 			invalid(spec)
 			status = 1
 			continue
+		case unrun(n) && reset:
+			continue
 		case unrun(n):
 			fmt.Fprintf(hc.Stderr, "trap: %s: nibash runs no DEBUG or RETURN trap\n", spec)
 			status = 1
