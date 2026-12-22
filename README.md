@@ -254,7 +254,8 @@ REM
 - A `SUB` whose old text is not on its line but once in the file applies on that line, with a note, when it is at most
   2 lines away and seen; further away or unseen, the edit is refused showing that line, and the same patch sent again
   (or its token) applies it there.
-- Block ends (`N*`) come from tree-sitter in the languages `read` parses, from indentation elsewhere.
+- Block ends (`N*`) come from tree-sitter in the languages `read` parses; elsewhere from indentation, with the line at
+  the opener's depth that closes what it opens (`}`, `end`, `fi`, `done`, `esac`, `</ul>`, `{% endif %}`).
 - Diff-style `-` rows that match the replaced lines are accepted.
 - A patch that does not parse writes nothing. When its problems all lie in some files' sections, the refusal carries a
   token holding the other sections, so `REAPPLY TOKEN` followed by only the corrected sections applies the whole patch.
@@ -266,6 +267,9 @@ REM
   class is used without an import (giving the `IMPORT` hunk), a JSON file becomes invalid or repeats a key, or a YAML or
   TOML file stops parsing (with the line of its first error). Two Java or Kotlin imports of different names never look
   like one line off, however alike their text.
+- A range that ended one line early (or started one late) takes in the kept line its rows repeat, with a note, only when
+  that is certain: the brackets balance no other way, or the rows go on past it as a copy of the file's own lines would.
+  A line the file repeats, or that closes a block, stays, since the rows may add one more of its kind.
 
 ### write
 

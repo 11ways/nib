@@ -935,7 +935,9 @@ func rawChanges(source *text, edits []snapshots.LineEdit) []rawEdit {
 // extendSlips widens a replaced range by the line just past it when the model's rows end (or start) with that very line, the range having ended
 // one line early (or started one late), and the widening is proven: only the wider range keeps a file whose brackets balanced balanced, which
 // catches the slip on a line as short as a closing brace; or the rows go on past that line as the range's own edge line, as a copy of the
-// lines from one line too far would, which catches it on a statement. It corrects only when exactly one widening is proven, and says what it did.
+// lines from one line too far would, which catches it on a statement the file holds once. The line was never named, so a doubt keeps it: a
+// line the file repeats, or that closes a block, may be one more of its kind, and a widening that would leave the lines as they were undoes
+// the edit. It corrects only when exactly one widening is proven, and says what it did.
 func extendSlips(file string, source *text, edits []snapshots.LineEdit) ([]snapshots.LineEdit, []string) {
 	count := bracketCounter(file)
 	total := func(lines []string) brackets {
@@ -977,15 +979,19 @@ func extendSlips(file string, source *text, edits []snapshots.LineEdit) ([]snaps
 			if !below {
 				line, row, inner, edge = e.Start-1, e.Content[0], 1, e.Start
 			}
-			if line < 1 || line > len(lines) || js.Trim(row) == "" || js.Trim(row) != js.Trim(lines[line-1]) || touched(i, line) {
+			if line < 1 || line > len(lines) || js.Trim(row) == "" || trailing(row) != trailing(lines[line-1]) || touched(i, line) {
 				continue
 			}
-			copied := meaningful(row) && inner >= 0 && inner < len(e.Content) && js.Trim(e.Content[inner]) == js.Trim(lines[edge-1])
+			_, once := snapshots.UniqueEvidence(lines, line)
+			copied := once && meaningful(row) && !closes(row) && inner >= 0 && inner < len(e.Content) && trailing(e.Content[inner]) == trailing(lines[edge-1])
 			wider := slices.Clone(edits)
 			if below {
 				wider[i].End = line
 			} else {
 				wider[i].Start = line
+			}
+			if slices.EqualFunc(e.Content, lines[wider[i].Start-1:wider[i].End], func(a, b string) bool { return trailing(a) == trailing(b) }) {
+				continue
 			}
 			var why string
 			switch {
@@ -1659,7 +1665,7 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 		}
 		result := applyChanges(source, rawChanges(source, edits))
 		if bytes.Equal(result.bytes, current.bytes) && r.move == "" && r.copy == "" {
-			return &staged{kind: stagedNoop, handle: h, source: source, live: live, prior: prior, applied: result, notes: notes}, nil
+			return &staged{kind: stagedNoop, handle: h, source: source, live: live, prior: prior, applied: result, notes: notes, warnings: warnings}, nil
 		}
 		decoded, err := decodeText(result.bytes)
 		if err != nil {
@@ -2063,11 +2069,16 @@ func respond(ctx *Context, store *snapshots.Store, item *staged, shownByPreview 
 	nothing := func() {}
 	switch item.kind {
 	case stagedNoop:
+		// What nib read differently than sent is said here too, as it may be why nothing changed.
+		var warned []string
+		if len(item.warnings) > 0 {
+			warned = append([]string{"", "Warnings:"}, item.warnings...)
+		}
 		if len(item.applied.runs) == 0 {
 			if len(item.notes) > 0 {
-				return response{strings.Join(append([]string{fmt.Sprintf("[%s#%s]", display, item.live.Tag)}, item.notes...), "\n"), nothing}
+				return response{strings.Join(slices.Concat([]string{fmt.Sprintf("[%s#%s]", display, item.live.Tag)}, item.notes, warned), "\n"), nothing}
 			}
-			return response{fmt.Sprintf("[%s#%s]\nNo changes: the edit reproduces the current content; this tag is still current.", display, item.live.Tag), nothing}
+			return response{strings.Join(append([]string{fmt.Sprintf("[%s#%s]\nNo changes: the edit reproduces the current content; this tag is still current.", display, item.live.Tag)}, warned...), "\n"), nothing}
 		}
 		// The lines come back whole, so an edit that keeps landing as it already is shows what the file holds.
 		limit := LineLimit
@@ -2091,7 +2102,7 @@ func respond(ctx *Context, store *snapshots.Store, item *staged, shownByPreview 
 		if unterminated {
 			lines = append(lines, fmt.Sprintf("[%s has no final newline, which an edit keeps; %s]", display, finalNewlineHint))
 		}
-		return response{strings.Join(lines, "\n"), func() {
+		return response{strings.Join(append(lines, warned...), "\n"), func() {
 			// A version without a seen set is unrestricted, and recording rows would restrict it.
 			if item.prior != nil && item.prior.Seen != nil {
 				store.Record(ctx.Session, canonical, item.live, nonNil(rows.shown), nil)

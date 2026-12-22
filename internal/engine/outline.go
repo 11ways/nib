@@ -36,8 +36,6 @@ var (
 	container      = regexp.MustCompile(`\b(class|interface|impl|trait|struct|enum|object|namespace|module|record|protocol|extension)\b`)
 	importLine     = regexp.MustCompile(`^(import|from|use|require|#include|using|package|extern crate)\b`)
 	decorator      = regexp.MustCompile(`^` + jsSpace + `*(@|#\[)`)
-	blockCloser    = regexp.MustCompile(`^([)\]}]|end\b)`)
-	continuation   = regexp.MustCompile(`^([)\]}]|[{(\[]` + jsSpace + `*$|(else|elif|except|finally|catch)\b)`)
 	markdown       = regexp.MustCompile(`(?i)\.(md|mdx|markdown)$`)
 	fence          = regexp.MustCompile(`^` + jsSpace + `*(` + "```" + `|~~~)`)
 	heading        = regexp.MustCompile(`^#{1,6}` + jsSpace)
@@ -279,8 +277,8 @@ func regexEnd(t string, at int) int {
 func indentOf(content string) int { return js.Len(content) - js.Len(js.TrimStart(content)) }
 
 // blockRange is the last line of the block that starts at line, by indentation like outline: leading comments and decorators, the opener,
-// its deeper body, and a closing line at the opener's depth.
-func blockRange(lines []string, line int) (int, error) {
+// its deeper body, and a closing line at the opener's depth. In a data format (data) no word closes a block or goes on with one: it is a key.
+func blockRange(lines []string, line int, data bool) (int, error) {
 	if line > len(lines) {
 		return 0, fmt.Errorf("Line %d does not exist (file has %d lines)", line, len(lines))
 	}
@@ -326,12 +324,19 @@ func blockRange(lines []string, line int) (int, error) {
 		}
 		trimmed := js.TrimStart(content)
 		next := nextCode(index)
-		if indentOf(content) == depth && continuation.MatchString(trimmed) && next >= 0 && indentOf(lines[next]) > depth {
-			last = index
-			continue
-		}
-		if indentOf(content) == depth && blockCloser.MatchString(trimmed) {
-			last = index
+		if indentOf(content) == depth && !data {
+			if continuation.MatchString(trimmed) && next >= 0 && indentOf(lines[next]) > depth {
+				last = index
+				continue
+			}
+			// The > of a tag whose attributes have lines of their own.
+			if js.Trim(trimmed) == ">" && tagOpener.MatchString(js.TrimStart(lines[opener])) {
+				last = index
+				continue
+			}
+			if closesBlock(lines[opener], trimmed) {
+				last = index
+			}
 		}
 		break
 	}
@@ -353,7 +358,7 @@ func resolveBlocks(path string, edits []snapshots.LineEdit, lines []string) ([]s
 		end, err := syntax.Block(path, []byte(strings.Join(lines, "\n")), edit.Start)
 		switch {
 		case errors.Is(err, syntax.ErrNoGrammar):
-			end, err = blockRange(lines, edit.Start)
+			end, err = blockRange(lines, edit.Start, syntax.DataFormat(path))
 		case errors.Is(err, syntax.ErrNotABlock):
 			err = fmt.Errorf("Line %d does not start a multi-line block; use PUT N.=M: or CUT N.=M instead", edit.Start)
 		case err != nil:

@@ -806,7 +806,8 @@ func RemapEdits(previous *Version, current []string, edits []LineEdit) (moved bo
 	return moved, ResolveEdges(shifted, len(current)), true
 }
 
-func uniqueEvidence(lines []string, line int) (string, bool) {
+// UniqueEvidence is line's trimmed text, and whether that is long enough to tell which line is meant (EvidenceMinRunes) and on no other line.
+func UniqueEvidence(lines []string, line int) (string, bool) {
 	if line < 1 || line > len(lines) {
 		return "", false
 	}
@@ -881,7 +882,7 @@ func RescueShifted(versions []*Version, current View, edits []LineEdit, unseen m
 		if len(pending) == 0 {
 			continue
 		}
-		head, ok := uniqueEvidence(current.Lines, pending[0])
+		head, ok := UniqueEvidence(current.Lines, pending[0])
 		headAt := -1
 		if ok {
 			headAt = slices.IndexFunc(edit.Content, func(line string) bool { return carries(line, head) })
@@ -890,7 +891,7 @@ func RescueShifted(versions []*Version, current View, edits []LineEdit, unseen m
 			continue
 		}
 		if len(pending) > 1 {
-			tail, ok := uniqueEvidence(current.Lines, pending[len(pending)-1])
+			tail, ok := UniqueEvidence(current.Lines, pending[len(pending)-1])
 			if !ok {
 				continue
 			}
