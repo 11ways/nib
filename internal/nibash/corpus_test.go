@@ -11,8 +11,8 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// TestCorpus measures nibash against real commands agents ran, one JSON string per line in NIB_CORPUS (research/bash-usage.ts --dump writes
-// it): how many parse, and how many have commands nibash runs as its own. It is a measurement, not a gate, and skips without the file.
+// TestCorpus measures nibash against real commands agents ran, one JSON string per line in NIB_CORPUS (made from an agent's transcripts): how
+// many parse, and how many have commands nibash runs as its own. It is a measurement, not a gate, and skips without the file.
 func TestCorpus(t *testing.T) {
 	path := os.Getenv("NIB_CORPUS")
 	if path == "" {

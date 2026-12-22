@@ -48,9 +48,7 @@ type plan interface {
 // that runs the real program and only reshapes its output, which has no rows to edit from; into another nib command its lines go as the
 // program printed them. prepare refuses with errForeign for a form it never handles, which then runs as the system program without a note.
 type command struct {
-	name string
-	// form is how the tool description names it, as "sed -n" for the one form of sed nib runs; empty for its name.
-	form    string
+	name    string
 	prepare func(name string, args []string) (plan, error)
 	renders bool
 	// rows marks a command that prints a file's lines as rows, which a real program after it gets as plain text without their numbers.
@@ -88,18 +86,14 @@ var commands = func() map[string]command {
 
 // ownNames lists the commands that pass file lines on, every name of each, as "cat, head, ... and wc", the way the tool description names them.
 func ownNames() string {
-	var forms []string
+	var names []string
 	for _, c := range ownCommands {
 		if c.renders {
 			continue
 		}
-		form := c.form
-		if form == "" {
-			form = c.name
-		}
-		forms = append(forms, form)
+		names = append(names, c.name)
 	}
-	return strings.Join(forms[:len(forms)-1], ", ") + " and " + forms[len(forms)-1]
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // fail prints a GNU-style error for a command.

@@ -554,6 +554,7 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		return err
 	}
 	cmd.WaitDelay = drainDelay
+	inPlace := c.watchInPlace(ctx, args)
 	if err := cmd.Start(); err != nil {
 		for _, p := range pipes {
 			p.Close()
@@ -574,6 +575,7 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		return interp.ExitStatus(126)
 	}
 	defer platform.Release(pgid)
+	defer func() { inPlace(err) }()
 	c.started(pgid)
 	defer func() { c.ended(pgid, exitStatusOf(err)) }()
 	waited := make(chan error, 1)

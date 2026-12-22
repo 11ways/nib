@@ -36,6 +36,8 @@ Verified against the sources by the review:
   - `HandlerContext.Stdin` is an `*os.File` (`handler.go:72-76`).
   - Exec'd programs get `hc.Stdout` directly (`handler.go:154-156`).
   - `Run` keeps shell state between calls (`api.go:992-994`), and `Subshell` deep-copies variables (`api.go:1066-1100`).
+  - Since 2026-12 the interpreter is nib's own copy, `internal/sh/interp` and `internal/sh/expand` (section 5.10); the
+    parser, `syntax` and `pattern`, is still the library's.
 - Tilde expansion asks the environment for `HOME <name>` before `user.Lookup` (`expand/expand.go:966-977`).
 - **github.com/modelcontextprotocol/go-sdk v1.8.0** has:
   - `ServerSession.ListRoots`, `ServerSession.Elicit` and `RootsListChangedHandler`. These are deprecated by SEP-2577
@@ -119,7 +121,7 @@ skim shows only what the file gained (`docs/design-decider.md`, section 18).
 
 The tool description says plainly:
 - this is nibash, a bash interpreter (mvdan/sh, bash dialect);
-- `cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `sed -n`, `cut -c` and `wc` are nib's own when their output goes
+- `cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `sed`, `cut` and `wc` are nib's own when their output goes
   to the model or into another of them, and then print anchored rows (the list comes from `ownCommands`, which the
   server instructions name too);
 - `git` is nib's own for the forms it reshapes (status, `add -v`, `rm`, `ls-files`, diffs and stats of `diff`, `show`
@@ -165,8 +167,8 @@ position) as **nib** or **real**.
 - Its name is a literal nib command name.
 - No function of that name is defined in the command.
 - Every word whose options matter is literal. A word with an expansion (`$f`, `"$@"`) counts as an operand, as it does
-  to the tool unless it expands to an option: then the system program runs, or, where the command is joined to another
-  nib command by a link and cannot step aside, it reports why and fails. Where the command line only fails because of an
+  to the tool unless it expands to an option: then the system program runs, also where the command is joined to other nib
+  commands by links (Standing in, below). Where the command line only fails because of an
   expansion (sed's script in `sed -n "${r}p"`, cut's list), the decision waits for the command to run: it is nib's own if
   the expanded words allow, else the system program runs with the usual note. Such a command never joins a link.
 - Its standard output goes to the terminal sink (no redirect, and the pipeline's last stage), into a pipe whose next
@@ -174,8 +176,8 @@ position) as **nib** or **real**.
   before a nib command, into that pipe. A stage inside `$(...)`, with an output redirect, or before a real program is
   real.
 
-Everything else is real. Because nib commands only ever write to the model or to another nib command, their byte form
-never reaches a file or a program, so GNU byte parity is never required.
+Everything else is real. nib commands only ever write to the model or to another nib command, so what they print never
+reaches a file or a program; what passes between them is exact all the same, as `wc -c` and `grep $'\r'` tell.
 
 A command that meets every condition but the options (an option, count, script or pattern nib's own does not implement,
 written literally or reached through an expansion) runs the system program; when its output reaches the model and it
@@ -195,22 +197,29 @@ channel and writes no bytes. The link is keyed by the pipe's `(dev, ino)`, which
 - **The channel is bounded** (1,024 records), so the writer waits for the reader.
 - **When the reader ends,** it closes a done signal. The writer then stops sending, keeps reading its own source to
   count for facts if asked (section 5.6), and ends.
-- **Cleanup:** the link is removed from the call's registry when both ends finish. The registry dies with the call, so a
-  reused `(dev, ino)` from another call cannot meet stale entries.
+- **A stage that never starts,** as one whose redirect fails, ends its side of the link all the same: the interpreter
+  tells nibash of each end of a pipeline's pipe before it closes it (`interp.PipeEnd`), and an end no command took is
+  ended there, or the stage at the other end would wait for ever.
+- **Cleanup:** the link is removed from the call's registry when both ends of its pipe closed. The registry dies with the
+  call, so a reused `(dev, ino)` from another call cannot meet stale entries.
+- **Exact bytes** (`lines.go`): a record's `text` is what nib shows, `raw` the line's bytes where they differ (a carriage
+  return at the end, a byte order mark, invalid UTF-8), and `open` marks a last line without its line break, which the
+  next record a reader gets goes on with. Commands match, count and pass on the bytes; rows show the text.
 - **Input from a real program:** a nib reader whose input comes from one, or a file redirect, reads bytes and makes plain
-  records without origin. It treats a missing final newline as GNU does and replaces invalid UTF-8 for display, keeping
-  the bytes as read for `cut`.
+  records without origin. `<(...)`, named pipes, `/dev/null` and the shell's descriptors by their `/dev/fd` paths are
+  streams the engine opens for one reading (`OpenStream`).
+- **Standing in:** where a command joined by links turns out as it runs to need the system program, that program runs in
+  its place: its input is a pipe filled with the records' bytes, and the lines it prints become plain records.
 - **Origin:** a nib command reading a file holds it as a snapshot through the engine (8 MiB text limit). A file it
   cannot hold (too big, binary, still changing) gives plain records.
 
 **Rows in band:** where the writer side of a nib reader's pipe is a compound command, or a command decided as it runs,
 several commands may write to the pipe: `echo`, real programs and nib commands alike. So may a nib writer's own standard
-error, sent into the pipe by `2>&1` or `|&`, which a link would lose. A link cannot keep their order, so
-the reader reads the pipe's bytes, and each nib writer there puts each record in the call's registry and writes one
-line naming it, `ESC nib-row:TOKEN:ID`, with a random token per call; the reader turns such a line back into the record
-and every other line into a plain record. No program can name a row, since only the call knows the token. A reader of
-rows in band cannot step aside for the system program, which would read those lines, so it fails as a linked one does.
-The classifier marks such writers with `+` after their reader mode and such readers with the mode `W`.
+error, sent into the pipe by `2>&1` or `|&`, which a link would lose. A link cannot keep their order, so the reader
+reads the pipe's bytes, and each nib writer there puts each record in the call's registry and writes one line naming it,
+`ESC nib-row:TOKEN:ID`, with a random token per call; the reader turns such a line back into the record and every other
+line into a plain record. No program can name a row, since only the call knows the token. The classifier marks such
+writers with `+` after their reader mode and such readers with the mode `W`.
 
 **Buffered like a program:** a nib command writing to a real pipe or a file holds up to 64 KiB (`pipeCapacity`) and
 writes it when it ends, before each write to its standard error (so `2>&1` keeps their order) and before each read of
@@ -229,9 +238,9 @@ message without git's indent only then, and a diff's own header lines (`diff --g
 only when a line under the file's header came. Without `>`, into anything else, git sends its own lines as records
 with nothing but path marks, also into a loop's pipe in band, so a nib `grep` there reads git's `+` and `-`.
 
-**Filters keep origin:** `cat`, `head`, `tail`, `grep` (without `-c`, `-l`, `-o`), `rg` (likewise) and `sed -n` line
-selections; `cut -c` keeps it for a line it leaves whole, and for a file's line it shortens keeps the stretches it kept.
-**Aggregates make plain values:** `wc`, `grep -c`, `grep -l`.
+**Filters keep origin:** `cat`, `head`, `tail`, `grep` (without `-c`, `-l`, `-o`), `rg` (likewise) and `sed` scripts
+that only select lines; `cut -c` keeps it for a line it leaves whole, and for a file's line it shortens keeps the
+stretches it kept. **Aggregates make plain values:** `wc`, `grep -c`, `grep -l`.
 
 **Rows piped into a real program:** a command that would be nib's own and print rows, writing into a real program
 whose output reaches the model, is real, so the model gets plain text. The classifier lists such pairs, and the first
@@ -240,17 +249,17 @@ call of an agent with one ends with a note naming the command and the program an
 
 ### 5.4 nib commands [m7]
 
-The first wave is small, chosen by measured use and anchor value:
+Chosen by measured use and anchor value; the fallback log (`nib stats fallbacks`) says which forms agents miss:
 
 | Command | Options handled as nib |
 | --- | --- |
-| `cat` | files, `-` (stdin), `-n` |
-| `head`, `tail` | `-n N`, `-N`, `-nN`, `-n +N` (tail), `-n -N` (head: all but the last N), `-c N`, `-c +N` (tail), `--lines=`, `--bytes=`; one or more files |
-| `grep`, `egrep`, `fgrep` | `-n -r -R -E -F -G -v -i -w -x -l -c -h -H -s -q -m N -A N -B N -C N --include= --exclude= --exclude-dir= --color=never` and their bundled forms; basic regex (`\|`, `\(`, `\)`, `\{`, `\}`, `\+`, `\?`) translated to ripgrep's syntax |
-| `rg` | `-n -i -S -F -w -l -c -v -g -t -T -A -B -C --hidden --no-ignore -u -m` |
-| `sed` | `-n` with `Np`, `N,Mp`, `N,$p`, and several joined with `;` or given as repeated `-e` |
-| `cut` | `-c LIST` and `--characters=LIST` (`N`, `N-M`, `N-`, `-M`, joined by commas), files and stdin |
-| `wc` | `-l`, `-c`, `-w`, files and stdin |
+| `cat` | `-n -b -s -v -E -T -A -e -t -u` |
+| `head`, `tail` | `-n` and `-c` with `N`, `-N` (head: all but the last N), `+N` (tail) and suffixes to MiB, `-N`, `tail +N`, `-q`, `-v`; `tail -f` and its kind are the system's |
+| `grep`, `egrep`, `fgrep` | `-n -r -R -E -F -G -P -v -i -w -x -l -L -c -h -H -s -q -o -a -I -m -A -B -C -NUM -e -f --include --exclude --exclude-dir --binary-files --line-buffered` |
+| `rg` | nearly every option, `--files` as a listing; `-q`, `-r`, `--json` and colors are the system's |
+| `sed` | `s` (flags `g p i I` and a number), `y d p q Q = a i c`, blocks, `!`, every address; `-n -E -r -e -u`; `-i`, `N`, `h`, `w`, labels and comments are the system's |
+| `cut` | `-c`, `-b`, `-f` with `-d` (one ASCII character), `-s`, `--output-delimiter`, `--complement` |
+| `wc` | `-l -w -c -m` |
 
 Any other option makes the command real.
 
@@ -263,13 +272,23 @@ system `cut`. A file's line it keeps whole stays its record; one it shortens kee
 as UTF-16 offsets, when the line is the file's own text without color codes and every stretch falls between
 characters, and prints as `[line N, chars A-B, C-D of L]|TEXT ... TEXT`, never an anchor. Otherwise the selected
 bytes go on as plain text: a split character, a line with color codes, the first line of a BOM file (the program reads
-the mark the view leaves out), a streamed file (cut reads its raw bytes) and grep's prefixed lines.
+the mark the view leaves out), a streamed file and grep's prefixed lines. `cut -f`'s fields always print as plain text.
+
+**sed** (`sed.go`) reads its script into commands and runs them on each line's bytes, holding a line back only where an
+address asks whether it is the last. A script that only selects lines emits the file's records; one that changes text
+emits plain ones. What it cannot do exactly as GNU sed (a group that may hold one of several alternatives, which POSIX's
+rules pick and RE2 does not, the empty pattern, an unknown escape) refuses in `prepare`, and the system sed runs.
 
 **Searching:**
-- `grep -r` and `rg` search through `rg --json`. `grep -r` gets GNU's file selection: `--no-ignore --hidden`, `.git`
-  excluded.
-- A pattern feature that cannot be translated exactly makes the command real. That covers backreferences, `-P`, and `\<`
-  and `\>`.
+- `rg` runs `rg --json`. `grep -r` has `rg` list the files that may match, with GNU's selection (`--no-ignore --hidden`,
+  braces in a glob taken literally, with a note), and searches each as a named file; a pattern Rust's syntax refuses
+  lists every file. Paths that cannot be read are named and fail the command, as GNU's.
+- A pattern is translated to RE2 (`regex.go`), matched leftmost and longest as POSIX has it, with Unicode classes. A
+  feature that cannot be translated exactly makes the command real: backreferences, `\<` and `\>` away from a word
+  character, a repeat of a repeat. `-P` goes to RE2 as it is, leftmost first as Perl matches, unless it holds what the
+  two read otherwise (`\w`, `\b`, `\s`, POSIX classes, lookaround).
+- A file with a NUL byte near its start, or a matching line that is no UTF-8, is binary as to GNU grep: only
+  `grep: FILE: binary file matches` is said of it, on standard error.
 - Without `rg` on PATH, recursive search is real, with a note [missing].
 
 **Paths:**
@@ -284,19 +303,19 @@ where agents otherwise write the same `for r in ...; do git -C $r ...; done` loo
 `gitPlan` with `-C` and git's output is shaped as git's own is. The repositories are `engine.Repositories`, the walk
 searches already make for nested repositories, here with the untracked ones too; a directory in a folder its repository
 does not track, where git lists nothing below, is walked as one outside git, so the worktrees of a workspace's ignored
-lane are found, and a walk that finds none says so and fails. Each header is a pending record of
-the output: it goes out before the first record or standard error of that repository's git, and not at all when git
-printed nothing. The output folds: its first record is held while it is plain text (no path git named, no reshaped or
-anchored row), and when no other follows, it goes out alone on the header's line as `NAME: TEXT`, so a one-line answer
-per repository (`git-each status -sb`, `git-each log -1 --format=%s`) reads as a table. Where the output reaches neither
-the model nor a nib command (a file, a real program, `$(...)`) the classifier leaves it a program, and the exec handler
-runs the same plan writing git's lines and the headers as text.
-`{base}` reads `"base"` from the repository's `nib.json` (`names.BaseBranch`, beside `ConfigFile`), else the upstream of
-the checked-out branch when it tracks a branch of another name (a lane cut from `java-rewrite` tracks `origin/java-rewrite`,
-and `origin/HEAD` would list that branch's whole history), else `git symbolic-ref refs/remotes/origin/HEAD`. An upstream
-that is gone or of the branch's own name is passed over. `git rm` and `git clean` are refused, since the trash only takes what
-they delete through `gitTrash`, which writes straight to the call's output and runs one repository. The command rules
-see `git-each ARGS` as `git ARGS` too, and add every repository it runs in to the directories whose rules count.
+lane are found, and a walk that finds none says so and fails. Each header is a pending record of the output: it goes out
+before the first record or standard error of that repository's git, and not at all when git printed nothing. The output
+folds: its first record is held while it is plain text (no path git named, no reshaped or anchored row), and when no
+other follows, it goes out alone on the header's line as `NAME: TEXT`, so a one-line answer per repository (`git-each
+status -sb`, `git-each log -1 --format=%s`) reads as a table. Where the output reaches neither the model nor a nib
+command (a file, a real program, `$(...)`) the classifier leaves it a program, and the exec handler runs the same plan
+writing git's lines and the headers as text. `{base}` reads `"base"` from the repository's `nib.json`
+(`names.BaseBranch`, beside `ConfigFile`), else the upstream of the checked-out branch when it tracks a branch of
+another name (a lane cut from `java-rewrite` tracks `origin/java-rewrite`, and `origin/HEAD` would list that branch's
+whole history), else `git symbolic-ref refs/remotes/origin/HEAD`. An upstream that is gone or of the branch's own name
+is passed over. `git rm` and `git clean` are refused, since the trash only takes what they delete through `gitTrash`,
+which writes straight to the call's output and runs one repository. The command rules see `git-each ARGS` as `git ARGS`
+too, and add every repository it runs in to the directories whose rules count.
 
 ### 5.5 Real programs and interp builtins
 
@@ -323,22 +342,26 @@ see `git-each ARGS` as `git ARGS` too, and add every repository it runs in to th
   `%(...)T`, the `'` flag and glibc's `%#g` after a carry (`1.e+06`). `printf -v NAME` assigns through `eval` in the
   caller's scope. `printf_test.go` compares 1,700 written forms in three locales and 66,000 seeded random numbers with
   bash byte for byte, and pins which forms nibash formats itself.
-- **`PIPESTATUS`**, which mvdan does not set, nibash sets itself (`pipestatus.go`): a command line that names it is
-  rewritten so that each stage of a pipeline notes its failure in a record of the pipeline's own, and the array is
-  assigned after each pipeline and each simple command, `(...)`, `[[ ]]` or `(( ))`, where bash assigns it, with `$?`
-  kept. A command line that never names it runs as written; a script read with `source` or `eval` that names it finds
-  it unset.
-- **`time`** is nibash's own (`timing.go`): mvdan's prints no processor time, prints to standard output and knows no
-  `TIMEFORMAT`. nibash adds up the user and system time of the programs that ended under it. nib's own commands run
-  inside nib, so their processor time goes uncounted, and a note names them.
-- **Deleting commands** (`rm`, `unlink`, `git rm`, `git clean`, `find -delete`) and nibash's `trash list` /
-  `trash restore` are caught in the exec handler before classification matters, wherever their output goes, so what they
-  delete goes to the user's trash (`internal/trash`, shared with `edit`'s `REM`; the record of what this server
-  trashed is the session's, main agent and subagents). `rm` and `unlink` are reimplemented with coreutils' messages,
-  quoting (`quoteaf`'s shell escapes), prompts and exit status, and refuse what they lack rather than run the system
-  program; `git rm` and `git clean` learn what they would delete from a dry run of the same words, and `find -delete`
-  from a run with each `-delete` replaced by a marked `-printf` and `-depth` set. This is one deliberate difference
-  in effect from bash: a deleted file can always be restored.
+- **`PIPESTATUS`** is the interpreter's own since the fork (section 5.10): each pipeline and each simple command sets it.
+- **`time`** is nibash's (`timing.go`, through `interp.TimeHandler`): it adds up the user and system time of the programs
+  that ended under it, prints to standard error and follows `TIMEFORMAT` and `-p`. nib's own commands run inside nib, so
+  their processor time goes uncounted, and a note names them.
+- **`umask` and `ulimit`** hold for the programs a shell starts: Go cannot give a child another mask or limits, so such a
+  program starts through real bash, which sets them and becomes it (`programSetup`).
+- **What bash has and nibash lacks** (`unrun.go`): `coproc` and `DEBUG` and `RETURN` traps written in the command line
+  refuse the whole call before anything ran, naming the construct. `history`, `fc`, `complete` and `bind`, which answer
+  nothing in a bash that runs a command line, do so here; `compgen` runs in real bash.
+- **Deleting commands** (`rm`, `unlink`, `git rm`, `git clean`, `find -delete`, and `rm` run by `xargs` or by a `find`
+  that ends in `-exec rm`) and nibash's `trash list` / `trash restore` are caught in the exec handler before
+  classification matters, wherever their output goes, so what they delete goes to the user's trash (`internal/trash`,
+  shared with `edit`'s `REM`; the record of what this server trashed is the session's, main agent and subagents). `rm`
+  and `unlink` are reimplemented with coreutils' messages, quoting (`quoteaf`'s shell escapes), prompts and exit status,
+  and refuse what they lack rather than run the system program; `git rm` and `git clean` learn what they would delete
+  from a dry run of the same words, and `find -delete` from a run with each `-delete` replaced by a marked `-printf` and
+  `-depth` set, again while it finds folders its deletes left empty (`-empty`). `xargs` and `find -exec` run with a
+  marked `printf` in `rm`'s place, whose words nibash's `rm` then gets (`trashthrough.go`). This is one deliberate
+  difference in effect from bash: a deleted file can be restored. A system `rm` nibash sees but cannot replace, in a
+  `bash -c` script or behind `sudo`, deletes, and a closing note says so.
 - **A failed directory change ends the call.** Before a call runs, in the foreground or as a job, each `cd`, `pushd`
   and `popd` whose failure the command line leaves unhandled (by `set -e`'s rules: outside `if` and `while` conditions,
   before `&&` or `||`, after `!` and a pipeline's earlier stages, not in the background) becomes `cd ... || stop $?`,
@@ -349,10 +372,9 @@ see `git-each ARGS` as `git ARGS` too, and add every repository it runs in to th
   `[cd DIR failed, so nothing after it ran]` and the change's status. The shell's `EXIT` trap still runs, as bash's
   does when `set -e` ends it (section 5.7, Traps). A kill of the shell halts a call the same way (section 5.7). This is
   another deliberate difference in effect, beside deletion, `nib.json`'s refusals and the kills nibash refuses.
-- **The shell's own interpreter.** A call's or a job's runner is its shell; mvdan runs a subshell, a `$(...)` and each
-  pipeline stage but the last in a copy of it. mvdan names the runner a handler runs in only in an unexported field of
-  `HandlerContext`, which `runnerOf` reads by reflection and `TestRunnerOfTellsTheShellFromItsSubshells` pins. It tells
-  a halt that reaches only the shell (bash's signal to `$$`) from one that reaches its subshells too, a shell's traps
+- **The shell's own interpreter.** A call's or a job's runner is its shell; the interpreter runs a subshell, a `$(...)`
+  and each pipeline stage but the last in a copy of it. `HandlerContext.Runner` is the one a handler runs in. It tells a
+  halt that reaches only the shell (bash's signal to `$$`) from one that reaches its subshells too, a shell's traps
   from a subshell's, and the interpreter `&` forks a job from.
 - **Signals the shell ignores** reach its programs ignored, as bash's inherit them: a program starts through nib's own
   binary (`__nibash-exec-ignoring`, which nibash's `init` serves in any binary that links it), which ignores them and
@@ -395,11 +417,11 @@ When the command finishes or its time runs out, the sink is rendered once:
   - A plain row longer than 2,000 characters is cut in `read`'s bracketed form, numbered with its log line
     (`[line 2, chars 1-2000 of 20157]|...`), and the log is kept so it can be read whole.
   - A block of at least `foldMin` (5) plain rows, `foldFailedMin` (20) when the call exited nonzero, that one of the
-    agent's last `recallCalls` (50) calls showed, row for
-    row, prints as ``[nibash: the same 15 rows from `FIRST ROW` your previous call showed; log lines 40-54 in LOG]`` where that is
-    shorter (`recall.go`). The shell keeps, per agent (the engine session), only hashes of the rows each call showed, a
-    folded row as a break; calls from before the agent's last compaction or clear (`Store.Cleared`) never fold, and a
-    restart forgets them. Rows cut at the line limit, listed paths and nib's own rows never fold.
+    agent's last `recallCalls` (50) calls showed, row for row, prints as ``[nibash: the same 15 rows from `FIRST ROW`
+    your previous call showed; log lines 40-54 in LOG]`` where that is shorter (`recall.go`). The shell keeps, per agent
+    (the engine session), only hashes of the rows each call showed, a folded row as a break; calls from before the
+    agent's last compaction or clear (`Store.Cleared`) never fold, and a restart forgets them. Rows cut at the line
+    limit, listed paths and nib's own rows never fold.
   - The `find` tool can reuse this pipeline for an `expect`: its complete filtered inventory is saved as one full
     path per line, and its `limit` controls the selection or summary's passages rather than the files searched.
     Without `expect`, or when the models fail or require every file, the engine's folder rollup or bounded page is
@@ -462,7 +484,8 @@ When the command finishes or its time runs out, the sink is rendered once:
 ### 5.7 Background work [B2]
 
 - **`background: true`** runs the whole command as a job: its own `Runner.Subshell()`, its own process group, output to
-  a log (capped like call logs), stdin `/dev/null`. It returns `[job 3 started; output: <log>]` at once.
+  a log, stdin `/dev/null`. A log full at 64 MiB says so there and ends with the output's last 256 KiB, under a line
+  saying how much lies between. It returns `[job 3 started; output: <log>]` at once.
 - **`cmd &`** is rewritten before running into a job start for that statement, wherever it stands (`startJobs`): in a
   function body, a `$(...)`, or the statement of another job too, so mvdan's own background runs, which no `wait`,
   `kill` or `jobs` would know, never happen. The statement runs in a copy of the interpreter the `&` ran in at that
@@ -492,15 +515,15 @@ When the command finishes or its time runs out, the sink is rendered once:
   `Done (exit N)`. `-l` adds the process groups it runs, `-p` prints the job's spec, as `$!` does, so `kill $(jobs -p)`
   works, `-r`, `-s` and `-n` keep the running, stopped and untold jobs, and `-x` runs a command with each job spec
   replaced by the job's process group. Listing a job that ended tells its end.
-- **`wait`** is bash's: job specs and pids, a pid naming a job's program as `jobs -l` lists it (the job keeps the last 256
-  programs' statuses), `wait PID` of anything else is `pid N is not a child of this shell` with 127, `wait` with no ids
-  waits for every job of the shell and returns 0, `-n` returns as the first of them ends, with its status, `-f` is
+- **`wait`** is bash's: job specs and pids, a pid naming a job's program as `jobs -l` lists it (the job keeps the last
+  256 programs' statuses), `wait PID` of anything else is `pid N is not a child of this shell` with 127, `wait` with no
+  ids waits for every job of the shell and returns 0, `-n` returns as the first of them ends, with its status, `-f` is
   taken, and `-p VAR` names the job or pid whose status it returned (the `CallHandler` rewrites it into the wait and an
   assignment, since a handler cannot set the shell's variables). A call that only waits gets the longest timeout unless
   it asks for less, and past it stops waiting rather than go on as a job that waits for jobs, with one note naming the
   jobs that run on (`[job %4 still running after 10m0s; wait %4 again]`); a `wait` its call stops ends with status 130,
-  as bash's does when a signal interrupts it, one its call's halt stops with the halt's status, and one in the shell
-  a signal its trap takes stops with 128 plus the signal's number. A call still in its request is no job, as one a client
+  as bash's does when a signal interrupts it, one its call's halt stops with the halt's status, and one in the shell a
+  signal its trap takes stops with 128 plus the signal's number. A call still in its request is no job, as one a client
   moved to its own background list is: a `wait` that finds no such job, or no running one, while another call of the
   same agent runs adds a note after the output, `[no job %2 to wait for: the call "..." still runs as a call, not a job,
   and its result comes back to that call]`, with the command shortened to 60 characters. It is nib's own line, so it
@@ -547,8 +570,7 @@ When the command finishes or its time runs out, the sink is rendered once:
   real-time signals, `SIGPROF`, `SIGIO`, `SIGPWR`, `SIGSTKFLT`; `trapsOnDeath` names those it runs it for). A subshell's
   statements end with nibash's leave command, and its `exit` runs through it too, so the `EXIT` trap a subshell set runs
   as it ends, with `$?` its status, as bash runs it and mvdan, which runs a shell's only, would not. mvdan runs `ERR`
-  traps. `DEBUG` and `RETURN` traps, which mvdan cannot run, are refused rather than set to never run; the description
-  says so.
+  traps. `DEBUG` and `RETURN` traps, which it cannot run, are refused rather than set to never run.
 - **Reporting:** finished jobs are reported at the top of the next nibash result (`[job 3 finished, exit 0]`), since MCP
   cannot notify on its own; a `wait` that saw a job end tells it, so no result repeats it.
 - **Pushing a job's end.** Claude Code's channels let a server put a message in the session's conversation
@@ -586,19 +608,30 @@ When the command finishes or its time runs out, the sink is rendered once:
   `Stop`, so an open turn counts as running only for 30 minutes after the last sign of it; a long call of another
   server's tool by a subagent, between whose start and end no hook speaks, looks idle. A sent message begins a turn.
   No `PreToolUse` for every tool was added: it would run beside the matchers for `Read` and nib's tools, twice a call.
-- **Connection end:** jobs are killed when the connection ends, never sooner.
+- **Connection end:** jobs are killed when the connection ends, never sooner. A disowned one runs on: nib reads its
+  programs' output through a pipe, which would end them with SIGPIPE once nib is gone, so as the session ends `cat`
+  takes over each such pipe and goes on writing the log (`handOver`). A job's program never gets the stand-in for
+  `/dev/null` that keeps a failure's first line, for the same reason.
+- **Process groups:** a job forgets a program's group once nothing runs in it, since the system may give its number to
+  another process: the leader's pid stays taken while the group lives, so a process there after the leader ended means
+  the group is gone (`platform.GroupLeft`).
+- **A redirect from a named pipe** waits for its writer no longer than its call or job runs (`openFIFO`).
 
 ### 5.8 Sandbox [M5, M8]
 
 With `NIB_SANDBOX=1`:
 - **Every interp handler is confined with the engine's resolver:** `OpenHandler` (redirects, `source`, `$(<file)`,
   `read <file`, `mapfile`), `StatHandler` (`test -e`, `cd`), `ReadDirHandler2` (globs). `cd` outside the roots is
-  refused. Process substitution's FIFO in the temp directory is the one exception.
+  refused. Process substitution's FIFO in the temp directory and `/dev/null` and its kind are the exceptions; `/dev/shm`
+  is not one.
 - **nib commands** use the engine's confinement.
-- **Real programs** run inside `bwrap`:
-  - `/` bound read-only, a tmpfs over `$HOME`, then each `PATH` entry under `$HOME` and each directory in
-    `NIB_SANDBOX_BIND` bound read-only again;
-  - the roots bound read-write, a private `/tmp`, no network unless `NIB_SANDBOX_NETWORK=1`;
+- **Real programs** run inside `bwrap` (`engine.Confined`):
+  - `/` bound read-only, a tmpfs over `$HOME`, `/run`, `/tmp` and `/var/tmp`, then each `PATH` entry there, each
+    directory in `NIB_SANDBOX_BIND` and each of nib's logs the command names bound read-only again. The sockets in
+    `/run` (the user's D-Bus, systemd, container engines, nib's own) would each start or read something outside;
+  - the roots bound read-write, a `/dev` of its own, no network unless `NIB_SANDBOX_NETWORK=1`;
+  - the git nib runs to read `path@REV` is confined the same way, with the roots read-only: what a program wrote to
+    `.git` can name another repository;
   - the toolchain works while the user's files outside the roots stay hidden;
   - without `bwrap`, as on every OS but Linux, nib refuses to start in sandbox mode unless `NIB_SHELL=0`.
 
@@ -606,19 +639,24 @@ AGENTS.md's sandbox rule gains this paragraph: system directories are readable b
 
 ### 5.9 Command rules
 
-A repository forbids commands in its `nib.json` (`rules`; `names.ConfigFile` is the one place the file is named). An entry
-is exact (`program`, a name or list matched by base name, with an optional `args` regular expression over the arguments
-joined by spaces, and a required `why`) or vague (`rule`, text, with an optional `match` regular expression over the
-command as written, without which it is always asked, optional `program` and `args` that ask it only of a call running
-such a command, and an optional `why`); anything else makes the file's rules unreadable, which refuses every call under
-it, naming the file. `rules.go` checks a parsed call before anything runs, background calls included:
+A repository forbids commands in its `nib.json` (`rules`; `names.ConfigFile` is the one place the file is named). An
+entry is exact (`program`, a name or list matched by base name, with an optional `args` regular expression over the
+arguments joined by spaces, and a required `why`) or vague (`rule`, text, with an optional `match` regular expression
+over the command as written, without which it is always asked, optional `program` and `args` that ask it only of a call
+running such a command, and an optional `why`); anything else makes the file's rules unreadable, which refuses every
+call under it, naming the file. `rules.go` checks a parsed call before anything runs, background calls included:
 - **What it finds:** every `CallExpr` the AST holds, behind wrappers (`env`, `timeout`, `nice`, `xargs`, `sudo` and
-  others, skipping their options and an option's value), and the scripts of `sh -c` and `eval` whose words are literal.
+  others, skipping their options and an option's value), in `find -exec`, the script a shell or `source` is given
+  (`bash ./gradlew` is `gradlew`), `git` with its own options left out (`git -C dir push`), and the scripts of `sh -c`
+  and `eval` whose words are literal.
   A word known before running (literals, quotes, `~` and `~name/`) is its value; any other keeps its source text, so an
   `args` pattern cannot match an expansion, which the vague rules can still catch.
 - **Where:** the nearest `nib.json` holding rules at or above the call's directory and at or above each directory a
   literal `cd` names; a `cd` only roughly says where later commands run, so every found file's rules apply to the whole
   call. Under the sandbox only files inside the roots count.
+- **As it runs,** each command is checked against the exact rules once more with its words expanded (`ruled`), under the
+  `nib.json` of the directory it runs in, which `cd "$d"` may have changed. One a rule names does not run and ends the
+  call, which says so; what ran before it ran.
 - **Exact rules** refuse at once. **Vague rules** whose `match` finds nothing in the command text, or whose `program`
   the call does not run, are dropped; the rest go to the decision model as one `noul` question per rule, and none at all
   asks no model (`decider.RuleJudge`, the same models, endpoint, cache and observers as the decider; the band shows a
@@ -629,6 +667,17 @@ it, naming the file. `rules.go` checks a parsed call before anything runs, backg
   the finished jobs' reports wait for the next call. A refused call whose known words or `<` redirects name logs nibash
   wrote (`<pid>-output-N.log`, `<pid>-job-N.log` in the runtime directory) gets one line before `[exit 126]` pointing
   at `skim` for them, the cheap way to the answer it wanted from a pipe.
+
+### 5.10 The interpreter
+
+`internal/sh` holds a copy of mvdan/sh's `interp` and `expand` at v3.14.1 (BSD, its `LICENSE` beside it), as the
+comparison with bash found some sixty differences that no handler could reach: quotes kept in assignments, `IFS` and
+empty fields, arithmetic on arrays, descriptors past 2, `read` and `mapfile` options, `declare`, `=~`, what a failed
+expansion ends, `set -e` in `$(...)`, `umask`. The first commit is the copy unchanged, so
+`git diff 0414708 -- internal/sh` is all that differs from upstream. The parser stays the library's, which nibash uses
+as it is. What nibash needs from the interpreter beyond handlers it asks for by options of its own: `TimeHandler`,
+`SubshellEnd` (a subshell's `EXIT` trap), `PipeEnd` (links), `FuncSource` and `TraceName` (functions and `set -x` print
+as written, not with nibash's markers), `Umask`, and `HandlerContext`'s `Runner`, `Files`, `Umask` and `Functions`.
 
 ## 6. Named directories
 
@@ -675,11 +724,12 @@ it, naming the file. `rules.go` checks a parsed call before anything runs, backg
 Apart from the display form of paths, `read`, `grep`, `find`, `edit` and `write` behave as before, and their
 descriptions do not change.
 
-- **Argument names** (`internal/server/argnames.go`): a tool's schema is the one list of what it takes. A name it lacks is
-  compared without case, dashes and underscores, then looked up among the names other tools have for the same thing; one
-  with a single meaning is read as that, with a note. The rest are named, never dropped untold: `read`, `grep`, `find`,
-  `skim` and `nibash_status` answer with a note, while `edit`, `write`, `nibash` and `timer` refuse the call unless it
-  does the same without the argument (`description` on an edit, or a value of `false`). A hosted provider judges its own.
+- **Argument names** (`internal/server/argnames.go`): a tool's schema is the one list of what it takes. A name it lacks
+  is compared without case, dashes and underscores, then looked up among the names other tools have for the same thing;
+  one with a single meaning is read as that, with a note. The rest are named, never dropped untold: `read`, `grep`,
+  `find`, `skim` and `nibash_status` answer with a note, while `edit`, `write`, `nibash` and `timer` refuse the call
+  unless it does the same without the argument (`description` on an edit, or a value of `false`). A hosted provider
+  judges its own.
 
 ## 8. Setup and the hook
 
@@ -718,19 +768,20 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
   session that starts with a spent key tells so at its first call; it still asks the models, as the key may have been
   topped up.
 - **Refused calls** are logged for `nib stats tools` (`internal/refusal`), as it took reading a month of transcripts to
-  learn which refusals agents meet and whether they were right: of 451 refusals of moved lines, 186 were followed by other
-  line numbers. The server holds a refusal until the same agent's next call of the tool ended, or it closes, and writes
-  one line. The refusals are the engine's error texts, which name paths and quote files, so a reason keeps only words of
-  nib's own messages, a list a test takes from the sources; what is not on it, or is quoted, prints as `...`.
+  learn which refusals agents meet and whether they were right: of 451 refusals of moved lines, 186 were followed by
+  other line numbers. The server holds a refusal until the same agent's next call of the tool ended, or it closes, and
+  writes one line. The refusals are the engine's error texts, which name paths and quote files, so a reason keeps only
+  words of nib's own messages, a list a test takes from the sources; what is not on it, or is quoted, prints as `...`.
 - **Built-in `Read`** stays enabled in Claude Code for PDFs and notebooks.
   - `nib hook` now only refuses `Read` of anything else, naming the exact `mcp__nib__read` call. Any other tool passes
     untouched, so an older install whose matcher still lists `Bash` behaves correctly [missing].
   - An unchanged resend runs.
-- **What the hook costs.** Claude Code starts it before and after every tool call, and of its 12 ms some 9 went to setting
-  up packages it never uses. It now runs in the init of `internal/hookmain`: Go sets packages up in the order of their
-  import paths, each once its imports are, so a package that imports little runs before the engine, the grammars, the
-  shell and package `net` are set up, and exits. That is why `platform.AskSocket` makes the socket calls itself on Unix.
-  It takes 4.5 ms, 2 of them any Go program's. The end of a tool call waits 300 ms at most for a server that hangs.
+- **What the hook costs.** Claude Code starts it before and after every tool call, and of its 12 ms some 9 went to
+  setting up packages it never uses. It now runs in the init of `internal/hookmain`: Go sets packages up in the order of
+  their import paths, each once its imports are, so a package that imports little runs before the engine, the grammars,
+  the shell and package `net` are set up, and exits. That is why `platform.AskSocket` makes the socket calls itself on
+  Unix. It takes 4.5 ms, 2 of them any Go program's. The end of a tool call waits 300 ms at most for a server that
+  hangs.
 - **A subagent's first call** needs its spawn moment from the parent's transcript, which can hold hundreds of megabytes.
   The hook reads the last 256 KiB, and four times as much again until the call's message and an earlier one are in what
   it read (`spawnMoment`): 8 ms where parsing all of 174 MB took 1.3 s.
@@ -752,10 +803,10 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
     empties), each nib command's semantics against GNU on the implemented options;
   - the renderer (budgets, facts, collapsing, binary output);
   - process-group kill, `WaitDelay`, jobs (`&`, `$!`, `kill`, `jobs`, `wait`), the sandbox.
-- **Against bash:** `TestNibashRunsScriptsAsBashDoes` runs each script of `testdata/bash/shell.txt` and `commands.txt`
-  (some 590, parted by `###`) in real bash and in nibash, each in a folder of its own that `setup.sh` fills, and
-  compares standard output, taken as nibash's commands wrote it before it is laid out as rows, and the exit status. A
-  known difference stands under `# differs: REASON` and fails the test once it is gone, so the list of them stays
+- **Against bash:** `TestNibashRunsScriptsAsBashDoes` runs each script of `testdata/bash/shell.txt`, `commands.txt` and
+  `forms.txt` (some 820, parted by `###`) in real bash and in nibash, each in a folder of its own that `setup.sh` fills,
+  and compares standard output, taken as nibash's commands wrote it before it is laid out as rows, and the exit status.
+  A known difference stands under `# differs: REASON` and fails the test once it is gone, so the list of them stays
   true; `# bash 5.3` marks a script that needs that version. It runs on Linux with bash 5.
 - **Corpus:** the 197k real commands from `research/` are parsed with mvdan's parser, and the share that parses and the
   share run as nib commands are reported. It is a measurement, not a gate.
@@ -790,8 +841,9 @@ every cut is announced with its log lines.
 
 ## 12. Risks and open questions
 
-1. **mvdan/sh fidelity:** a few bash features are missing (`coproc`, some `shopt`). A parse error is shown as such, and
-   the corpus measures how often that happens.
+1. **Fidelity to bash:** `coproc`, `DEBUG` and `RETURN` traps are missing, and what else differs stands in the comparison
+   suite. A parse error is shown as such, and the corpus measures how often that happens. The interpreter is a copy, so
+   what upstream fixes has to be brought over by hand.
 2. **Tool-name habit:** models are trained on `Bash`; the shell benchmark series measures how they take to
    `mcp__nib__nibash`.
 3. **Lost shell state:** a model that relies on `cd` or a variable from an earlier call finds it gone. The description
@@ -912,14 +964,13 @@ Where the implementation departed from the text above, deliberately:
   only `PreToolUse`, and there a missing moment cannot mean "never compacted", so such calls get no markers and edits
   work as before. The moment is taken as the hook runs, after the compaction; Claude Code keeps a tail of recent
   messages through a compaction (`preservedSegment`), but nib drops those lines too, which can only cost a re-read.
-  OpenCode 2 appends a `compaction` message when one ends, so nib reads its latest per call. Markers
-  (`[lines A-B unchanged since you saw them]`, or row-map rows `N~TEXT` for a run of up to 30, and for any run of lines known by content
-  only, as a plain read shows them) replace runs of 3 or more rows held whole and unchanged since, found
-  through the line map to every version the agent still holds; a marker says when its lines were seen before the last edit of
-  the file by nib's own tools (`MarkerFor`, from the store's seen moments and the engine's write moments), since an agent reading
-  after an edit would take it for the edit's result;
-  the lines a marker stands for are recorded seen in the
-  version shown, so anchoring is unchanged. Grep's match rows always print, since they are the answer and carry the
+  OpenCode 2 appends a `compaction` message when one ends, so nib reads its latest per call. Markers (`[lines A-B
+  unchanged since you saw them]`, or row-map rows `N~TEXT` for a run of up to 30, and for any run of lines known by
+  content only, as a plain read shows them) replace runs of 3 or more rows held whole and unchanged since, found through
+  the line map to every version the agent still holds; a marker says when its lines were seen before the last edit of
+  the file by nib's own tools (`MarkerFor`, from the store's seen moments and the engine's write moments), since an
+  agent reading after an edit would take it for the edit's result; the lines a marker stands for are recorded seen in
+  the version shown, so anchoring is unchanged. Grep's match rows always print, since they are the answer and carry the
   match; edit responses show one kept row on each side of a change, which never makes a run, and the agent checks its
   range against them. An immediate repeat of the same call is how an agent asks for the rows again, besides `full: true`
   on a read.

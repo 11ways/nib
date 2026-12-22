@@ -2,9 +2,11 @@ package nibash
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/11ways/nib/internal/engine"
+	"github.com/11ways/nib/internal/sh/interp"
 )
 
 // --- head and tail
@@ -91,6 +93,18 @@ func sized(value string) (int, bool) {
 	n, ok := count(digits)
 	times, known := sizeSuffixes[value[len(digits):]]
 	return n * times, ok && known && n <= 1<<40/times
+}
+
+// standIn leaves a device to the system program, as /dev/urandom, which never ends and which nib opens for no command of its own.
+func (p *edgePlan) standIn(_ *call, hc interp.HandlerContext) error {
+	for _, operand := range p.operands {
+		if path := absolute(hc.Dir, operand); path == os.DevNull || isStdin(operand) {
+			continue
+		} else if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeDevice != 0 {
+			return errForeign
+		}
+	}
+	return nil
 }
 
 // readsBytes is set for head -c and tail -c, which must read their input's bytes as a program wrote them, never rows sent between nib's

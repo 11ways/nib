@@ -534,8 +534,7 @@ grep '[:alpha:]' re.txt
 ###
 grep -A1 -n o a.txt b.txt
 ###
-# differs: nib's own commands read only regular files
-head -c 4 /dev/zero | wc -c
+head -c 4 /dev/zero | wc -c; head -c 9 /dev/urandom | wc -c; head -c 3 /dev/zero | cat -v
 ###
 mkfifo ff; (echo x > ff &) ; cat ff
 ###
@@ -599,8 +598,7 @@ grep -oE 'get|getAll' re.txt
 ###
 grep -m 0 foo re.txt
 ###
-# differs: grep -R follows no links and names no binary file
-grep -Rl foo d
+grep -Rl foo d | sort
 ###
 cat re.txt b.txt | wc
 ###

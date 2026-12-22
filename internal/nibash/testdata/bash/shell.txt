@@ -537,7 +537,7 @@ echo $LINENO; echo $SECONDS; echo ${EPOCHSECONDS:0:2}; echo $UID $EUID; [ -n "$P
 ###
 echo "$BASH_VERSION" | cut -c1; echo $BASHPID | grep -c .; echo $RANDOM | grep -c .
 ###
-# differs: FUNCNAME, SECONDS, EPOCHSECONDS, HOSTNAME, OSTYPE and the BASH variables are unset
+# differs: nib's own shells are no processes, so $BASHPID is nib's pid, whose kill ends the call
 kill -TERM $BASHPID; echo survived
 ###
 x=5; [[ $x -gt 3 && $x < 6 ]] && echo y; [ a \< b ] && echo lt; [[ -v x ]] && echo set; [[ -z $nope ]] && echo z

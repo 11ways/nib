@@ -89,3 +89,19 @@ func TestSedKeepsTheAnchorsOfLinesItLeavesAlone(t *testing.T) {
 	expect(t, f.run("sed 's/^## /# /;3,$d' r.md"), "a\n# One")
 	expect(t, f.run("sed -n '2{=;p}' r.md"), "2\n## One")
 }
+
+func TestSedInPlaceNamesTheFilesItLeftAsTheyWere(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "one\n", "b.txt": "two\n", "c d.txt": "three\n"})
+	expect(t, f.run("sed -i 's/nothing/x/' a.txt"), "[sed -i left a.txt as it was]")
+	expect(t, f.run("sed -Ei.bak -e 's/nothing/x/' -- a.txt 'c d.txt'; ls *.bak | wc -l"), "2\n[sed -i left a.txt, c d.txt as they were]")
+	if out := f.run("sed -i s/one/1/ a.txt b.txt"); !strings.Contains(out, "[sed -i left b.txt as it was]") {
+		t.Errorf("one of two changed: %s", out)
+	}
+	if out := f.run("sed -i s/two/2/ b.txt"); strings.Contains(out, "as it was") {
+		t.Errorf("the file changed: %s", out)
+	}
+	if out := f.run("sed -i s/x/y/ missing.txt"); strings.Contains(out, "as it was") || !strings.Contains(out, "missing.txt") {
+		t.Errorf("a file that is not there: %s", out)
+	}
+	expect(t, f.run("sed --in-place --expression 's/q/r/' b.txt || echo failed"), "[sed -i left b.txt as it was]")
+}

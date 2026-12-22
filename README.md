@@ -306,7 +306,8 @@ program or redirected to a file. `type cat` names the system program.
 
 - **sed** is nib's own for scripts of `s`, `y`, `d`, `p`, `q`, `Q`, `=`, `a`, `i`, `c` and blocks, with every kind of
   address, with and without `-n` and `-E`. Lines it only selects stay rows to edit from; lines it changes print as text.
-  `sed -i`, `N`, `h`, labels and patterns RE2 cannot run exactly as sed would run the system sed.
+  `sed -i`, `N`, `h`, labels and patterns RE2 cannot run exactly as sed would run the system sed; after a `sed -i`
+  nibash names the files it left as they were, as a pattern that matches nothing does without a word.
 - **grep** takes `-P` where RE2 reads the pattern as Perl does, else the system grep runs it, and `-f`, `-a` and `-I`.
 - **cut** takes `-c`, `-b` and `-f` with `-d`, `-s`, `--complement` and `--output-delimiter`.
 
@@ -341,14 +342,14 @@ program or redirected to a file. `type cat` names the system program.
   calls read them. `~name/` paths mean what they did. After the agent's context is compacted or cleared, its next call
   tells it of the pin again. When `DIR` is gone the pin goes with it: the agent is told where calls start instead, and
   its first call that would run or write something is refused, once, unless its own call deleted `DIR` and told it.
-- **Jobs.** `background: true` or `cmd &` start a job, wherever the `&` stands; `jobs`, `wait`, `kill` and `disown` work on
-  them as bash's do, and `$!` and `jobs -p` give a job spec (`%3`). A job is a shell of its own, which knows the jobs it
-  started. A job's output goes to its log, and while its call runs also into the call's output, so `cmd & wait` shows it
-  as bash would, and into a pipe or file its statement printed to; a call ends naming the log of each job it started that
-  still runs. Inside `$(...)` a job prints to its log only. Finished jobs are reported at the next call. The end of nib,
-  by its client's going, SIGTERM, SIGINT or SIGHUP, ends the calls and jobs that run; a disowned job's program runs past
-  it and goes on printing to its log. A log that is full at 64 MiB keeps the output's last lines too, under a line saying
-  how much it leaves out.
+- **Jobs.** `background: true` or `cmd &` start a job, wherever the `&` stands; `jobs`, `wait`, `kill` and `disown` work
+  on them as bash's do, and `$!` and `jobs -p` give a job spec (`%3`). A job is a shell of its own, which knows the jobs
+  it started. A job's output goes to its log, and while its call runs also into the call's output, so `cmd & wait` shows
+  it as bash would, and into a pipe or file its statement printed to; a call ends naming the log of each job it started
+  that still runs. Inside `$(...)` a job prints to its log only. Finished jobs are reported at the next call. The end of
+  nib, by its client's going, SIGTERM, SIGINT or SIGHUP, ends the calls and jobs that run; a disowned job's program runs
+  past it and goes on printing to its log. A log that is full at 64 MiB keeps the output's last lines too, under a line
+  saying how much it leaves out.
 - **Timers.** Where Claude Code was started with nib's channel, the `timer` tool sends the main agent a message later:
   `every: 50` each 50 minutes whatever happens, `idle: 5` only once the session has been idle for 5 minutes, and again
   after each further idle stretch, so `idle: 50` keeps the prompt cache warm without interrupting work; `once` sends
@@ -544,8 +545,8 @@ state in `~/.local/state/nib`, the mod in `~/.local/share/nib`.
 ## Platforms
 
 - On macOS the trash is `~/.Trash`; on Windows nib uses a freedesktop-layout trash in `~/.local/share/Trash`.
-- On Windows, programs run in a job object; `kill` supports `HUP`, `INT`, `QUIT`, `KILL`, `TERM` and signal 0. nibash runs
-  programs from `PATH` (e.g. Git for Windows), and process substitution is not available.
+- On Windows, programs run in a job object; `kill` supports `HUP`, `INT`, `QUIT`, `KILL`, `TERM` and signal 0. nibash
+  runs programs from `PATH` (e.g. Git for Windows), and process substitution is not available.
 - Sandbox mode needs bwrap, so it works on Linux only.
 
 ## Development
