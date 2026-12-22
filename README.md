@@ -142,7 +142,9 @@ Without a selector:
   whose whole read would print more than 12 KiB, with imports folded and lines you hold as markers, when its outline
   prints at most a third of that. Flat data (logs, CSV, JSON) returns its first 100 lines instead.
 - Lockfiles, minified or bundled files and files in `node_modules/` or `dist/` over 4 KiB are skipped with their size.
-- A SQLite database lists its tables, columns and row counts.
+- A SQLite database lists its tables, columns and row counts. A table, view or query that takes more than 5 seconds is
+  stopped, and said to be. A copied database whose latest changes are still in its `-wal` file is read from a temporary
+  copy, up to 256 MiB; nib never writes beside a database.
 
 In Java and Kotlin, runs of 10 or more imports print as a package tree. A call's output is capped at 40 KiB, shared
 fairly between its files. Lines over `maxLineLength` (default 2000) print as `[line N, chars 1-2000 of M]|...`, which

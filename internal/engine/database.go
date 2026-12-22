@@ -129,7 +129,7 @@ type dbObject struct {
 func (e *Engine) databaseBlock(ctx *Context, t *target, sel selection) (*block, error) {
 	db, err := sqlitero.Open(t.canonical)
 	if err != nil {
-		return nil, err
+		return noteBlock(fmt.Sprintf("[%s: %s]", t.display, err)), nil
 	}
 	defer db.Close()
 	if sel.query != "" {
