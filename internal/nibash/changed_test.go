@@ -172,7 +172,9 @@ func TestALargeChangeOrAnUnseenFileShowsOnlyCounts(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	f.run("sh -c 'echo hi' > made.txt")
-	expect(t, tags.ReplaceAllString(f.run("sed -i s/hi/ho/ made.txt"), "#T"), "[changed by this command: made.txt#T (was #T, +1 -1)]")
+	expect(t, tags.ReplaceAllString(f.run("sh -c 'echo ho' > made.txt"), "#T"), "[changed by this command: made.txt#T (was #T, +1 -1)]")
+	// An edit the agent asked sed for shows its rows all the same.
+	expect(t, tags.ReplaceAllString(f.run("sed -i s/ho/ha/ made.txt"), "#T"), "[changed by this command: made.txt#T (was #T, +1 -1)]\n[made.txt#T]\n-|ho\n+1:ha")
 }
 
 func TestTheRowsOfOneCommandsChangesAreCapped(t *testing.T) {

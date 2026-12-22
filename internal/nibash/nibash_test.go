@@ -582,6 +582,9 @@ func TestClassifierDecidesFromTheCommandLine(t *testing.T) {
 	cases := map[string][]string{
 		"grep -n x a":                   {"B:grep"},
 		"grep -P x a":                   {"B:grep"},
+		"grep '[a-f0-9_-]*[^A-Z]' a":    {"B:grep"},
+		"grep '[^ -~]' a":               {"S:grep"},
+		"sed 's/[!-~]//' a":             {"S:sed"},
 		"grep -P '\\bx' a":              {"S:grep"},
 		"grep x a > out":                nil,
 		"grep x a | tr a b":             nil,

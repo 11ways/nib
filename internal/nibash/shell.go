@@ -341,6 +341,8 @@ type call struct {
 	system []string
 	// trashed are the absolute paths the call's deleting commands moved to the trash, in order, and deleted those they deleted instead.
 	trashed, deleted []string
+	// rewritten are the files the call's own sed -i edited, by absolute path, with the tag of the version it read first; mu guards it.
+	rewritten map[string]string
 	// gone is whether a program ran the system's rm, whose files are in no trash.
 	gone bool
 	// rows carries the rows nib's own writers send in band through a pipe a nib command reads as bytes.
@@ -799,6 +801,8 @@ const (
 	changedLines = 10
 	// changedRows caps the rows of all changed files one command shows; a file past it shows its counts.
 	changedRows = 30
+	// changedNamed is how many changed files the agent never saw a line of a call names; it counts the rest.
+	changedNamed = 10
 )
 
 // changed lists the files the command created or changed: those the session held versions of, and those it wrote through a redirect.
@@ -818,8 +822,10 @@ func (c *call) changed(before map[string]held, bodies []string) string {
 		}
 	}
 	c.mu.Lock()
-	written := maps.Clone(c.written)
+	written, inPlace := maps.Clone(c.written), maps.Clone(c.rewritten)
 	c.mu.Unlock()
+	// rewritten are the files of inPlace by their canonical paths.
+	rewritten := map[string]string{}
 	for path, existed := range written {
 		real, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -828,6 +834,12 @@ func (c *call) changed(before map[string]held, bodies []string) string {
 		found := paths[real]
 		if h, ok := before[real]; ok {
 			found.was = h.tag
+		}
+		if was, ok := inPlace[path]; ok {
+			rewritten[real] = was
+			if found.was == "" {
+				found.was = was
+			}
 		}
 		found.created = found.created || !existed
 		paths[real] = found
@@ -841,11 +853,15 @@ func (c *call) changed(before map[string]held, bodies []string) string {
 	var tempNew, tempChanged int
 	temp := tempFolder()
 	budget := changedRows
+	// more are the changed files beyond those the call names, of which the agent never saw a line.
+	named, more := 0, engine.Change{}
+	unnamed := 0
 	for _, path := range sorted {
 		if strings.HasPrefix(path, "/dev/") || strings.HasPrefix(path, "/proc/") {
 			continue
 		}
 		found := paths[path]
+		edited := rewritten[path]
 		mine := c.own(path)
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -870,7 +886,7 @@ func (c *call) changed(before map[string]held, bodies []string) string {
 		entry := fmt.Sprintf("%s#%s", c.tools.Display(path), view.Tag)
 		if !mine {
 			if found.was != "" && found.was != view.Tag {
-				if change := c.engine.Changed(c.tools, path, found.was, view, -1, 0, nil); change.Counted {
+				if change := c.engine.Changed(c.tools, path, found.was, view, -1, 0, nil, false); change.Counted {
 					entry += fmt.Sprintf(" (was #%s, +%d -%d)", found.was, change.Added, change.Removed)
 				} else {
 					entry += fmt.Sprintf(" (was #%s)", found.was)
@@ -891,11 +907,19 @@ func (c *call) changed(before map[string]held, bodies []string) string {
 			}
 			continue
 		}
+		if found.was != "" && found.was != view.Tag && !found.created && !c.shown(path) {
+			if named++; named > changedNamed {
+				change := c.engine.Changed(c.tools, path, found.was, view, -1, 0, nil, false)
+				unnamed++
+				more.Added, more.Removed = more.Added+change.Added, more.Removed+change.Removed
+				continue
+			}
+		}
 		switch {
 		case found.created:
 			entry += " (new)"
 		case found.was != "" && found.was != view.Tag:
-			change := c.engine.Changed(c.tools, path, found.was, view, changedLines, budget, bodies)
+			change := c.engine.Changed(c.tools, path, found.was, view, changedLines, budget, bodies, edited != "")
 			if !change.Counted {
 				entry += fmt.Sprintf(" (was #%s)", found.was)
 				break
@@ -918,6 +942,9 @@ func (c *call) changed(before map[string]held, bodies []string) string {
 	}
 	if tempChanged > 0 {
 		listed = append(listed, countOf(tempChanged, "changed file")+" in the temp folder")
+	}
+	if unnamed > 0 {
+		listed = append(listed, fmt.Sprintf("%s more (+%d -%d in all)", countOf(unnamed, "file"), more.Added, more.Removed))
 	}
 	if len(listed) > 0 {
 		notes = append(notes, "[changed by this command: "+strings.Join(listed, ", ")+"]")

@@ -23,13 +23,15 @@ type Change struct {
 	Counted        bool
 	Added, Removed int
 	// Rows are the change as -| rows for removed lines and +N: rows of the new version for added ones, with the kept line before a hunk that
-	// only removes so its place shows; empty when the agent saw nothing of the old version, the change is over most lines, or over limit rows.
+	// only removes so its place shows; empty when the agent saw nothing of the old version and unseen is not set, the change is over most
+	// lines, or over limit rows.
 	Rows []string
 }
 
 // Changed diffs canonical's version tagged was against view and records the new rows it shows whole as seen. A run of added lines that sent
-// holds in order, the text of a here-document the agent typed, prints as one marker and counts as seen and known.
-func (e *Engine) Changed(ctx *Context, canonical, was string, view snapshots.View, most, limit int, sent []string) Change {
+// holds in order, the text of a here-document the agent typed, prints as one marker and counts as seen and known. unseen gives the rows also
+// when the agent saw nothing of the old version, for a change it asked nib itself for.
+func (e *Engine) Changed(ctx *Context, canonical, was string, view snapshots.View, most, limit int, sent []string, unseen bool) Change {
 	var old *snapshots.Version
 	for _, v := range e.Store.Versions(ctx.Session, canonical) {
 		if v.Tag == was {
@@ -53,7 +55,7 @@ func (e *Engine) Changed(ctx *Context, canonical, was string, view snapshots.Vie
 			result.Removed += change.Count
 		}
 	}
-	if len(old.Seen) == 0 && len(old.Known) == 0 || result.Added+result.Removed > most {
+	if !unseen && len(old.Seen) == 0 && len(old.Known) == 0 || result.Added+result.Removed > most {
 		return result
 	}
 	var rows []string

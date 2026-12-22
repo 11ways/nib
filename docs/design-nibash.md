@@ -257,7 +257,7 @@ Chosen by measured use and anchor value; the fallback log (`nib stats fallbacks`
 | `head`, `tail` | `-n` and `-c` with `N`, `-N` (head: all but the last N), `+N` (tail) and suffixes to MiB, `-N`, `tail +N`, `-q`, `-v`; `tail -f` and its kind are the system's |
 | `grep`, `egrep`, `fgrep` | `-n -r -R -E -F -G -P -v -i -w -x -l -L -c -h -H -s -q -o -a -I -m -A -B -C -NUM -e -f --include --exclude --exclude-dir --binary-files --line-buffered` |
 | `rg` | nearly every option, `--files` as a listing; `-q`, `-r`, `--json` and colors are the system's |
-| `sed` | `s` (flags `g p i I` and a number), `y d p q Q = a i c`, blocks, `!`, every address; `-n -E -r -e -u`; `-i`, `N`, `h`, `w`, labels and comments are the system's |
+| `sed` | `s` (flags `g p i I` and a number), `y d p q Q = a i c`, blocks, `!`, every address but `addr,~N`; `-n -E -r -e -u`, and `-i` with `-s`; `-i.bak`, `N`, `h`, `w`, labels and comments are the system's |
 | `cut` | `-c`, `-b`, `-f` with `-d` (one ASCII character), `-s`, `--output-delimiter`, `--complement` |
 | `wc` | `-l -w -c -m` |
 
@@ -279,13 +279,26 @@ address asks whether it is the last. A script that only selects lines emits the 
 emits plain ones. What it cannot do exactly as GNU sed (a group that may hold one of several alternatives, which POSIX's
 rules pick and RE2 does not, the empty pattern, an unknown escape) refuses in `prepare`, and the system sed runs.
 
+**sed -i** (`sedinplace.go`) prints nothing, so it is caught in the exec handler, as the deleting commands are, wherever
+its output goes. Each file is its own input, with line numbers, `$` and ranges of its own, as GNU's `-s` has it, and a
+`q` ends the command with the files after it untouched. `Engine.Rewrite` replaces the file under nib's lock on it, a new
+file under the name with the old owner, mode and access list, which is what GNU does too. A wrong edit is worse than a
+wrong print, so there is more it leaves alone: a file that is a link, has other names, is no UTF-8 text or is over the
+text limit, and, for text past ASCII, a script with letter classes or ranges, `\b`, `I`, a change of case or a pattern
+that can match nothing, on which RE2 and the C library may differ (`exactOn`). The files are independent, so the system sed takes
+over from the first such file on. `TestSedEditsFilesAsTheSystemSedDoes` compares random scripts over random texts with
+the system sed to the byte; `NIB_SED_ROUNDS` runs more of them. The call lists the files either sed changed, at most ten
+of those the agent saw no line of, and counts the rest.
+
 **Searching:**
 - `rg` runs `rg --json`. `grep -r` has `rg` list the files that may match, with GNU's selection (`--no-ignore --hidden`,
   braces in a glob taken literally, with a note), and searches each as a named file; a pattern Rust's syntax refuses
   lists every file. Paths that cannot be read are named and fail the command, as GNU's.
 - A pattern is translated to RE2 (`regex.go`), matched leftmost and longest as POSIX has it, with Unicode classes. A
   feature that cannot be translated exactly makes the command real: backreferences, `\<` and `\>` away from a word
-  character, a repeat of a repeat. `-P` goes to RE2 as it is, leftmost first as Perl matches, unless it holds what the
+  character, a repeat of a repeat, and a range across kinds of character such as `[ -~]`, which most locales order as a
+  dictionary does (in `en_US.UTF-8` it holds no letter). `[a-z]`, `[A-F]` and `[0-9]` are the same everywhere on ASCII;
+  on other text most locales count `é` into `[a-z]`, which nib's `grep` and printing `sed` do not. `-P` goes to RE2 as it is, leftmost first as Perl matches, unless it holds what the
   two read otherwise (`\w`, `\b`, `\s`, POSIX classes, lookaround).
 - A file with a NUL byte near its start, or a matching line that is no UTF-8, is binary as to GNU grep: only
   `grep: FILE: binary file matches` is said of it, on standard error.

@@ -306,8 +306,11 @@ program or redirected to a file. `type cat` names the system program.
 
 - **sed** is nib's own for scripts of `s`, `y`, `d`, `p`, `q`, `Q`, `=`, `a`, `i`, `c` and blocks, with every kind of
   address, with and without `-n` and `-E`. Lines it only selects stay rows to edit from; lines it changes print as text.
-  `sed -i`, `N`, `h`, labels and patterns RE2 cannot run exactly as sed would run the system sed; after a `sed -i`
-  nibash names the files it left as they were, as a pattern that matches nothing does without a word.
+  `N`, `h`, labels and patterns RE2 cannot run exactly as sed would run the system sed.
+- **sed -i** (Linux and Windows) is nib's own for the same scripts, on UTF-8 text files up to 8 MiB. The call lists each
+  file with its new tag and the changed rows to edit from, also one the agent never read, and names the files left as
+  they were, as a pattern that matches nothing leaves them. `-i.bak`, links, files with several names and other files go
+  to the system sed.
 - **grep** takes `-P` where RE2 reads the pattern as Perl does, else the system grep runs it, and `-f`, `-a` and `-I`.
 - **cut** takes `-c`, `-b` and `-f` with `-d`, `-s`, `--complement` and `--output-delimiter`.
 

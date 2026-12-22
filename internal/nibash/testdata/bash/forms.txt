@@ -319,3 +319,41 @@ printf 'a\nfoo\n\0\nfoo\n' | grep foo
 sed p a.txt | wc -lc; tail -1 a.txt | wc -lc; head -1 crlf.txt | wc -c; grep two a.txt | wc -c; sed -n 1p bom.txt | wc -c; cut -c1-9 crlf.txt | wc -c; tail -c3 a.txt | wc -lc; rg foo crlf.txt | wc -c; sed 's/foo/x/' crlf.txt | wc -c; cat a.txt b.txt | wc -lc; head -5 a.txt | wc -l; sed '$a x' a.txt | wc -lc; sed 's/w/\n/' a.txt | wc -lc; cat crlf.txt | cat -A | grep -c '\^M'; cut -f1 a.txt | wc -l; cat latin1.txt | wc -c; cat latin1.txt | grep -c foo; cat -v latin1.txt | wc -c
 ###
 cat crlf.txt | sed 's/$/;/' | wc -c; cat crlf.txt | sed 's/\r$//' | wc -c; sed -n '/foo$/p' crlf.txt | wc -l; cat bom.txt | head -c 3 | wc -c; cat bom.txt | grep -c '^foo'; tail -c +2 bom.txt | wc -c; head -c 5 crlf.txt | tail -c 1 | wc -c
+###
+for s in '3,${2,4p}' '5,${2,4p}' '4,${2,4p}' '5,${2,1p}' '5,${2,+1p}' '3,${2,/4/p}' '5,${2,$p}' '3,${3,1p}' '2!{2,4p}' '2d;2,4p' '4,5d;2,+2p' '4,5d;/2/,4p' '3d;/2/,/3/p' '8!d;2,$p' '3,${0,/2/p}' '2,${1,/2/p}' '3,${2,4!p}' '5,${/6/,4p}' '1,4{2,6p};7,8{2,6p}'; do echo "$s"; seq 8 | sed -n "$s"; done
+###
+seq 8 > s8; sed -n '3,${2,4p}' s8; sed -n '5,${2,4p}' s8; sed -n '4,${2,4p}' s8; sed -n '5,${2,1p}' s8; sed -n '5,${2,+1p}' s8; sed -n '3,${2,/4/p}' s8; sed -n '5,${2,$p}' s8; sed -n '3,${3,1p}' s8; sed -n '2!{2,4p}' s8; sed -n '2d;2,4p' s8; sed -n '4,5d;2,+2p' s8; sed -n '4,5d;/2/,4p' s8; sed -n '3d;/2/,/3/p' s8; sed -n '8!d;2,$p' s8; sed -n '3,${0,/2/p}' s8; sed -n '2,${1,/2/p}' s8; sed -n '3,${2,4!p}' s8; sed -n '5,${/6/,4p}' s8; sed -n '1,4{2,6p};7,8{2,6p}' s8
+###
+printf 'a' > one; sed q one | wc -c; sed 'p;Q' one | wc -c; sed '$!d' one | wc -c; printf 'x\n' > x; sed 'a q
+Q' x; sed 'a q
+q' x; seq 3 > s3; sed '2,$c X' s3; sed '$,$c Y' s3; sed '2,3!c R' s3; sed -n '2,~2p' s3 | wc -l
+###
+sed -i s/o/0/ a.txt b.txt; echo $?; cat a.txt b.txt | wc -c; cat b.txt
+###
+sed -i 2q n.txt b.txt; echo $?; wc -l n.txt b.txt; sed -i 1q3 b.txt; echo $?; cat b.txt
+###
+sed -i s/o/0/ missing b.txt 2>&1; echo $?; cat b.txt; sed -i s/x/y/ 2>&1; echo $?; sed -i s/t/T/ d b.txt 2>&1; echo $?; cat b.txt
+###
+sed -n -i 1p b.txt; cat b.txt; sed -Ei 's/(t)(h)/\2\1/' b.txt; cat b.txt; sed -i -e s/h/H/ -e s/r/R/ b.txt; cat b.txt; sed -i -- s/H/h/ b.txt; cat b.txt; sed s/R/r/ b.txt -i; cat b.txt
+###
+sed -i.bak s/three/3/ b.txt; cat b.txt b.txt.bak; sed --in-place=.b2 s/3/4/ b.txt; cat b.txt b.txt.b2; sed -ie s/4/5/ b.txt; ls b.txt*
+###
+ln -s b.txt l; sed -i s/three/3/ l; ls -l l | cut -c1; cat l b.txt; ln b.txt h; sed -i s/three/3/ b.txt; cat h b.txt
+###
+chmod 640 b.txt; sed -i s/three/3/ b.txt; ls -l b.txt | cut -c1-10; chmod 444 b.txt; sed -i s/3/4/ b.txt; ls -l b.txt | cut -c1-10; cat b.txt
+###
+sed -i 's/$/;/' crlf.txt bom.txt latin1.txt bin.dat empty.txt; cat crlf.txt | od -c | head -3; cat bom.txt | od -c | head -2; cat latin1.txt | od -c | head -2; cat bin.dat | od -c | head -2; wc -c empty.txt
+###
+sed -i '$d' a.txt; cat a.txt | od -c; sed -i '$a\
+end' a.txt; cat a.txt; sed -i 1i\ top a.txt; cat a.txt; sed -i 's/one/a\nb/' a.txt; cat a.txt
+###
+mkdir ro; echo a > ro/f; chmod 555 ro; sed -i s/a/b/ b.txt ro/f 2>/dev/null; echo $?; cat ro/f; chmod 755 ro
+###
+for f in a.txt b.txt; do sed -i "s/^/$f: /" $f; done; cat b.txt; x=$(sed -i s/b/B/ b.txt); echo "[$x]"; cat b.txt; sed -i s/B/b/ b.txt > out; wc -c out; ls b.txt | xargs sed -i s/t/T/; cat b.txt
+###
+echo q | sed -i s/q/r/ - 2>&1; echo $?; sed -i s/a/b/ d/re.txt re.txt; cat re.txt | cksum; sed -i 's/é/e/;s/“/"/g' re.txt; cat re.txt | cksum; sed -i 's/\w\+/W/g' re.txt; cat re.txt | cksum
+###
+# differs: GNU sed splits a longer character where a pattern matches nothing before it
+echo 'é b' | sed 's/x*/-/g'
+###
+sed 2q3 missing n.txt 2>/dev/null; echo $?; sed 2q3 n.txt missing 2>/dev/null; echo $?; sed -i 2q3 missing n.txt 2>&1; echo $?; wc -l n.txt; sed -i s/3/x/ nodir/f b.txt 2>&1; echo $?; sed -i 's/t/T/' b.txt missing latin1.txt d 2>&1; echo $?; cat b.txt; ln b.txt h; sed -i s/T/t/ a.txt h n.txt; echo $?; cat h b.txt a.txt

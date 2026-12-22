@@ -374,6 +374,8 @@ type publishOptions struct {
 	// like is the open file whose access control list the new one gets, with a replacement's or mode's bits; a file made anew has none, and
 	// gets the access any program's would.
 	like *os.File
+	// unsynced leaves it to the system when the file reaches the disk, as a program's write does.
+	unsynced bool
 	// release closes the caller's own handle on the file a replacement goes over, where an open file cannot be replaced (Windows).
 	release func()
 }
@@ -465,8 +467,10 @@ func stageFile(p *parent, canonical string, data []byte, ctx *Context, options p
 			return nil, err
 		}
 	}
-	if err := file.Sync(); err != nil {
-		return nil, err
+	if !options.unsynced {
+		if err := file.Sync(); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -485,6 +489,7 @@ func (s *stagedFile) put() (err error) {
 		case !s.landed || err != nil:
 		case derr != nil:
 			err = &wrapped{"File was published, but stage cleanup failed", derr}
+		case s.options.unsynced:
 		default:
 			if serr := s.parent.sync(); serr != nil {
 				err = &wrapped{"File was published, but parent directory fsync failed", serr}

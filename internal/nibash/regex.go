@@ -74,6 +74,8 @@ func translateWith(pattern string, d dialect, escapes map[rune]string) (string, 
 			case r == ']' && i > classStart:
 				out.WriteRune(r)
 				inClass, repeatable = false, true
+			case r == '-' && i > classStart && i+1 < len(runes) && runes[i+1] != ']' && !exactRange(runes[i-1], runes[i+1]):
+				return "", untranslatable("a range whose characters the locale picks, such as [ -~]")
 			default:
 				out.WriteRune(r)
 			}
@@ -240,6 +242,17 @@ func repeat(out *strings.Builder, runes []rune, i *int, r rune, d dialect, repea
 	}
 	out.WriteRune(r)
 	return nil
+}
+
+// exactRange is whether [from-to] holds the same characters in every locale, on ASCII text at least: the C library orders them as a
+// dictionary would, in which signs, digits and letters of either case each stand together, and é between e and f.
+func exactRange(from, to rune) bool {
+	for _, kind := range [][2]rune{{'a', 'z'}, {'A', 'Z'}, {'0', '9'}} {
+		if from >= kind[0] && from <= kind[1] {
+			return to >= from && to <= kind[1]
+		}
+	}
+	return false
 }
 
 // upTo is runes before the first end, or all of them.

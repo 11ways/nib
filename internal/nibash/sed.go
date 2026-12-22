@@ -11,14 +11,14 @@ import (
 
 // --- sed
 
-// sedAddress is one address of a sed command: a line number, the last line, every step-th line, a regular expression, or as a range's end
-// a count of lines more or the next multiple of a number.
+// sedAddress is one address of a sed command: a line number, the last line, every step-th line, a regular expression, or as a range's
+// end a count of lines more.
 type sedAddress struct {
-	line           int
-	step           int // first~step, with line its first; 0 for none
-	last           bool
-	more, multiple bool // +N and ~N, N in line
-	re             *regexp.Regexp
+	line int
+	step int // first~step, with line its first; 0 for none
+	last bool
+	more bool // +N, N in line
+	re   *regexp.Regexp
 }
 
 // sedCommand is one command: the lines it takes, what it does, and where its range stands.
@@ -32,9 +32,9 @@ type sedCommand struct {
 	mapped map[rune]rune
 	text   string
 	exit   int
-	// open is whether a range has begun and not ended, and until the line it ends at when its end is a line.
-	open  bool
-	until int
+	// open is whether a range has begun and not ended, closed whether it once ended, and until the line it ends at when its end is a line.
+	open, closed bool
+	until        int
 }
 
 type sedSubstitution struct {
@@ -53,7 +53,9 @@ type sedPiece struct {
 }
 
 type sedPlan struct {
-	quiet    bool
+	quiet, extended bool
+	// script is what was read into commands.
+	script   string
 	commands []sedCommand
 	operands []string
 }
@@ -69,7 +71,7 @@ func prepareSed(name string, args []string) (plan, error) {
 		if a == "--" {
 			break
 		}
-		// Editing files in place prints nothing; what changed is told after the command, as for any program's.
+		// Editing files in place prints nothing, and is not run by where its output goes (editsInPlace).
 		if a == "--in-place" || strings.HasPrefix(a, "--in-place=") || !strings.HasPrefix(a, "--") && strings.HasPrefix(a, "-") && sedInPlace(a) {
 			return nil, errForeign
 		}
@@ -86,7 +88,7 @@ func prepareSed(name string, args []string) (plan, error) {
 		case "n":
 			p.quiet = true
 		case "E", "r":
-			d = extended
+			d, p.extended = extended, true
 		case "e":
 			scripts = append(scripts, o.value)
 		}
@@ -98,7 +100,8 @@ func prepareSed(name string, args []string) (plan, error) {
 		scripts, operands = operands[:1], operands[1:]
 	}
 	p.operands = operands
-	parser := sedParser{rest: strings.Join(scripts, "\n"), dialect: d}
+	p.script = strings.Join(scripts, "\n")
+	parser := sedParser{rest: p.script, dialect: d}
 	if p.commands, err = parser.commands(false); err != nil {
 		return nil, err
 	}
@@ -255,14 +258,16 @@ func (p *sedParser) address(end bool) (*sedAddress, error) {
 	case p.rest[0] == '$':
 		p.rest = p.rest[1:]
 		return &sedAddress{last: true}, nil
-	case end && (p.rest[0] == '+' || p.rest[0] == '~'):
-		kind := p.rest[0]
+	case end && p.rest[0] == '~':
+		// Where such a range that begins on a multiple ends depends on the version of sed.
+		return nil, unsupported("a sed range to a multiple, addr,~N")
+	case end && p.rest[0] == '+':
 		p.rest = p.rest[1:]
 		n, ok := number()
 		if !ok {
 			return nil, unsupported("a sed addr,+N whose N is not a line count")
 		}
-		return &sedAddress{line: n, more: kind == '+', multiple: kind == '~'}, nil
+		return &sedAddress{line: n, more: true}, nil
 	case p.rest[0] == '/' || p.rest[0] == '\\':
 		if p.rest[0] == '\\' {
 			p.rest = p.rest[1:]
@@ -515,49 +520,63 @@ func (c *sedCommand) takes(line int, last bool, text string) bool {
 }
 
 func (c *sedCommand) inRange(line int, last bool, text string) bool {
-	if c.from == nil {
+	switch {
+	case c.from == nil:
 		return true
+	case c.to == nil:
+		return c.from.matches(line, last, text)
 	}
-	if c.to != nil && line == 1 && c.from.line == 0 && c.from.re == nil && !c.from.last && c.from.step == 0 {
+	if c.numbered() && c.from.line == 0 && !c.closed {
 		// 0,/re/ is a range already open before the first line.
 		c.open = true
 	}
 	if c.open {
 		switch {
 		case c.to.re != nil:
-			c.open = !c.to.re.MatchString(text)
-		case !c.to.last:
-			if line > c.until {
-				// The lines up to the end went by while the command did not look.
-				c.open = false
-				return c.from.matches(line, last, text)
-			}
-			c.open = line < c.until
+			c.end(c.to.re.MatchString(text))
+		case c.to.last:
+			c.end(last)
+		default:
+			c.end(line >= c.until)
+			// A line past the end, the ones before it having gone by while the command did not look, is out of a range to a line, but
+			// the last of one to a count of lines more.
+			return line <= c.until || c.to.more
 		}
 		return true
 	}
-	if !c.from.matches(line, last, text) {
+	if c.numbered() {
+		// A range from a line begins at the first line from there on that the command looks at, once.
+		if c.closed || line < c.from.line {
+			return false
+		}
+	} else if !c.from.matches(line, last, text) {
 		return false
 	}
+	c.open = true
 	switch {
-	case c.to == nil:
-	case c.to.re != nil || c.to.last:
-		c.open = true
+	case c.to.re != nil:
+	case c.to.last:
+		c.end(last)
 	case c.to.more:
 		c.until = line + c.to.line
-		c.open = c.until > line
-	case c.to.multiple:
-		c.until = line
-		if c.to.line > 0 {
-			c.until = (line + c.to.line - 1) / c.to.line * c.to.line
-		}
-		c.open = c.until > line
+		c.end(line >= c.until)
 	default:
-		// An end line at or before the range's first takes that one line, as in sed.
 		c.until = c.to.line
-		c.open = c.until > line
+		c.end(line >= c.until)
+		// An end at or before the first line takes that one line, unless that went by.
+		return !c.numbered() || line == c.from.line || line <= c.until
 	}
 	return true
+}
+
+// numbered is whether the command's range begins at a line number.
+func (c *sedCommand) numbered() bool { return c.from.re == nil && !c.from.last && c.from.step == 0 }
+
+// end closes the range when over.
+func (c *sedCommand) end(over bool) {
+	if over {
+		c.open, c.closed = false, true
+	}
 }
 
 // each calls f with every command, blocks' own included.
@@ -573,10 +592,12 @@ func (p *sedPlan) last() int {
 	if !p.quiet {
 		return 0
 	}
-	top, open := 0, false
+	top := 0
+	// A range that did not see its lines, as those a d before it took or a block's others, may still end later.
+	open := p.uses(func(c *sedCommand) bool { return c.to != nil && c.to.more }) && p.uses(func(c *sedCommand) bool { return strings.IndexByte("dc{", c.name) >= 0 })
 	for _, c := range p.commands {
 		switch {
-		case c.from == nil || c.negate || c.from.re != nil || c.from.last || c.from.step > 0 || c.to != nil && (c.to.re != nil || c.to.last || c.to.multiple):
+		case c.from == nil || c.negate || c.from.re != nil || c.from.last || c.from.step > 0 || c.to != nil && (c.to.re != nil || c.to.last):
 			open = true
 		case c.to != nil && c.to.more:
 			top = max(top, c.from.line+c.to.line)
@@ -614,7 +635,8 @@ type sedRun struct {
 	plain bool
 	after []string
 	// held is a line without its line break, which it gets once anything follows it.
-	held *record
+	held   *record
+	closes bool
 }
 
 // put prints r; false means nothing reads any more.
@@ -636,6 +658,7 @@ func (s *sedRun) put(r record) bool {
 // end prints what put held, as the last line it is.
 func (s *sedRun) end() {
 	if s.held != nil {
+		s.held.open = s.held.open && !s.closes
 		s.emit(*s.held)
 		s.held = nil
 	}
@@ -672,6 +695,10 @@ func (s *sedRun) next(r record, last bool) bool {
 				deleted = true
 			case 'q', 'Q':
 				quit, s.exit, deleted = true, c.exit, c.name == 'Q'
+				// q, unlike the end of the input, gives a last line the line break it lacks.
+				if s.closes = c.name == 'q'; !s.closes {
+					s.after = nil
+				}
 			case '=':
 				s.ended = !s.put(record{text: strconv.Itoa(s.line)}) || s.ended
 			case 's':
@@ -829,7 +856,8 @@ func (p *sedPlan) run(inv *invocation) int {
 		s.next(*held, true)
 	}
 	s.end()
-	if s.exit != 0 {
+	// A file sed could not read decides its status, whatever a q gives.
+	if status == 0 {
 		return s.exit
 	}
 	return status

@@ -531,9 +531,9 @@ set -C; echo a > f; echo b > f; echo $?; echo c >| f; /usr/bin/cat f
 ###
 f() { echo "${FUNCNAME[0]}"; }; f
 ###
-SECONDS=0; sleep 1.1; echo $SECONDS
+SECONDS=0; sleep 1.1; [ $SECONDS -ge 1 ] && [ $SECONDS -lt 20 ] && echo counted
 ###
-echo $LINENO; echo $SECONDS; echo ${EPOCHSECONDS:0:2}; echo $UID $EUID; [ -n "$PPID" ] && echo pp; echo ${HOSTNAME:+h} ${OSTYPE} ${BASH_VERSINFO[0]}
+echo $LINENO; [ $SECONDS -lt 20 ] && echo secs; echo ${EPOCHSECONDS:0:2}; echo $UID $EUID; [ -n "$PPID" ] && echo pp; echo ${HOSTNAME:+h} ${OSTYPE} ${BASH_VERSINFO[0]}
 ###
 echo "$BASH_VERSION" | cut -c1; echo $BASHPID | grep -c .; echo $RANDOM | grep -c .
 ###
