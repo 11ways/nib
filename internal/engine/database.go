@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/11ways/nib/internal/sqlitero"
 )
@@ -22,8 +25,12 @@ const (
 	cellChars = 120
 )
 
-// queryTimeout stops a query that runs too long, as a recursive one can forever.
-var queryTimeout = 5 * time.Second
+// queryTimeout stops what one table, view, query or outline asks of a database when it runs too long, as a recursive view can forever;
+// countTimeout is an outline's for the rows of one table or view, so one of them keeps no other from being counted.
+var (
+	queryTimeout = 5 * time.Second
+	countTimeout = 2 * time.Second
+)
 
 // queryWords start what read runs as a query, in the order a note names them; held is whether a CTE can hold the statement, which lets
 // its values be read as stored.
@@ -125,22 +132,21 @@ func (e *Engine) databaseBlock(ctx *Context, t *target, sel selection) (*block, 
 		return nil, err
 	}
 	defer db.Close()
-	background := ctx.Ctx
-	if background == nil {
-		background = context.Background()
-	}
 	if sel.query != "" {
-		return databaseQueryBlock(background, db, t, sel.query)
+		return databaseQueryBlock(ctx.Ctx, db, t, sel.query)
 	}
-	objects, err := databaseObjects(background, db)
+	objects, err := databaseObjects(ctx.Ctx, db)
 	if err != nil {
+		if ctx.aborted() != nil {
+			return nil, ctx.aborted()
+		}
 		return noteBlock(fmt.Sprintf("[%s: %s]", t.display, err)), nil
 	}
 	if len(sel.symbols) == 0 {
 		if sel.ranges != nil || sel.tail > 0 {
 			return noteBlock(fmt.Sprintf("[%s is a SQLite database, read by table: %s:TABLE:%s]", t.display, t.display, selectorText(sel))), nil
 		}
-		return databaseOutline(background, db, t, objects)
+		return databaseOutline(ctx.Ctx, db, t, objects)
 	}
 	var sections []*block
 	for _, name := range sel.symbols {
@@ -165,7 +171,7 @@ func (e *Engine) databaseBlock(ctx *Context, t *target, sel selection) (*block, 
 			}
 			return noteBlock(note + "]"), nil
 		}
-		section, err := databaseRowsOf(background, db, t, found, sel)
+		section, err := databaseRowsOf(ctx.Ctx, db, t, found, sel)
 		if err != nil {
 			return nil, err
 		}
@@ -218,6 +224,8 @@ func selectorText(sel selection) string {
 
 // databaseObjects lists the tables and views, sqlite's own left out, in the order they were created.
 func databaseObjects(ctx context.Context, db *sql.DB) ([]dbObject, error) {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
 	rows, err := db.QueryContext(ctx, `select type, name from sqlite_schema where type in ('table', 'view') and name not like 'sqlite\_%' escape '\' order by rowid`)
 	if err != nil {
 		return nil, err
@@ -274,19 +282,40 @@ func tableSize(ctx context.Context, db *sql.DB, name string) (int, error) {
 	return total, err
 }
 
-// databaseOutline is a row per table and view: its row count and its columns with their declared types.
+// databaseOutline is a row per table and view: its row count and its columns with their declared types. Tables are counted first, since a
+// view can take any time.
 func databaseOutline(ctx context.Context, db *sql.DB, t *target, objects []dbObject) (*block, error) {
 	head := "[" + t.display + "] SQLite database, read-only"
 	if len(objects) == 0 {
 		return noteBlock(head + ", no tables"), nil
 	}
+	counts := map[string]string{}
+	all, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	for _, kind := range []string{"table", "view"} {
+		for _, o := range objects {
+			if o.kind != kind {
+				continue
+			}
+			one, cancel := context.WithTimeout(all, countTimeout)
+			total, err := tableSize(one, db, o.name)
+			switch {
+			case err == nil:
+				counts[o.name] = plural(total, "row")
+			case errors.Is(one.Err(), context.DeadlineExceeded):
+				counts[o.name] = "rows not counted in time"
+			default:
+				counts[o.name] = "rows unknown"
+			}
+			cancel()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	b := &block{head: head}
 	for _, o := range objects {
-		count := "rows unknown"
-		if total, err := tableSize(ctx, db, o.name); err == nil {
-			count = plural(total, "row")
-		}
-		facts := []string{o.kind + " " + o.name, count}
+		facts := []string{o.kind + " " + o.name, counts[o.name]}
 		if o.noRowid {
 			facts = append(facts, "without rowid")
 		}
@@ -315,10 +344,22 @@ func plural(n int, noun string) string {
 
 // databaseRowsOf is the rows of one table or view at the positions sel asks, in rowid order, primary key order for a table without rowid,
 // and the view's own order for a view.
-func databaseRowsOf(ctx context.Context, db *sql.DB, t *target, o *dbObject, sel selection) (*block, error) {
+func databaseRowsOf(call context.Context, db *sql.DB, t *target, o *dbObject, sel selection) (*block, error) {
+	ctx, cancel := context.WithTimeout(call, queryTimeout)
+	defer cancel()
+	failed := func(doing string, err error) (*block, error) {
+		switch {
+		case call.Err() != nil:
+			return nil, call.Err()
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return noteBlock(fmt.Sprintf("[%s: %s %s: %s its rows ran past %s and was stopped; a query with a LIMIT may still read some, as %s:SELECT * FROM %s LIMIT 20]",
+				t.display, o.kind, o.name, doing, queryTimeout, t.display, quoted(o.name))), nil
+		}
+		return noteBlock(fmt.Sprintf("[%s: %s %s: %s]", t.display, o.kind, o.name, err)), nil
+	}
 	total, err := tableSize(ctx, db, o.name)
 	if err != nil {
-		return noteBlock(fmt.Sprintf("[%s: %s %s: %s]", t.display, o.kind, o.name, err)), nil
+		return failed("counting", err)
 	}
 	order, orderBy := "in rowid order", " order by rowid"
 	switch {
@@ -349,12 +390,11 @@ func databaseRowsOf(ctx context.Context, db *sql.DB, t *target, o *dbObject, sel
 	if err != nil {
 		return noteBlock(fmt.Sprintf("%s has %s; nothing at the positions asked", heading, plural(total, "row"))), nil
 	}
-	// A unary plus leaves a value as it is but drops the column's declared type, so the driver never turns a DATETIME's text into a time.
-	values := make([]string, len(o.columns))
+	columns := make([]string, len(o.columns))
 	for i, c := range o.columns {
-		values[i] = "+" + quoted(c)
+		columns[i] = quoted(c)
 	}
-	query := "select " + strings.Join(values, ", ") + " from " + quoted(o.name) + orderBy + " limit ? offset ?"
+	query := atOnce("", columns, "from "+quoted(o.name)+orderBy+" limit ? offset ?")
 	b := &block{rows: []blockRow{{text: strings.Join(o.columns, " | ")}}}
 	var positions []int
 	var unfetched []span2
@@ -370,14 +410,14 @@ func databaseRowsOf(ctx context.Context, db *sql.DB, t *target, o *dbObject, sel
 		}
 		rows, err := db.QueryContext(ctx, query, end-span.start+1, span.start-1)
 		if err != nil {
-			return nil, err
+			return failed("reading", err)
 		}
 		position := span.start
 		for rows.Next() {
 			text, err := scanRow(rows, len(o.columns))
 			if err != nil {
 				rows.Close()
-				return nil, err
+				return failed("reading", err)
 			}
 			b.rows = append(b.rows, blockRow{text: text})
 			positions = append(positions, position)
@@ -386,7 +426,7 @@ func databaseRowsOf(ctx context.Context, db *sql.DB, t *target, o *dbObject, sel
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return failed("reading", err)
 		}
 	}
 	shownSpans := func(count int) string {
@@ -442,13 +482,25 @@ func spanText(start, end int) string {
 // cellEscapes keep a value on its row and its columns apart.
 var cellEscapes = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "|", `\|`)
 
-// cell is a value as a row shows it: NULL, a number, a blob's size, or text escaped and cut to cellChars characters.
+// atOnce is a select of columns from rest, after the table expressions of with, that does all its work before it gives its first row. The driver stops a statement whose time is
+// up only until then: a step to a later row that finds none, as in an endless view whose rows a condition passes over, would never end. A
+// column's value comes as an expression, which has no declared type, so the driver never turns a DATETIME's text into a time, and a blob as
+// its length, which cell shows.
+func atOnce(with string, columns []string, rest string) string {
+	values := make([]string, len(columns))
+	for i, c := range columns {
+		values[i] = fmt.Sprintf("case typeof(%s) when 'blob' then cast(length(%[1]s) as blob) else %[1]s end", c)
+	}
+	return "with " + with + "nib_query as materialized (select " + strings.Join(values, ", ") + " " + rest + ") select * from nib_query"
+}
+
+// cell is a value as a row shows it: NULL, a number, a blob's size, as atOnce gives it, or text escaped and cut to cellChars characters.
 func cell(value any) string {
 	switch v := value.(type) {
 	case nil:
 		return "NULL"
 	case []byte:
-		return fmt.Sprintf("<blob %d bytes>", len(v))
+		return fmt.Sprintf("<blob %s bytes>", v)
 	case string:
 		text := []rune(cellEscapes.Replace(v))
 		if len(text) > cellChars {
@@ -481,39 +533,56 @@ func scanRow(rows *sql.Rows, n int) (string, error) {
 
 // databaseQueryBlock runs one statement on the read-only connection and shows its rows as a table read does, at most databaseRows of
 // them; an error, a write included, is SQLite's own on one line.
-func databaseQueryBlock(ctx context.Context, db *sql.DB, t *target, query string) (*block, error) {
+func databaseQueryBlock(call context.Context, db *sql.DB, t *target, query string) (*block, error) {
 	statement, more := oneStatement(query)
 	if more {
 		return noteBlock(fmt.Sprintf("[%s: read runs one statement; drop what follows its first ;]", t.display)), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	ctx, cancel := context.WithTimeout(call, queryTimeout)
 	defer cancel()
 	failed := func(err error) (*block, error) {
+		if call.Err() != nil {
+			return nil, call.Err()
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return noteBlock(fmt.Sprintf("[%s: the query ran past %s and was stopped]", t.display, queryTimeout)), nil
 		}
 		return noteBlock(fmt.Sprintf("[%s: %s]", t.display, strings.Join(strings.Fields(err.Error()), " "))), nil
 	}
+	held, _ := queryWord(statement)
+	if checked := checkPragma.FindStringSubmatch(statement); checked != nil {
+		held, statement = true, "select * from pragma_"+checked[1]
+		// A number is the most problems to give; the function would take it for a table's name.
+		if _, err := strconv.Atoi(checked[2]); err == nil {
+			statement += " limit " + checked[2]
+		} else if checked[2] != "" {
+			statement += "('" + strings.ReplaceAll(strings.Trim(checked[2], "'\"`[]"), "'", "''") + "')"
+		}
+	}
+	var columns []string
+	if held {
+		var err error
+		if columns, err = columnNames(ctx, db, statement); err != nil {
+			return failed(err)
+		}
+	}
+	// A statement without columns is a write, which the connection refuses with SQLite's own words.
+	if held && len(columns) > 0 {
+		names := make([]string, len(columns))
+		for i := range columns {
+			names[i] = fmt.Sprintf("c%d", i+1)
+		}
+		// The offset keeps SQLite from merging the statement into the select around it, where a value named three times is worked out as often.
+		whole := fmt.Sprintf("nib_rows(%s) as not materialized (select * from (\n%s\n) limit %d offset 0), ", strings.Join(names, ", "), statement, databaseRows+1)
+		statement = atOnce(whole, names, "from nib_rows")
+	}
 	rows, err := db.QueryContext(ctx, statement)
 	if err != nil {
 		return failed(err)
 	}
-	columns, err := rows.Columns()
-	if err != nil {
-		rows.Close()
-		return failed(err)
-	}
-	if held, _ := queryWord(statement); held && timed(rows) {
-		// The driver turns the text of a column declared DATE, DATETIME or TIMESTAMP into a time; held in a CTE whose values carry a unary
-		// plus, the column loses its declared type and its text comes as stored, the rows in the statement's own order.
-		rows.Close()
-		names, values := make([]string, len(columns)), make([]string, len(columns))
-		for i := range columns {
-			names[i] = quoted(fmt.Sprintf("c%d", i+1))
-			values[i] = "+" + names[i]
-		}
-		wrapped := "with nib_query(" + strings.Join(names, ", ") + ") as (\n" + statement + "\n) select " + strings.Join(values, ", ") + " from nib_query"
-		if rows, err = db.QueryContext(ctx, wrapped); err != nil {
+	if columns == nil {
+		if columns, err = rows.Columns(); err != nil {
+			rows.Close()
 			return failed(err)
 		}
 	}
@@ -550,19 +619,30 @@ func databaseQueryBlock(ctx context.Context, db *sql.DB, t *target, query string
 	return b, nil
 }
 
-// timed reports whether a column of rows is declared as one whose text the driver turns into a time.
-func timed(rows *sql.Rows) bool {
-	types, err := rows.ColumnTypes()
+// checkPragma are the pragmas that read whole tables, which a select from their table-valued function runs too, as a statement atOnce holds.
+var checkPragma = regexp.MustCompile(`(?i)^\s*pragma\s+(foreign_key_check|integrity_check|quick_check)\s*(?:\(\s*([^()]*?)\s*\))?\s*$`)
+
+// columnNames are the names of the columns statement gives, which it is prepared for but not run.
+func columnNames(ctx context.Context, db *sql.DB, statement string) (names []string, err error) {
+	conn, err := db.Conn(ctx)
 	if err != nil {
-		return false
+		return nil, err
 	}
-	for _, c := range types {
-		switch strings.ToUpper(c.DatabaseTypeName()) {
-		case "DATE", "DATETIME", "TIMESTAMP":
-			return true
+	defer conn.Close()
+	err = conn.Raw(func(driver any) error {
+		describer, ok := driver.(interface {
+			ColumnInfo(query string) ([]sqlite.ColumnInfo, error)
+		})
+		if !ok {
+			return errors.New("the SQLite driver describes no columns")
 		}
-	}
-	return false
+		columns, err := describer.ColumnInfo(statement)
+		for _, c := range columns {
+			names = append(names, c.Name)
+		}
+		return err
+	})
+	return names, err
 }
 
 // oneStatement is query up to its first ; outside quotes and comments, and whether anything but space, comments and more ; follows it.

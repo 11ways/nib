@@ -259,11 +259,70 @@ func TestALargeOrEndlessDatabaseQueryIsCappedOrStopped(t *testing.T) {
 	if want := fmt.Sprintf("[rows %d-450 not shown; narrow it with LIMIT/OFFSET or WHERE]", shown+1); lines[0] != "[big.db] query, 450 rows" || lines[len(lines)-1] != want {
 		t.Fatalf("starts %q, ends %q, want %q", lines[0], lines[len(lines)-1], want)
 	}
-	queryTimeout = 300 * time.Millisecond
-	defer func() { queryTimeout = 5 * time.Second }()
+	shortQueries(t)
 	start := time.Now()
-	endless := readText(t, e, ctx, "big.db:WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c")
-	if endless != "[big.db: the query ran past 300ms and was stopped]" || time.Since(start) > 5*time.Second {
-		t.Fatalf("got %q after %s", endless, time.Since(start))
+	// The second finds its first row at once and then none.
+	for _, query := range []string{"SELECT count(*) FROM c", "SELECT x FROM c WHERE x < 2"} {
+		endless := readText(t, e, ctx, "big.db:WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) "+query)
+		if endless != "[big.db: the query ran past 300ms and was stopped]" || time.Since(start) > 5*time.Second {
+			t.Fatalf("%s: got %q after %s", query, endless, time.Since(start))
+		}
+	}
+	if got := readText(t, e, ctx, "big.db:WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x, x FROM c LIMIT 2"); got != "[big.db] query, 2 rows\nx | x\n1 | 1\n2 | 2" {
+		t.Fatalf("got %q", got)
+	}
+	for _, check := range []string{"integrity_check", "integrity_check(1)", "integrity_check(events)", "quick_check('events')"} {
+		if got := readText(t, e, ctx, "big.db:pragma "+check); !strings.HasPrefix(got, "[big.db] query, 1 row\n") || !strings.HasSuffix(got, "\nok") {
+			t.Fatalf("%s: got %q", check, got)
+		}
+	}
+}
+
+func shortQueries(t *testing.T) {
+	query, count := queryTimeout, countTimeout
+	queryTimeout, countTimeout = 300*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { queryTimeout, countTimeout = query, count })
+}
+
+func TestAnEndlessViewKeepsNoReadWaiting(t *testing.T) {
+	f := newFixture(t)
+	db, err := sql.Open("sqlite", "file:"+f.path("a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, statement := range []string{
+		"create view forever as with recursive c(x) as (select 1 union all select x + 1 from c) select x from c",
+		"create view two as with recursive c(x) as (select 1 union all select x + 1 from c limit 2) select x from c",
+		"create table t (x)", "insert into t values (1)",
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shortQueries(t)
+	start := time.Now()
+	want := "[a.db] SQLite database, read-only\nview forever, rows not counted in time: x\nview two, 2 rows: x\ntable t, 1 row: x\n[read a.db:TABLE for its rows, a.db:TABLE:-15 for the last 15, a.db:SELECT ... for a query]"
+	if got := readText(t, f.engine, f.ctx, "a.db"); got != want {
+		t.Errorf("got\n%s", got)
+	}
+	if got := readText(t, f.engine, f.ctx, "a.db:forever,two"); !strings.Contains(got, "view forever: counting its rows ran past 300ms and was stopped; a query with a LIMIT may still read some, as a.db:SELECT * FROM \"forever\" LIMIT 20]") || !strings.Contains(got, "view two, rows 1-2 of 2") {
+		t.Errorf("got\n%s", got)
+	}
+	if got := readText(t, f.engine, f.ctx, `a.db:SELECT * FROM "forever" LIMIT 2`); got != "[a.db] query, 2 rows\nx\n1\n2" {
+		t.Errorf("got\n%s", got)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
+	}
+	queryTimeout, countTimeout = time.Minute, time.Minute
+	for _, path := range []string{"a.db", "a.db:forever", "a.db:select count(*) from forever"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		start = time.Now()
+		_, err := f.engine.Read(&Context{Ctx: ctx, Directory: f.directory, Session: "s"}, ReadArgs{Paths: []string{path}})
+		cancel()
+		if err == nil || time.Since(start) > 5*time.Second {
+			t.Errorf("%s: a cancelled read gave %v after %s", path, err, time.Since(start))
+		}
 	}
 }
