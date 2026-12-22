@@ -132,19 +132,31 @@ func unseenError(store *snapshots.Store, session string, t *target, current snap
 
 func mismatchError(store *snapshots.Store, session string, t *target, current snapshots.View, tagValue string, recognized bool, anchors []int, appendOnly bool) error {
 	f := contextRows(current.Lines, anchors, 2, LineLimit)
+	forgotten := store.Forgotten(session, t.canonical)
 	store.Record(session, t.canonical, current, nonNil(f.shown), nil)
 	var lines []string
-	if recognized {
+	switch {
+	case recognized:
 		lines = []string{
 			fmt.Sprintf("Edit rejected for %s: file changed between read and edit and the edit could not be rebased safely.", t.display),
 			fmt.Sprintf("Tag #%s is stale; the current file is [%s#%s]. If a prior edit in this session modified this file, use the tag and numbering from that edit's response; otherwise read the file again.", tagValue, t.display, current.Tag),
 		}
-	} else {
+	case store.Issued(session, t.canonical, tagValue):
+		lines = []string{
+			fmt.Sprintf("Edit rejected for %s: tag #%s is of an older version of this file than nib keeps, so its line numbers cannot be carried over to the current one.", t.display, tagValue),
+			fmt.Sprintf("The current file is [%s#%s]. Use the tag and numbering of your latest read or edit of it, or read it again.", t.display, current.Tag),
+		}
+	default:
 		lines = []string{fmt.Sprintf("Edit rejected for %s: tag #%s was not issued for this file in this session.", t.display, tagValue)}
 		for _, origin := range store.Origins(session, tagValue, t.canonical) {
 			lines = append(lines, fmt.Sprintf("Tag #%s was issued for %s.", tagValue, origin))
 		}
-		lines = append(lines, fmt.Sprintf("The current file is [%s#%s]. Read the file to get a current tag; never invent tags.", t.display, current.Tag))
+		if forgotten {
+			lines[0] = fmt.Sprintf("Edit rejected for %s: nib does not hold tag #%s: it keeps the versions of a limited number of files across all agents, and dropped this one's earlier ones to make room.", t.display, tagValue)
+			lines = append(lines, fmt.Sprintf("The current file is [%s#%s]. Read the file to get a current tag.", t.display, current.Tag))
+		} else {
+			lines = append(lines, fmt.Sprintf("The current file is [%s#%s]. Read the file to get a current tag; never invent tags.", t.display, current.Tag))
+		}
 		if appendOnly {
 			lines = append(lines, fmt.Sprintf("To append without a tag, use a [%s] header with only PUT >$: hunks.", t.display))
 		}
@@ -1579,8 +1591,13 @@ const (
 	tailDrift        = "Applied the end-of-file insert despite a stale tag (file changed since the tagged read). Read again if that change was unexpected."
 )
 
-func unknownTag(tagValue string) string {
-	return fmt.Sprintf("Tag #%s was never issued for this file; never invent tags. The edit was applied only because every hunk is safe without one: SUB and matching - rows quote what they replace, and PUT >$: only appends. Any other hunk would have been refused; use the tag in the header above.", tagValue)
+// unknownTag is the warning for a tag nib does not hold; issued says it was one of the file's once.
+func unknownTag(tagValue string, issued bool) string {
+	of := "was never issued for this file; never invent tags"
+	if issued {
+		of = "is of an older version of this file than nib keeps"
+	}
+	return fmt.Sprintf("Tag #%s %s. The edit was applied only because every hunk is safe without one: SUB and matching - rows quote what they replace, and PUT >$: only appends. Any other hunk would have been refused; use the tag in the header above.", tagValue, of)
 }
 
 // tagMatches is true when tagValue names the live content; a retained version with the same 4-hex tag but other text means a collision.
@@ -1873,7 +1890,7 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 			return nil, together(problems)
 		}
 		if unknown {
-			return finish(edits, append([]string{unknownTag(tagValue)}, lessons...))
+			return finish(edits, append([]string{unknownTag(tagValue, store.Issued(ctx.Session, t.canonical, tagValue))}, lessons...))
 		}
 		return finish(edits, lessons)
 	}

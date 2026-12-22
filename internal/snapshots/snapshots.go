@@ -78,6 +78,12 @@ const (
 	maxPaths    = 4096
 	maxVersions = 4
 	maxUnits    = 128 * 1024 * 1024
+	// maxOlder and maxOlderUnits bound the versions a history holds past its last maxVersions, so a tag from before a run of edits still
+	// anchors: for a file of usual size that costs little, and they are the first to go when the store is full.
+	maxOlder      = 12
+	maxOlderUnits = 1024 * 1024
+	// maxPast bounds the tags a history remembers of versions it dropped, so a refusal never calls one of them invented.
+	maxPast = 256
 	// historyUnits and runUnits charge a history for its record and each run of lines in it for the memory it takes.
 	historyUnits = 1
 	runUnits     = 24
@@ -88,8 +94,9 @@ const (
 // EvidenceMinRunes is the shortest trimmed text that, unique in a file, tells which line an anchor meant.
 const EvidenceMinRunes = 8
 
-// Limits bound a Store.
-type Limits struct{ Paths, Versions, Units int }
+// Limits bound a Store: the agent and file pairs it holds, the versions each always keeps, what all of it may cost, and how many versions
+// before those a pair keeps as well while their texts cost no more than OlderUnits.
+type Limits struct{ Paths, Versions, Units, Older, OlderUnits int }
 
 type history struct {
 	id       string
@@ -99,6 +106,25 @@ type history struct {
 	forgotten bool
 	// edited is set when the agent wrote lines of the file, which gets the history a second round before eviction takes it.
 	edited bool
+	// past are the tags of versions dropped since, the latest last.
+	past []string
+}
+
+// keep cuts h to its newest n versions and gives those dropped, their tags remembered.
+func (h *history) keep(n int) []*Version {
+	if len(h.versions) <= n {
+		return nil
+	}
+	dropped := h.versions[n:]
+	for i := len(dropped) - 1; i >= 0; i-- {
+		if at := slices.Index(h.past, dropped[i].Tag); at >= 0 {
+			h.past = slices.Delete(h.past, at, at+1)
+		}
+		h.past = append(h.past, dropped[i].Tag)
+	}
+	h.past = h.past[max(0, len(h.past)-maxPast):]
+	h.versions = slices.Clone(h.versions[:n])
+	return dropped
 }
 
 // sharedText is the one copy of a version's text every history holding that text uses, and how many versions hold it.
@@ -133,7 +159,9 @@ type Store struct {
 }
 
 // NewStore makes a store with nib's default limits.
-func NewStore() *Store { return NewStoreWith(Limits{maxPaths, maxVersions, maxUnits}) }
+func NewStore() *Store {
+	return NewStoreWith(Limits{maxPaths, maxVersions, maxUnits, maxOlder, maxOlderUnits})
+}
 
 // NewStoreWith makes a store with the given limits.
 func NewStoreWith(limits Limits) *Store {
@@ -190,10 +218,7 @@ func (s *Store) Record(session, path string, view View, seen, known []int) *Vers
 		version.Known = version.Known.with(known, now)
 	}
 	h.versions = append([]*Version{version}, h.versions...)
-	if most := s.limits.Versions; len(h.versions) > most {
-		replaced = append(replaced, h.versions[most:]...)
-		h.versions = slices.Clone(h.versions[:most])
-	}
+	replaced = append(replaced, h.keep(s.retained(h.versions))...)
 	// The new version takes its text before the one it replaces lets go of it.
 	s.share(version)
 	s.unshare(replaced...)
@@ -205,9 +230,24 @@ func (s *Store) Record(session, path string, view View, seen, known []int) *Vers
 	return version
 }
 
+// retained is how many of versions, newest first, a history keeps.
+func (s *Store) retained(versions []*Version) int {
+	units := 0
+	for i := s.limits.Versions; i < len(versions); i++ {
+		units += textUnits(versions[i].Key)
+		if i >= s.limits.Versions+s.limits.Older || units > s.limits.OlderUnits {
+			return i
+		}
+	}
+	return len(versions)
+}
+
+// textUnits is what holding a text costs.
+func textUnits(text string) int { return js.Len(text) * 2 }
+
 // charge counts what h holds beside its texts, which share counts.
 func (s *Store) charge(h *history) {
-	h.units = historyUnits
+	h.units = historyUnits + len(h.past)
 	for _, v := range h.versions {
 		h.units += v.units()
 	}
@@ -265,7 +305,7 @@ func (s *Store) share(v *Version) {
 	if !ok {
 		t = &sharedText{view: v.View}
 		s.texts[v.Key] = t
-		s.units += js.Len(v.Key) * 2
+		s.units += textUnits(v.Key)
 	}
 	t.refs++
 	v.View.Key, v.View.Lines = t.view.Key, t.view.Lines
@@ -276,15 +316,23 @@ func (s *Store) unshare(versions ...*Version) {
 		if t, ok := s.texts[v.Key]; ok {
 			if t.refs--; t.refs == 0 {
 				delete(s.texts, v.Key)
-				s.units -= js.Len(v.Key) * 2
+				s.units -= textUnits(v.Key)
 			}
 		}
 	}
 }
 
 // evict drops least recently used histories until the store is within its limits, remembering which; one of a file the agent wrote lines of
-// goes to the back once first, so an agent's own files outlast what other agents only read since.
+// goes to the back once first, so an agent's own files outlast what other agents only read since. The versions a history holds past the
+// ones it always keeps go before any history does.
 func (s *Store) evict() {
+	for element := s.order.Front(); element != nil && s.units > s.limits.Units; element = element.Next() {
+		if h := element.Value.(*history); len(h.versions) > s.limits.Versions {
+			s.units -= h.units
+			s.unshare(h.keep(s.limits.Versions)...)
+			s.charge(h)
+		}
+	}
 	for len(s.histories) > s.limits.Paths || s.units > s.limits.Units {
 		oldest := s.order.Front()
 		if oldest == nil {
@@ -306,6 +354,14 @@ func (s *Store) evict() {
 	for s.evicted.Len() > maxForgotten {
 		delete(s.forgotten, s.evicted.Remove(s.evicted.Front()).(string))
 	}
+}
+
+// Issued reports whether session was shown path under tagValue in a version the store dropped since, to keep newer ones.
+func (s *Store) Issued(session, path, tagValue string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	element, ok := s.histories[id(session, path)]
+	return ok && slices.Contains(element.Value.(*history).past, tagValue)
 }
 
 // Forgotten reports whether the store dropped an earlier history of session's views of path, so lines seen before then no longer count.
@@ -388,14 +444,19 @@ func (s *Store) Forget(session string, moment time.Time) bool {
 	return true
 }
 
-// Held maps each line of current that session saw in full in a version it still holds, and that has not changed since, to its number in
+// latest are the versions a history always keeps, the ones what an agent holds is worked out from.
+func (s *Store) latest(versions []*Version) []*Version {
+	return versions[:min(len(versions), s.limits.Versions)]
+}
+
+// Held maps each line of current that session saw in full in one of the latest versions, and that has not changed since, to its number in
 // that version, the newest such version first, and each line it knows only the content of (shown by a plain read, or seen before it moved)
 // to 0; a version whose diff to current times out adds none. It diffs outside the store's lock, so it is safe beside concurrent records.
 func (s *Store) Held(session, path string, current View) map[int]int {
 	var versions []*Version
 	s.mu.Lock()
 	if element, ok := s.histories[id(session, path)]; ok {
-		versions = slices.Clone(element.Value.(*history).versions)
+		versions = slices.Clone(s.latest(element.Value.(*history).versions))
 	}
 	s.mu.Unlock()
 	held := map[int]int{}
@@ -495,7 +556,7 @@ func (s *Store) Copy(from, to string, asOf time.Time) {
 	}
 	for _, element := range originals {
 		h := element.Value.(*history)
-		copied := &history{id: target + h.id[len(source):], edited: h.edited}
+		copied := &history{id: target + h.id[len(source):], edited: h.edited, past: slices.Clone(h.past)}
 		for _, v := range h.versions {
 			if v.at >= moment {
 				continue
@@ -820,7 +881,7 @@ func carries(line, evidence string) bool {
 // RescueShifted are the unseen replace anchors that a shift-aware reading accepts (port of oh-my-pi rescue_shifted_anchors).
 func RescueShifted(versions []*Version, current View, edits []LineEdit, unseen map[int]bool) map[int]bool {
 	var images []func(int) bool
-	for _, version := range versions {
+	for _, version := range versions[:min(len(versions), maxVersions)] {
 		if len(version.Seen) == 0 {
 			continue
 		}

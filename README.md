@@ -129,7 +129,7 @@ for its call, since Claude Code drops a stdio server that writes 16 MiB without 
 | `path:A`, `path:A-B`, `path:A+N`, `path:A-`, `path:-N`, `path:A-B,C-D` | lines (`path:A:B` too, with a note) |
 | `path:name`, `path:Type.member`, `path:a,b` | declarations, with their comments and annotations |
 | `notes.md:## Setup` | a Markdown heading's section, to the next heading of its level or higher; the heading as its line reads or begins, whatever the case |
-| `path#TAG` | what changed since that version (nib keeps 4 per file) |
+| `path#TAG` | what changed since that version (nib keeps the last 4 of a file, and up to 16 unless it is large) |
 | `path@REV` | the file at a git revision; a folder gives the commit and its diff; `path@A...B` or `path@A..B` the diff between them, a folder's files first (`.@main...topic:Foo.java` for one file) |
 | `file.db:TABLE`, `file.db:TABLE:-15`, `file.db:SELECT ...` | rows of a SQLite database file, or a read-only query |
 

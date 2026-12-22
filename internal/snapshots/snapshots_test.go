@@ -335,3 +335,40 @@ func TestForgetDropsWhatWasSeenBeforeItsMomentOnce(t *testing.T) {
 		t.Fatalf("seen after a later drop: %v", version.Seen)
 	}
 }
+
+func TestVersionsPastTheLatestStayWhileTheyAreSmallAndGoFirstWhenTheStoreIsFull(t *testing.T) {
+	version := func(n int) View {
+		text := fmt.Sprintf("version %d of a file with some text in it", n)
+		return NewView(text, []string{text})
+	}
+	cost := 2 * len(version(10).Key)
+	store := NewStoreWith(Limits{Paths: 8, Versions: 2, Units: 1 << 30, Older: 3, OlderUnits: 1 << 20})
+	for n := range 10 {
+		store.Record("s", "a", version(10+n), []int{1}, nil)
+	}
+	if got := store.Versions("s", "a"); len(got) != 5 || got[0].Tag != version(19).Tag || got[4].Tag != version(15).Tag {
+		t.Fatalf("%d versions kept", len(got))
+	}
+	if !store.Issued("s", "a", version(10).Tag) || store.Issued("s", "a", version(15).Tag) || store.Issued("t", "a", version(10).Tag) {
+		t.Fatal("the tags of dropped versions are not told apart")
+	}
+	small := NewStoreWith(Limits{Paths: 8, Versions: 2, Units: 1 << 30, Older: 3, OlderUnits: 2 * cost})
+	for n := range 10 {
+		small.Record("s", "a", version(10+n), []int{1}, nil)
+	}
+	if got := small.Versions("s", "a"); len(got) != 4 {
+		t.Fatalf("%d versions kept of two and two texts' worth more", len(got))
+	}
+	// A store that is full lets go of a file's older versions before it forgets another file.
+	full := NewStoreWith(Limits{Paths: 8, Versions: 1, Units: 7 * cost, Older: 5, OlderUnits: 1 << 20})
+	full.Record("s", "first", version(50), []int{1}, nil)
+	for n := range 9 {
+		full.Record("s", "a", version(10+n), []int{1}, nil)
+	}
+	if got := full.Versions("s", "first"); len(got) != 1 || full.Forgotten("s", "first") {
+		t.Fatal("the other file was forgotten")
+	}
+	if full.units > full.limits.Units {
+		t.Fatalf("%d units of %d", full.units, full.limits.Units)
+	}
+}
