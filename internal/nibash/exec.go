@@ -83,6 +83,14 @@ func (sess *session) execMiddleware(next interp.ExecHandlerFunc) interp.ExecHand
 			}
 			name = marked
 		}
+		if note := c.ruled(ctx, name, args[1:]); note != "" {
+			// A job's note goes where its output does, its call's included, rather than to its log alone.
+			if c.origin != nil {
+				fmt.Fprintln(interp.HandlerCtx(ctx).Stderr, note)
+			}
+			c.haltWith(&stopped{note: note, status: 126, quiet: c.origin != nil})
+			return c.exitHere(ctx, 126)
+		}
 		// What a command deletes goes to the trash, wherever its output goes.
 		if handled, err := c.trashing(ctx, mode, name, args); handled {
 			return err

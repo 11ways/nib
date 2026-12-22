@@ -2,6 +2,7 @@ package nibash
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +71,7 @@ func TestRulesFindCommandsInsideShellsSubstitutionsAndWrappers(t *testing.T) {
 		"env JAVA_HOME=/opt/java nice -n 5 gradle check",
 		"eval zenit-dev build",
 		"ls | xargs -n1 /opt/zd/zenit-dev test",
+		"env X=$Y ./gradlew", "timeout $T ./gradlew test", "bash ./gradlew", "sh -e ./gradlew x", "source ./gradlew", "find . -exec ./gradlew {} ';'",
 	} {
 		if out := f.run(command); !strings.HasPrefix(out, "[nothing ran: ") || !strings.HasSuffix(out, "\n[exit 126]") {
 			t.Errorf("%s: %q", command, out)
@@ -79,6 +81,43 @@ func TestRulesFindCommandsInsideShellsSubstitutionsAndWrappers(t *testing.T) {
 		if out := f.run(command); strings.Contains(out, "nothing ran") {
 			t.Errorf("%s must run: %q", command, out)
 		}
+	}
+}
+
+// TestRulesHoldForWhatOnlyRunningACommandTells runs commands whose program or arguments come from expansions: the one a rule names does not
+// run, and ends the call.
+func TestRulesHoldForWhatOnlyRunningACommandTells(t *testing.T) {
+	f := newFixture(t, map[string]string{"nib.json": `{"rules": [{"program": "git", "args": "^push", "why": "the user pushes"}, {"program": "tool", "args": "^build", "why": "use the build tool"}]}`,
+		"tool": "#!/bin/sh\necho ran $*\n", "inner/nib.json": `{"rules": [{"program": "tool", "why": "not here"}]}`, "plain/x": ""})
+	_ = os.Chmod(filepath.Join(f.directory, "tool"), 0o755)
+	_ = os.Chmod(filepath.Join(f.directory, "inner"), 0o755)
+	rule := func(command, file, why string) string {
+		return fmt.Sprintf("[%s did not run, nor what came after it: it is against a rule in %s: %s]\n[exit 126]", command, filepath.Join(f.directory, file), why)
+	}
+	for command, want := range map[string]string{
+		"t=build; ./tool $t; echo after":                                rule("tool build", "nib.json", "use the build tool"),
+		"echo before; g=./tool; $g build || echo no":                    "before\n" + rule("tool build", "nib.json", "use the build tool"),
+		"for t in test build; do ./tool $t; done; echo x":               "ran test\n" + rule("tool build", "nib.json", "use the build tool"),
+		"p=push; git -C . $p":                                           rule("git push", "nib.json", "the user pushes"),
+		"s='./tool build'; bash -c \"$s\"":                              rule("tool build", "nib.json", "use the build tool"),
+		"d=inner; cd $d; ../tool test; echo after":                      rule("tool test", "inner/nib.json", "not here"),
+		"t=build; (./tool $t; echo inside); echo after":                 rule("tool build", "nib.json", "use the build tool"),
+		"t=build; ./tool $t & wait; echo done | tr a-z A-Z":             "",
+		"t=test; ./tool $t; git -C . --version | grep -c 'git version'": "ran test\n1",
+	} {
+		out := f.run(command)
+		if want == "" {
+			if strings.Contains(out, "ran build") || !strings.Contains(out, "tool build did not run") {
+				t.Errorf("%s: %q", command, out)
+			}
+			continue
+		}
+		if out != want {
+			t.Errorf("%s\ngot  %q\nwant %q", command, out, want)
+		}
+	}
+	if out := f.run("git -C . push"); !strings.HasPrefix(out, "[nothing ran: git push is against a rule") {
+		t.Errorf("git's options before the subcommand hide it: %q", out)
 	}
 }
 

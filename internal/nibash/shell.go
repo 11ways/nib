@@ -274,12 +274,12 @@ func (s *Shell) Close(key any) {
 }
 
 // environment is the process environment with the settings that keep programs from waiting on a terminal the model does not have and git
-// from printing advice for a person, and without the launcher's word that this session names nib's channel, which a Claude Code started
+// from printing advice for a person, and without nib's own OpenRouter key and the launcher's word that this session names nib's channel, which a Claude Code started
 // inside it must not take for its own.
 func environment(pairs []string) []string {
 	quiet := map[string]string{"GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "GIT_ADVICE": "0", "PAGER": "cat", "TERM": "dumb"}
 	var env []string
-	for _, pair := range pairs {
+	for _, pair := range decider.ProgramEnv(pairs) {
 		name, _, _ := strings.Cut(pair, "=")
 		if _, replaced := quiet[name]; !replaced && name != server.ChannelEnv {
 			env = append(env, pair)
@@ -331,6 +331,8 @@ type call struct {
 	mu sync.Mutex
 	// job is set for calls that run a job's statement, and for a call that went on as a job; their processes join it.
 	job *job
+	// rules are the rule files in force in the directories the call ran commands in, nil for those with none; mu guards them.
+	rules map[string]*ruleFile
 	// groups are the process groups this call started, for killing them when it ends or the client cancels.
 	groups map[int]bool
 	// written are the files a redirect opened for writing, and whether each existed before.
@@ -595,6 +597,10 @@ wait:
 		case err = <-done:
 			break wait
 		case <-ctx.Done():
+			if errors.Is(context.Cause(ctx), server.ErrEnding) {
+				// Whoever ends nib may not wait for a program that ignores SIGTERM as a cancelled call does.
+				go c.killAll()
+			}
 			cancel()
 			err = <-done
 			break wait

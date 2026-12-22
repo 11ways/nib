@@ -19,6 +19,7 @@ import (
 	"github.com/11ways/nib/internal/engine"
 	"github.com/11ways/nib/internal/names"
 	"github.com/11ways/nib/internal/server"
+	"github.com/11ways/nib/internal/sh/interp"
 )
 
 // A rule is one entry of nib.json's "rules": exact when it names programs and no text, which refuses a matching command always, or vague
@@ -241,13 +242,14 @@ func (s *scan) command(words []string, known []bool, depth int) {
 			break
 		}
 		i := 1
-		for i < len(words) && known[i] && (strings.HasPrefix(words[i], "-") || assignment.MatchString(words[i])) {
+		// An assignment's value need not be known to pass over it.
+		for i < len(words) && (known[i] && strings.HasPrefix(words[i], "-") || assignment.MatchString(words[i])) {
 			if len(words[i]) == 2 && words[i][0] == '-' && strings.ContainsRune(values, rune(words[i][1])) {
 				i++
 			}
 			i++
 		}
-		if wrapper == "timeout" && i < len(words) && duration.MatchString(words[i]) {
+		if wrapper == "timeout" && i < len(words) && (!known[i] || duration.MatchString(words[i])) {
 			i++
 		}
 		i = min(i, len(words))
@@ -266,6 +268,26 @@ func (s *scan) command(words []string, known []bool, depth int) {
 		return
 	}
 	switch {
+	case program == "git":
+		// A rule on a subcommand's arguments is one on them behind git's own options too, as in git -C dir push.
+		if globals, dirs, subcommand, rest, ok := gitArgs(words); ok && len(globals) > 0 {
+			s.commands = append(s.commands, simpleCommand{"git", append([]string{subcommand}, rest...)})
+			directory := s.directory
+			for _, d := range dirs {
+				directory = absolute(directory, d)
+			}
+			s.dirs = append(s.dirs, directory)
+		}
+	case program == "find":
+		for i, word := range words {
+			if (word == "-exec" || word == "-execdir" || word == "-ok" || word == "-okdir") && i+1 < len(words) {
+				end := i + 1
+				for end < len(words) && words[end] != ";" && words[end] != "+" {
+					end++
+				}
+				s.command(words[i+1:end], known[i+1:end], depth+1)
+			}
+		}
 	case program == gitEach:
 		// git-each runs git in every repository below its directory: rules on git judge that git, and each repository's own rules count.
 		_, git := eachWords(words[1:])
@@ -281,14 +303,24 @@ func (s *scan) command(words []string, known []bool, depth int) {
 		s.directory = filepath.Clean(target)
 		s.dirs = append(s.dirs, s.directory)
 	case shells[program] && depth < 4:
-		for i := 1; i+1 < len(words); i++ {
-			if known[i] && strings.HasPrefix(words[i], "-") && !strings.HasPrefix(words[i], "--") && strings.Contains(words[i], "c") {
-				if known[i+1] {
+		for i := 1; i < len(words); i++ {
+			if !known[i] || !strings.HasPrefix(words[i], "-") {
+				// The script it runs: bash ./gradlew is gradlew.
+				s.command(words[i:], known[i:], depth+1)
+				break
+			}
+			if !strings.HasPrefix(words[i], "--") && strings.Contains(words[i], "c") {
+				if i+1 < len(words) && known[i+1] {
 					s.source(words[i+1], depth+1)
 				}
 				break
 			}
+			if words[i] == "-o" || words[i] == "-O" {
+				i++
+			}
 		}
+	case (program == "." || program == "source") && len(words) > 1:
+		s.command(words[1:], known[1:], depth+1)
 	case program == "eval" && depth < 4 && !slices.Contains(known[1:], false):
 		s.source(strings.Join(words[1:], " "), depth+1)
 	}
@@ -360,6 +392,55 @@ func source(node syntax.Node) string {
 	var b strings.Builder
 	syntax.NewPrinter().Print(&b, node)
 	return b.String()
+}
+
+// ruled is the refusal of a command of a running call that an exact rule names now that its words are expanded, which the check of the command
+// line as written could not see, as in t=build; ./tool $t; "" for one no rule names.
+func (c *call) ruled(ctx context.Context, name string, args []string) string {
+	hc := interp.HandlerCtx(ctx)
+	home, _ := os.UserHomeDir()
+	sc := &scan{ctx: ctx, home: home, view: c.names, directory: hc.Dir}
+	known := make([]bool, len(args)+1)
+	for i := range known {
+		known[i] = true
+	}
+	files := []*ruleFile{c.rulesAt(c.tools.Directory), c.rulesAt(hc.Dir)}
+	if files[0] == nil && files[1] == nil && name != "git" && name != gitEach && !shells[filepath.Base(name)] {
+		return ""
+	}
+	sc.command(append([]string{name}, args...), known, 0)
+	for _, d := range sc.dirs {
+		files = append(files, c.rulesAt(d))
+	}
+	for _, f := range files {
+		if f == nil || f.err != nil {
+			continue
+		}
+		for _, r := range f.rules {
+			if !r.exact() {
+				continue
+			}
+			if found, ok := r.runs(sc.commands); ok {
+				return fmt.Sprintf("[%s did not run, nor what came after it: it is against a rule in %s: %s]", found, f.path, r.Why)
+			}
+		}
+	}
+	return ""
+}
+
+// rulesAt is governing for a running call, which looks each directory up once.
+func (c *call) rulesAt(directory string) *ruleFile {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if found, ok := c.rules[directory]; ok {
+		return found
+	}
+	if c.rules == nil {
+		c.rules = map[string]*ruleFile{}
+	}
+	found := governing(directory, c.tools)
+	c.rules[directory] = found
+	return found
 }
 
 // ruleCheck is what the rules say of a call before it runs: why it is refused, or notes to show beside its output.

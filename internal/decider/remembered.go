@@ -66,12 +66,11 @@ func OpenCodeVars(program string) map[string]string {
 // ErrNoKey is in the error of a configuration whose models need an OpenRouter key where nib found none.
 var ErrNoKey = errors.New("an OpenRouter key")
 
-// Secrets are the variables nib takes its OpenRouter key from, in the order it looks: nib's own first, then the one every tool shares. The
-// programs nibash starts must not see what nib keeps to itself.
+// Secrets are the variables nib takes its OpenRouter key from, in the order it looks: nib's own first, then the one every tool shares.
 var Secrets = []string{"NIB_DECIDER_KEY", "OPENROUTER_API_KEY"}
 
-// programEnv is environ without nib's own key, for a program a summarizer runs, which has a login of its own.
-func programEnv(environ []string) []string {
+// ProgramEnv is environ without nib's own key, for the programs a summarizer or nibash runs; the key every tool shares is theirs too.
+func ProgramEnv(environ []string) []string {
 	return slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, Secrets[0]+"=") })
 }
 

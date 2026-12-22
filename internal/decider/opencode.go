@@ -85,7 +85,7 @@ func (s *summaries) opencode(ctx context.Context, e SummaryEntry, prompt, text s
 			return "", "no directory to run opencode in"
 		}
 	}
-	env := openCodeEnv(programEnv(os.Environ()), dir, string(content))
+	env := openCodeEnv(ProgramEnv(os.Environ()), dir, string(content))
 	if failure := s.openCodeIsTwo(ctx, env, dir); failure != "" {
 		return "", failure
 	}

@@ -15,6 +15,8 @@ import (
 type stopped struct {
 	// reason is what ended the shell, as the call's closing note names it.
 	reason string
+	// note replaces the note the reason makes, when set.
+	note   string
 	status int
 	// quiet leaves out the note, for a job a kill ended, whose status says so already.
 	quiet bool
@@ -37,6 +39,9 @@ const (
 )
 
 func (s *stopped) Error() string {
+	if s.note != "" {
+		return s.note
+	}
 	return fmt.Sprintf("[%s, so nothing after it ran]", s.reason)
 }
 
