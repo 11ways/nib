@@ -40,10 +40,10 @@ type savedFile struct {
 }
 
 type savedPath struct {
-	Hash  string        `json:"hash"`
-	At    int64         `json:"at"`
-	Seen  map[int]int64 `json:"seen,omitempty"`
-	Known map[int]int64 `json:"known,omitempty"`
+	Hash  string `json:"hash"`
+	At    int64  `json:"at"`
+	Seen  Lines  `json:"seen,omitempty"`
+	Known Lines  `json:"known,omitempty"`
 }
 
 // Keep makes the store save the lines sessions given a lasting key saw in dir, and drops files there older than keptFor; a dir that cannot be
@@ -117,16 +117,13 @@ func (s *Store) restore(session, path string, version *Version) {
 		return
 	}
 	cleared := s.cleared[session]
-	for line, at := range saved.Seen {
-		if at >= cleared && line >= 1 && line <= len(version.Lines) {
-			version.Seen, version.seenAt = stampAt(version.Seen, version.seenAt, line, at)
+	take := func(set, saved Lines) Lines {
+		if saved = saved.after(cleared).within(len(version.Lines)); len(saved) == 0 {
+			return set
 		}
+		return union(set, saved)
 	}
-	for line, at := range saved.Known {
-		if at >= cleared && line >= 1 && line <= len(version.Lines) {
-			version.Known, version.knownAt = stampAt(version.Known, version.knownAt, line, at)
-		}
-	}
+	version.Seen, version.Known = take(version.Seen, saved.Seen), take(version.Known, saved.Known)
 }
 
 // changed marks session's saved lines to be written soon. The caller holds the store's lock.
@@ -170,17 +167,11 @@ func (s *Store) collect() map[string][]byte {
 					continue
 				}
 				v := h.versions[0]
-				file.Paths[h.id[len(prefix):]] = &savedPath{Hash: hashOf(v.Key), At: now, Seen: momentsOf(v.Seen, v.seenAt), Known: momentsOf(v.Known, v.knownAt)}
+				file.Paths[h.id[len(prefix):]] = &savedPath{Hash: hashOf(v.Key), At: now, Seen: v.Seen, Known: v.Known}
 			}
 			cleared := s.cleared[session]
 			for _, saved := range file.Paths {
-				for _, set := range []map[int]int64{saved.Seen, saved.Known} {
-					for line, at := range set {
-						if at < cleared {
-							delete(set, line)
-						}
-					}
-				}
+				saved.Seen, saved.Known = saved.Seen.after(cleared), saved.Known.after(cleared)
 			}
 		}
 		for path, saved := range file.Paths {
@@ -254,28 +245,6 @@ func loadSaved(name string) *savedFile {
 func hashOf(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:16])
-}
-
-func momentsOf(set map[int]bool, at map[int]int64) map[int]int64 {
-	if len(set) == 0 {
-		return nil
-	}
-	out := make(map[int]int64, len(set))
-	for line := range set {
-		out[line] = at[line]
-	}
-	return out
-}
-
-// stampAt adds line to set at moment, keeping the earlier moment of a line already there.
-func stampAt(set map[int]bool, at map[int]int64, line int, moment int64) (map[int]bool, map[int]int64) {
-	if set == nil {
-		set, at = map[int]bool{}, map[int]int64{}
-	}
-	if !set[line] || moment < at[line] {
-		set[line], at[line] = true, moment
-	}
-	return set, at
 }
 
 // private is true for a real folder of this user's own that no one else may enter.

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,89 @@ func revisionFixture(t *testing.T) (*Engine, *Context, string) {
 	git("add", "-A")
 	git("commit", "-q", "-m", "second\n\nwhy it changed")
 	return New(), &Context{Ctx: context.Background(), Directory: directory, Session: "s"}, strings.TrimSpace(git("rev-parse", "--short", "HEAD"))
+}
+
+// A repository's config can name programs git runs to check signatures, diff, fetch what a partial clone lacks and diff a submodule; a read
+// runs none of them.
+func TestReadingARevisionRunsNoProgramTheRepositoryNames(t *testing.T) {
+	_, _, source := revisionFixture(t)
+	if source == "" || runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	directory, _ := filepath.EvalSymlinks(t.TempDir())
+	marker := filepath.Join(directory, "ran")
+	program := filepath.Join(directory, "program.sh")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho \"$0 $*\" >> '"+marker+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(in string, stdin string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "protocol.file.allow=always"}, args...)...)
+		cmd.Dir = in
+		cmd.Stdin = strings.NewReader(stdin)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ran := func() string { data, _ := os.ReadFile(marker); return string(data) }
+	read := func(path string) string {
+		t.Helper()
+		out, err := New().Read(&Context{Ctx: context.Background(), Directory: directory, Session: "s"}, ReadArgs{Paths: []string{path}})
+		if err != nil {
+			return err.Error()
+		}
+		return out.Text
+	}
+
+	library, whole := filepath.Join(directory, "library"), filepath.Join(directory, "whole")
+	for _, repository := range []string{library, whole} {
+		git(directory, "", "init", "-q", "-b", "main", repository)
+		write(filepath.Join(repository, "a.txt"), "one\n")
+		git(repository, "", "add", "-A")
+		git(repository, "", "commit", "-q", "-m", "first")
+	}
+	git(whole, "", "submodule", "--quiet", "add", library, "sub")
+	git(whole, "", "commit", "-q", "-m", "a submodule")
+	write(filepath.Join(whole, "sub", "a.txt"), "two\n")
+	git(filepath.Join(whole, "sub"), "", "commit", "-q", "-am", "second")
+	write(filepath.Join(whole, "a.txt"), "two\n")
+	git(whole, "", "add", "-A")
+	// A commit with a signature, which only a hand-made object can carry without a key.
+	tree := git(whole, "", "write-tree")
+	signed := git(whole, "tree "+tree+"\nparent "+git(whole, "", "rev-parse", "HEAD")+"\nauthor t <t@t> 1760000000 +0000\ncommitter t <t@t> 1760000000 +0000\n"+
+		"gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ\n -----END PGP SIGNATURE-----\n\nsigned\n", "hash-object", "-t", "commit", "-w", "--stdin")
+	git(whole, "", "update-ref", "HEAD", signed)
+	for _, setting := range [][2]string{{"log.showSignature", "true"}, {"gpg.program", program}, {"core.fsmonitor", program}, {"diff.external", program}, {"diff.submodule", "diff"}} {
+		git(whole, "", "config", setting[0], setting[1])
+	}
+	git(filepath.Join(whole, "sub"), "", "config", "diff.external", program)
+	for path, want := range map[string]string{"whole@HEAD": "+two", "whole@HEAD~1..HEAD": "+two", "whole/a.txt@HEAD": "two", "whole@HEAD:a.txt": "+two"} {
+		if out := read(path); !strings.Contains(out, want) || ran() != "" {
+			t.Errorf("%s ran %q and shows:\n%s", path, ran(), out)
+		}
+	}
+
+	git(whole, "", "config", "uploadpack.allowFilter", "true")
+	partial := filepath.Join(directory, "partial")
+	git(directory, "", "clone", "-q", "--no-checkout", "--filter=blob:none", "file://"+whole, partial)
+	git(partial, "", "config", "remote.origin.uploadpack", program)
+	for path, want := range map[string]string{
+		"partial/a.txt@HEAD": "HEAD holds no file a.txt, or this partial clone has not fetched it, which read never does; git show HEAD:a.txt in nibash does",
+		"partial@HEAD":       "git could not show it, probably as this partial clone has not fetched all of it, which read never does; git show HEAD in nibash does",
+	} {
+		if out := read(path); !strings.Contains(out, want) || ran() != "" {
+			t.Errorf("%s ran %q and shows:\n%s", path, ran(), out)
+		}
+	}
 }
 
 func readText(t *testing.T, e *Engine, ctx *Context, paths ...string) string {

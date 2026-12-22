@@ -56,11 +56,11 @@ func nonNil(lines []int) []int {
 
 // unseenError mirrors oh-my-pi's unseen-line guard: reveal what the model would have touched and let a straight retry pass. Lines that moved
 // since the agent saw or wrote them say so; the others get the general explanations once, and later refusals keep only what differs.
-func unseenError(store *snapshots.Store, session string, t *target, current snapshots.View, unseen []int, known map[int]bool) *Refusal {
+func unseenError(store *snapshots.Store, session string, t *target, current snapshots.View, unseen []int, known snapshots.Lines) *Refusal {
 	first := store.Teach(session, "unseen")
 	var moved, never []int
 	for _, line := range unseen {
-		if known[line] {
+		if known.Has(line) {
 			moved = append(moved, line)
 		} else {
 			never = append(never, line)
@@ -119,7 +119,7 @@ func unseenError(store *snapshots.Store, session string, t *target, current snap
 	f := contextRows(current.Lines, unseen, revealContext, columns)
 	store.Record(session, t.canonical, current, nonNil(f.shown), nil)
 	written := ""
-	if slices.ContainsFunc(unseen, func(line int) bool { return known[line] }) && store.Teach(session, "unseen-known") {
+	if slices.ContainsFunc(unseen, known.Has) && store.Teach(session, "unseen-known") {
 		written = " Lines you wrote, or saw before an edit moved them, can skip this step: a ~TEXT row with the start of the line, right under the PUT or CUT line, confirms it."
 	}
 	meant := "Meant these? Resend unchanged; otherwise fix the numbers."
@@ -1023,7 +1023,7 @@ type previewed struct {
 }
 
 func knownLine(version *snapshots.Version, line int) bool {
-	return version.Seen[line] || version.Known[line]
+	return version.Seen.Has(line) || version.Known.Has(line)
 }
 
 const (
@@ -1338,11 +1338,26 @@ func (r *request) to() string {
 }
 
 type handle struct {
-	request     *request
-	target      *target
+	request *request
+	target  *target
+	// leads is set for a REM of a link: target is the link itself, which REM removes, and leads the file it leads to, which file has open and
+	// which stays.
+	leads       *target
 	parent      *parent
 	file        *os.File
 	destination *handle
+}
+
+// linkNamed is the link filePath itself names, not what it leads to, or nil when its last part is no link.
+func linkNamed(filePath string, ctx *Context) *target {
+	own, err := resolveTarget(filePath, ctx, true)
+	if err != nil {
+		return nil
+	}
+	if info, err := os.Lstat(own.canonical); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+	return own
 }
 
 // release closes the handle's open file, as a replacement on Windows needs.
@@ -1423,6 +1438,23 @@ func locked[T any](ctx *Context, requests []*request, runWith func(handles []*ha
 	for _, r := range requests {
 		err := func() error {
 			create := r.create && r.overwrite == ""
+			if r.remove || r.move != "" {
+				if link := linkNamed(r.filePath, ctx); link != nil {
+					leads, err := resolveTarget(r.filePath, ctx, false)
+					if err != nil {
+						return err
+					}
+					if r.move != "" {
+						return fmt.Errorf("%s is a link to %s, so MV could mean either; to move the file, name %[2]s in the header, and to move the link, run mv in nibash", r.filePath, leads.display)
+					}
+					if link.canonical != ctx.resolve(r.filePath) {
+						if err := authorize(link.canonical, r.action()); err != nil {
+							return err
+						}
+					}
+					return claim(&handle{request: r, target: link, leads: leads})
+				}
+			}
 			t, err := prepare(r.filePath, r.action(), create)
 			if err != nil {
 				return err
@@ -1471,6 +1503,18 @@ func locked[T any](ctx *Context, requests []*request, runWith func(handles []*ha
 		return serialized(h.target.canonical, ctx, func() (T, error) {
 			return inParent(h.target, func(p *parent) (T, error) {
 				h.parent = p
+				if h.leads != nil {
+					file, err := os.OpenFile(h.leads.canonical, os.O_RDONLY|platform.NonBlock, 0)
+					if err != nil {
+						return zero, err
+					}
+					defer file.Close()
+					if err := confined(ctx, file, h.leads.canonical); err != nil {
+						return zero, err
+					}
+					h.file = file
+					return step(index + 1)
+				}
 				if h.request.create && h.request.overwrite == "" {
 					return step(index + 1)
 				}
@@ -1528,8 +1572,10 @@ const (
 )
 
 type staged struct {
-	kind     stagedKind
-	handle   *handle
+	kind   stagedKind
+	handle *handle
+	// link is what a link REM removes says, which must not have changed when it goes.
+	link     string
 	current  *held
 	source   *text
 	live     snapshots.View
@@ -1549,7 +1595,33 @@ func hardlinked(h *held) bool { return h.links > 1 }
 
 var errHardlinked = errors.New("Hardlinked targets are not supported; refusing to break links")
 
+// stageUnlink checks a REM of a link, which removes the link and leaves the file: its tag is that file's, as reads through the link give it.
+func stageUnlink(ctx *Context, store *snapshots.Store, h *handle) (*staged, error) {
+	current, err := snapshot(h.file, TextLimit)
+	if err != nil {
+		return nil, err
+	}
+	source, err := decodeText(current.bytes)
+	if err != nil {
+		return nil, err
+	}
+	live, tagValue := viewOf(source), *h.request.tag
+	versions := store.Versions(ctx.Session, h.leads.canonical)
+	if !tagMatches(versions, live, tagValue) {
+		issued := slices.ContainsFunc(versions, func(v *snapshots.Version) bool { return v.Tag == tagValue })
+		return nil, mismatchError(store, ctx.Session, h.leads, live, tagValue, issued, nil, false)
+	}
+	link, err := os.Readlink(h.target.canonical)
+	if err != nil {
+		return nil, err
+	}
+	return &staged{kind: stagedRemove, handle: h, link: link}, nil
+}
+
 func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error) {
+	if h.leads != nil {
+		return stageUnlink(ctx, store, h)
+	}
 	r, t := h.request, h.target
 	// IMPORT edits are placed among the file's imports as it is, so they depend on no line the agent saw, and on no tag.
 	requestedEdits, imports := splitImports(r.edits)
@@ -1621,9 +1693,12 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 		allSafe := true
 		allEdge := true
 		var anchors []int
+		length := len(live.Lines)
 		for _, e := range requestedEdits {
 			allSafe = allSafe && safe(e)
 			allEdge = allEdge && e.Edge
+			// The numbers are of a text nib never showed, so they may lie past the file, where there is nothing to list.
+			e.End = min(e.End, length)
 			anchors = append(anchors, snapshots.AnchorLines(e)...)
 		}
 		if r.remove || r.move != "" || r.copy != "" || !allSafe {
@@ -1657,16 +1732,7 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 	}
 	// A hunk past the end is a problem of its own, and the checks run on the other hunks, so one refusal names all of a section's problems.
 	length := len(basis.Lines)
-	past := func(e snapshots.LineEdit) bool {
-		top := 0
-		for _, line := range snapshots.AnchorLines(e) {
-			top = max(top, line)
-		}
-		if e.HasChecks {
-			top = max(top, e.Start, e.End)
-		}
-		return top > length
-	}
+	past := func(e snapshots.LineEdit) bool { return !e.Edge && max(e.Start, e.End) > length }
 	var beyond, within []snapshots.LineEdit
 	for _, e := range requestedEdits {
 		if past(e) {
@@ -1679,11 +1745,7 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 	if len(beyond) > 0 {
 		numbers := make([]string, len(beyond))
 		for i, e := range beyond {
-			top := e.Start
-			for _, line := range snapshots.AnchorLines(e) {
-				top = max(top, line)
-			}
-			numbers[i] = itoa(top)
+			numbers[i] = itoa(max(e.Start, e.End))
 		}
 		s, verb := "", "does"
 		if len(beyond) != 1 {
@@ -1759,7 +1821,7 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 				remaining = slices.DeleteFunc(remaining, func(line int) bool { return elsewhere[line] })
 			}
 			if len(remaining) > 0 {
-				var known map[int]bool
+				var known snapshots.Lines
 				if prior != nil {
 					known = prior.Known
 				}
@@ -1893,7 +1955,7 @@ func commit(ctx *Context, store *snapshots.Store, can *trash.Can, wrote func(str
 		if err := item.handle.parent.check(); err != nil {
 			return nil, err
 		}
-		if item.handle.file != nil {
+		if item.handle.file != nil && item.handle.leads == nil {
 			if err := checkDescriptor(item.handle.file, item.handle.parent, item.handle.parent.name, item.handle.target.canonical); err != nil {
 				return nil, err
 			}
@@ -1935,7 +1997,11 @@ func commit(ctx *Context, store *snapshots.Store, can *trash.Can, wrote func(str
 				}
 				return publish(h.parent, h.target.canonical, item.bytes, ctx, options)
 			case stagedRemove:
-				if err := unchanged(h, item.current); err != nil {
+				if h.leads != nil {
+					if link, err := os.Readlink(h.target.canonical); err != nil || link != item.link {
+						return errors.New("Link changed before it was removed; read again")
+					}
+				} else if err := unchanged(h, item.current); err != nil {
 					return err
 				}
 				if err := h.parent.check(); err != nil {
@@ -2032,6 +2098,12 @@ func respond(ctx *Context, store *snapshots.Store, item *staged, shownByPreview 
 			}
 		}}
 	case stagedRemove:
+		if leads := item.handle.leads; leads != nil {
+			if trash.Discards(canonical) {
+				return response{fmt.Sprintf("Deleted %s, a link to %s, which stays as it is; a memory filesystem held the link, so nothing of it is in the trash", display, leads.display), nothing}
+			}
+			return response{fmt.Sprintf("Moved %s to the trash, a link to %s, which stays as it is; trash restore %[1]s in nibash puts it back", display, leads.display), nothing}
+		}
 		if trash.Discards(canonical) {
 			return response{"Deleted " + display + ", which a memory filesystem held: nothing of it is in the trash", nothing}
 		}
@@ -2067,7 +2139,7 @@ func respond(ctx *Context, store *snapshots.Store, item *staged, shownByPreview 
 	seen := []int{}
 	known := []int{}
 	for index, r := range item.applied.rows {
-		if r.origin == index && (prior == nil || prior.Seen == nil || prior.Seen[index+1]) {
+		if r.origin == index && (prior == nil || prior.Seen == nil || prior.Seen.Has(index+1)) {
 			seen = append(seen, index+1)
 		}
 		if r.origin < 0 {

@@ -31,6 +31,17 @@ func TestReadLogResolvesSelectorsToTheEndAndStartsWhereAskedWithout(t *testing.T
 	if err != nil || log.From != 4 || string(log.Raw) != "3\n4\n5\n6\n7\n" || !log.Short || log.Ranges != nil || string(log.Head[:4]) != "1\n2\n" {
 		t.Fatalf("from an offset: %+v %v", log, err)
 	}
+	was := LogLines
+	defer func() { LogLines = was }()
+	LogLines = 3
+	log, err = e.ReadLog(ctx, "run.log", 1<<20, func(f *LogFile) int64 { return 4 })
+	if err != nil || string(log.Raw) != "3\n4\n5\n" || !log.Short {
+		t.Fatalf("past the line limit: %+v %v", log, err)
+	}
+	// The lines a selector names are read wherever they are.
+	if log, err = e.ReadLog(ctx, "run.log:2400-2401", 1<<20, nil); err != nil || log.Short || !slices.Equal(log.Ranges, [][2]int{{2400, 2401}}) {
+		t.Fatalf("a selector past the line limit: %+v %v", log, err)
+	}
 	if err := os.WriteFile(filepath.Join(directory, "image.png"), []byte("\x89PNG\r\n\x1a\nxx"), 0o644); err != nil {
 		t.Fatal(err)
 	}

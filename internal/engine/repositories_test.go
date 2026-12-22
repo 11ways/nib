@@ -45,7 +45,19 @@ func TestRepositoriesFindsEveryRepositoryBelowAFolderButNoWorktree(t *testing.T)
 	}
 	want := []string{filepath.Join(root, "apps", "arcana"), filepath.Join(root, "zenit"), filepath.Join(root, "zenit", "loose"),
 		filepath.Join(root, "zenit", "vendored")}
+	// What some program left as an empty .git is no repository, neither around the folder nor in it.
+	for _, folder := range []string{root, filepath.Join(root, "apps")} {
+		if err := os.Mkdir(filepath.Join(folder, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	found, capped, err := Repositories(context.Background(), root)
+	if several, sErr := SeveralRepositories(context.Background(), root); !several || sErr != nil {
+		t.Fatalf("several = %v %v below %s", several, sErr, root)
+	}
+	if several, sErr := SeveralRepositories(context.Background(), filepath.Join(root, "apps")); several || sErr != nil {
+		t.Fatalf("several = %v %v below apps", several, sErr)
+	}
 	if err != nil || capped || !slices.Equal(found, want) {
 		t.Fatalf("got %v %v %v, want %v", found, capped, err, want)
 	}

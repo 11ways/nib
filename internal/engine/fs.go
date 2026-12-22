@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -77,7 +78,26 @@ func outsideSandbox(ctx *Context, input string) (string, error) {
 
 var pairSelector = regexp.MustCompile(`^(.*):([1-9]\d*):([1-9]\d*)$`)
 
-// missingPath says why entry names nothing; one written path:A:B gets the range form, since a selector writes A to B as A-B, and one
+// ColonRanges are the paths of a call, with each path:A:B that names a file only without its numbers turned into the range path:A-B, and a
+// note on every one: models write a range that way, and never a line and a column to read. One whose numbers fall stays as it is, for
+// missingPath to refuse.
+func ColonRanges(ctx *Context, paths []string) (ranges, notes []string) {
+	ranges = slices.Clone(paths)
+	for i, entry := range paths {
+		pair := pairSelector.FindStringSubmatch(entry)
+		if pair == nil || exists(ctx.resolve(entry)) || exists(ctx.resolve(pair[1]+":"+pair[2])) || lineCount(pair[3]) < lineCount(pair[2]) {
+			continue
+		}
+		if info, err := os.Stat(ctx.resolve(pair[1])); err != nil || info.IsDir() {
+			continue
+		}
+		ranges[i] = pair[1] + ":" + pair[2] + "-" + pair[3]
+		notes = append(notes, fmt.Sprintf("[%s was read as lines %s to %s; a range is written %s]", entry, pair[2], pair[3], ranges[i]))
+	}
+	return ranges, notes
+}
+
+// missingPath says why entry names nothing; path:A:B with falling numbers, which may be a line and a column, gets the form for each, and one
 // written db:PATH:QUERY the database form, since a SQLite file takes its selector directly.
 func missingPath(entry string, ctx *Context) string {
 	if rest, ok := strings.CutPrefix(entry, "db:"); ok && rest != "" {
@@ -90,7 +110,7 @@ func missingPath(entry string, ctx *Context) string {
 	if _, err := os.Stat(ctx.resolve(pair[1])); err != nil {
 		return entry + " does not exist"
 	}
-	return fmt.Sprintf("%s does not exist; for lines %s to %s, write %s:%s-%s", entry, pair[2], pair[3], pair[1], pair[2], pair[3])
+	return fmt.Sprintf("%s does not exist; for line %s, write %s:%[2]s, and for %[4]s lines from it, %[3]s:%[2]s+%[4]s", entry, pair[2], pair[1], pair[3])
 }
 
 // target is a canonicalized path; check fails when it no longer resolves the same way.

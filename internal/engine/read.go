@@ -40,6 +40,15 @@ var symbolList = regexp.MustCompile(`^(.*):(` + symbolPart + `(?:\.` + symbolPar
 // headingSelector is path:HEADING, a Markdown heading as its line begins: its hashes, a space and its text or the start of it.
 var headingSelector = regexp.MustCompile(`^(.*?):(#{1,6} .*\S)$`)
 
+// lineCount reads the digits of a selector; a number past what any file has stands for the largest one nib computes with.
+func lineCount(digits string) int {
+	n, err := strconv.Atoi(digits)
+	if err != nil || n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return n
+}
+
 // splitSelector splits path:selector; an existing literal path wins over selector parsing.
 func splitSelector(entry string, ctx *Context) (string, selection, error) {
 	if found := headingSelector.FindStringSubmatch(entry); found != nil && markdown.MatchString(found[1]) && !exists(ctx.resolve(entry)) {
@@ -57,21 +66,19 @@ func splitSelector(entry string, ctx *Context) (string, selection, error) {
 	}
 	spec := match[2]
 	if strings.HasPrefix(spec, "-") {
-		n, _ := strconv.Atoi(spec[1:])
-		return match[1], selection{tail: n}, nil
+		return match[1], selection{tail: lineCount(spec[1:])}, nil
 	}
 	var parsed []lineRange
 	for _, part := range strings.Split(spec, ",") {
 		m := rangePart.FindStringSubmatch(part)
-		start, _ := strconv.Atoi(m[1])
+		start := lineCount(m[1])
 		switch m[2] {
 		case "+":
-			count, _ := strconv.Atoi(m[3])
-			parsed = append(parsed, lineRange{start, start + count - 1})
+			parsed = append(parsed, lineRange{start, start + lineCount(m[3]) - 1})
 		case "-":
 			end := 0
 			if m[3] != "" {
-				end, _ = strconv.Atoi(m[3])
+				end = lineCount(m[3])
 			}
 			parsed = append(parsed, lineRange{start, end})
 		default:
@@ -857,6 +864,7 @@ func (e *Engine) Read(ctx *Context, args ReadArgs) (result Result, err error) {
 		ctx = &whole
 	}
 	var caps []string
+	args.Paths, caps = ColonRanges(ctx, args.Paths)
 	maxLineLength := valueOr(capped("maxLineLength", args.MaxLineLength, WholeLineLimit, &caps), LineLimit)
 	var blocks []*block
 	var absent []string
@@ -1310,7 +1318,7 @@ func (e *Engine) sinceBlock(ctx *Context, t *target, source *text, since string,
 		if en.removed != nil {
 			continue
 		}
-		if en.old == en.line && en.old != 0 && (old.Seen == nil || old.Seen[en.old]) {
+		if en.old == en.line && en.old != 0 && (old.Seen == nil || old.Seen.Has(en.old)) {
 			carried = append(carried, en.line)
 		}
 		if en.old != 0 && knew(en.old) {

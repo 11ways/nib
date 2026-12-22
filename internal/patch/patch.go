@@ -212,10 +212,8 @@ func tagSuffix(tag *string) string {
 	return "#" + *tag
 }
 
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
-}
+// maxLine is past any line of a file nib edits, and small enough to compute with.
+const maxLine = 1 << 30
 
 func parseLine(line string, at int, current **Section, sections *[]*Section, rows func(string) []string, fail func(int, string), index *int, last int, lines []string) {
 	h := header.FindStringSubmatch(line)
@@ -333,6 +331,13 @@ func parseLine(line string, at int, current **Section, sections *[]*Section, row
 			fail(at, "IMPORT takes no + - or ~ rows; nib writes the import line itself")
 		}
 		return
+	}
+	atoi := func(s string) int {
+		n, err := strconv.Atoi(s)
+		if err != nil || n > maxLine {
+			fail(at, "no file nib edits has a line "+s)
+		}
+		return n
 	}
 	var edit snapshots.LineEdit
 	checks := 1

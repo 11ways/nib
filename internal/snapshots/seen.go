@@ -31,18 +31,15 @@ func (s *Store) SeenFiles(session string) []SeenFile {
 		}
 		v := h.versions[0]
 		file := SeenFile{Path: h.id[len(prefix):], Tag: v.Tag, Lines: len(v.Lines), Anywhere: v.Seen == nil}
-		for _, line := range sortedKeys(v.Seen) {
-			if !v.Seen[line] {
+		for _, r := range v.Seen {
+			if n := len(file.Seen); n > 0 && file.Seen[n-1][1] == r.From-1 {
+				file.Seen[n-1][1] = r.To
 				continue
 			}
-			if n := len(file.Seen); n > 0 && file.Seen[n-1][1] == line-1 {
-				file.Seen[n-1][1] = line
-				continue
-			}
-			file.Seen = append(file.Seen, [2]int{line, line})
+			file.Seen = append(file.Seen, [2]int{r.From, r.To})
 		}
-		for line := range v.Known {
-			if !v.Seen[line] {
+		for line := range v.Known.All() {
+			if !v.Seen.Has(line) {
 				file.Known++
 			}
 		}

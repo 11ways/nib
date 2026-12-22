@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -112,7 +111,11 @@ func (e *Engine) revisionAt(ctx *Context, path, rev, selector string) (*revision
 		t := &target{canonical: canonical, display: ctx.display(canonical), rev: "@" + rev}
 		content, err := gitOutput(ctx, repository, repository, "cat-file", "blob", hash+":"+filepath.ToSlash(subtree))
 		if err != nil {
-			return nil, &noCommit{fmt.Sprintf("%s@%s: %s holds no file %s", path, rev, rev, filepath.ToSlash(subtree))}
+			none := fmt.Sprintf("%s@%s: %s holds no file %s", path, rev, rev, filepath.ToSlash(subtree))
+			if partialClone(ctx, repository) {
+				none += fmt.Sprintf(", or this partial clone has not fetched it, which read never does; git show %s:%s in nibash does", rev, filepath.ToSlash(subtree))
+			}
+			return nil, &noCommit{none}
 		}
 		return &revision{t: t, text: content, selector: selector, key: canonical + "@" + hash}, nil
 	}
@@ -133,12 +136,16 @@ func (e *Engine) revisionAt(ctx *Context, path, rev, selector string) (*revision
 	} else {
 		r.selector = selector
 	}
-	args := append([]string{"show", "--no-ext-diff", "--no-textconv", "--no-color", "--pretty=medium", "--date=default", "--abbrev-commit",
-		"--stat", "--patch"}, gitform.StatArgs...)
+	// The diff's own programs are off too, and a submodule prints as its commits alone, as its diff would run by the submodule's config.
+	diffing := []string{"--no-ext-diff", "--no-textconv", "--submodule=short", "--no-color", "--stat", "--patch"}
+	args := append([]string{"show", "--no-show-signature", "--pretty=medium", "--date=default", "--abbrev-commit"}, append(diffing, gitform.StatArgs...)...)
 	if isRange {
-		args = append([]string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--stat", "--patch"}, gitform.StatArgs...)
+		args = append([]string{"diff", "--no-relative"}, append(diffing, gitform.StatArgs...)...)
 	}
 	shown, err := gitOutput(ctx, repository, repository, append(append(args, hash, "--"), paths...)...)
+	if err != nil && ctx.aborted() == nil && partialClone(ctx, repository) {
+		return nil, &noCommit{fmt.Sprintf("%s@%s: git could not show it, probably as this partial clone has not fetched all of it, which read never does; git show %s in nibash does", path, rev, rev)}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +200,7 @@ func commitPart(rev string) string {
 func changedPaths(ctx *Context, repository, rev string, isRange bool, subtree, selector string) ([]string, error) {
 	args := []string{"diff-tree", "--no-commit-id", "--name-only", "-r", "--root", rev, "--", subtree}
 	if isRange {
-		args = []string{"diff", "--name-only", "--no-relative", rev, "--", subtree}
+		args = []string{"diff", "--no-ext-diff", "--no-textconv", "--submodule=short", "--name-only", "--no-relative", rev, "--", subtree}
 	}
 	listed, err := gitText(ctx, repository, repository, args...)
 	if err != nil {
@@ -275,11 +282,15 @@ func gitText(ctx *Context, repository, directory string, args ...string) (string
 	return string(out), err
 }
 
-// gitOutput runs git in directory of repository, without the caller's GIT_ variables and never running a command the repository's config
-// names for core.fsmonitor; past revisionLimit it fails.
+// partialClone is whether the repository leaves out objects, fetched when git needs them.
+func partialClone(ctx *Context, repository string) bool {
+	_, err := gitText(ctx, repository, repository, "config", "--get-regexp", `^(remote\..*\.promisor|extensions\.partialclone)$`)
+	return err == nil
+}
+
+// gitOutput runs git in directory of repository as gitAt does; past revisionLimit it fails.
 func gitOutput(ctx *Context, repository, directory string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx.Ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", directory}, args...)...)
-	cmd.Env = gitEnvironment(repository)
+	cmd := gitAt(ctx.Ctx, repository, directory, args...)
 	out := &limitedBuffer{limit: revisionLimit}
 	cmd.Stdout = out
 	if err := cmd.Run(); err != nil {

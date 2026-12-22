@@ -15,13 +15,17 @@ const Skim = "skim"
 // LogHead is how much of a file's start a LogFile carries, enough to tell a log that grew from one rewritten since.
 const LogHead = 4096
 
+// LogLines is how many lines a read without a selector takes at most, as a line costs far more as rows than its text does; the next read goes
+// on after them. A variable so a test can reach it.
+var LogLines = 1_000_000
+
 // LogFile is a text file read for a decider: its bytes from an offset on, and the lines its selector chose.
 type LogFile struct {
 	Display, Canonical string
 	Size               int64
 	// Head is the file's first LogHead bytes, or all of a smaller file.
 	Head []byte
-	// Raw is the file from From on; Short says it stops at the limit, after its last whole line, before the file's end.
+	// Raw is the file from From on; Short says it stops at a limit, after its last whole line, before the file's end.
 	From  int64
 	Raw   []byte
 	Short bool
@@ -29,8 +33,8 @@ type LogFile struct {
 	Ranges [][2]int
 }
 
-// ReadLog reads entry, a path with an optional line selector, the way read does (sandbox, links, named directories), at most limit bytes of
-// it. Without a selector Raw starts where from says, which sees the file as opened with Raw still empty; with one it starts at the file's
+// ReadLog reads entry, a path with an optional line selector, the way read does (sandbox, links, named directories), at most limit bytes and
+// LogLines lines of it. Without a selector Raw starts where from says, which sees the file as opened with Raw still empty; with one it starts at the file's
 // start, and an open range runs to the end rather than read's page of lines.
 func (e *Engine) ReadLog(ctx *Context, entry string, limit int, from func(*LogFile) int64) (*LogFile, error) {
 	input, sel, err := splitSelector(entry, ctx)
@@ -94,6 +98,17 @@ func revisionLog(ctx *Context, r *revision, limit int, from func(*LogFile) int64
 	return readLog(ctx, log, bytes.NewReader(r.text), sel, limit, from)
 }
 
+// afterLines is where the first count lines of raw end, and whether they are all of it.
+func afterLines(raw []byte, count int) (end int, whole bool) {
+	if len(raw) <= count || bytes.Count(raw, []byte("\n")) < count {
+		return len(raw), true
+	}
+	for range count {
+		end += bytes.IndexByte(raw[end:], '\n') + 1
+	}
+	return end, end == len(raw)
+}
+
 // readLog fills log, whose size is known, from file: its head, its bytes from where from says or a selector's lines.
 func readLog(ctx *Context, log *LogFile, file io.ReaderAt, sel selection, limit int, from func(*LogFile) int64) (*LogFile, error) {
 	head := make([]byte, min(log.Size, LogHead))
@@ -116,6 +131,9 @@ func readLog(ctx *Context, log *LogFile, file io.ReaderAt, sel selection, limit 
 			raw = raw[:at+1]
 		}
 		log.Short = true
+	}
+	if end, whole := afterLines(raw, LogLines); !selected && !whole {
+		raw, log.Short = raw[:end], true
 	}
 	log.Raw = raw
 	if err := ctx.checkAbort(); err != nil {

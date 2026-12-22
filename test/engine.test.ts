@@ -451,6 +451,29 @@ describe("edit", () => {
     expect(await readFile(f.filePath, "utf8")).toBe("one\ntwo\nthree\n")
   })
 
+  test("a line number far past the file is refused at once, under a known tag and an unknown one", async () => {
+    const f = await fixture()
+    const r = await f.read()
+    for (const tag of [r.tag, "0000"]) {
+      for (const [body, refusal] of [
+        ["PUT 99999999999999999999:\n+x", "no file nib edits has a line 99999999999999999999"],
+        ["CUT 1.=99999999999999", "no file nib edits has a line 99999999999999"],
+        ["CUT 1.=1000000000", tag === r.tag ? "Line 1000000000 does not exist in file.txt (file has 3 lines)" : "was not issued for this file"],
+        ["PUT 1.=1000000000:\n~one\n+x", tag === r.tag ? "Line 1000000000 does not exist in file.txt (file has 3 lines)" : "was not issued for this file"],
+      ] as const) {
+        const started = performance.now()
+        await expect(f.patch(`[file.txt#${tag}]\n${body}`)).rejects.toThrow(refusal)
+        expect(performance.now() - started).toBeLessThan(1000)
+      }
+    }
+    for (const selector of [":99999999999999999999", ":1-99999999999999999999", ":2+99999999999999999999", ":-99999999999999999999"]) {
+      const started = performance.now()
+      await f.read(selector).catch((error) => expect(String(error)).toContain("line"))
+      expect(performance.now() - started).toBeLessThan(1000)
+    }
+    expect(await readFile(f.filePath, "utf8")).toBe("one\ntwo\nthree\n")
+  })
+
   test("an insert after a block may go with a change inside that block", async () => {
     const f = await fixture("function a() {\n  return 1\n}\nend\n")
     await f.patch(`[file.txt#${(await f.read()).tag}]\nPUT >1*:\n+// after\nPUT 2.=2:\n+  return 2`)
@@ -1826,9 +1849,14 @@ describe("grep options", () => {
     expect(read).toContain("\n3:three\n\n[nope.txt does not exist]\n\n[b.txt#")
     await expect(f.engine.read(f.ctx, { paths: ["nope.txt", "a.txt"] })).rejects.toThrow("nope.txt does not exist; a.txt does not exist")
     expect((await f.engine.find(f.ctx, { paths: ["file.txt", "nope"] })).text).toMatch(/^\[nope does not exist; listed the other paths\]\n\n1 file\n\nfile\.txt \(3 lines/)
-    // path:A:B reads as a selector on a file named path:A, so the error gives the range form.
-    await expect(f.engine.read(f.ctx, { paths: ["file.txt:1:2"] })).rejects.toThrow("file.txt:1:2 does not exist; for lines 1 to 2, write file.txt:1-2")
-    await expect(f.engine.grep(f.ctx, { pattern: "one", paths: ["file.txt:1:2"] })).rejects.toThrow("file.txt:1:2 does not exist; for lines 1 to 2, write file.txt:1-2")
+    // path:A:B is the range models mean by it, and the reply says so; falling numbers may be a line and a column, so they are refused.
+    expect((await f.engine.read(f.ctx, { paths: ["file.txt:1:2", "b.txt"] })).text).toMatch(/^\[file\.txt:1:2 was read as lines 1 to 2; a range is written file\.txt:1-2\]\n\n\[file\.txt#\w{4}\]\n1:one\n2:two\n\[3 lines total\]\n\n\[b\.txt#/)
+    expect((await f.engine.grep(f.ctx, { pattern: "o", paths: ["file.txt:2:3"] })).text).toMatch(/\*2:two\n 3:three\n\n\[file\.txt:2:3 was read as lines 2 to 3; a range is written file\.txt:2-3\]$/)
+    await expect(f.engine.read(f.ctx, { paths: ["file.txt:3:2"] })).rejects.toThrow("file.txt:3:2 does not exist; for line 3, write file.txt:3, and for 2 lines from it, file.txt:3+2")
+    await expect(f.engine.read(f.ctx, { paths: ["gone.txt:1:2"] })).rejects.toThrow("gone.txt:1:2 does not exist")
+    // A file of that very name is read as named.
+    await writeFile(path.join(f.directory, "odd:1:2"), "odd\n")
+    expect((await f.engine.read(f.ctx, { paths: ["odd:1:2"] })).text).toMatch(/^\[odd:1:2#\w{4}\]\n1:odd$/)
   })
 
   test("past 40 context lines on a page only definitions get theirs, and the other matches stay anchors", async () => {

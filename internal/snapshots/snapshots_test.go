@@ -3,7 +3,6 @@ package snapshots
 import (
 	"fmt"
 	"reflect"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -15,10 +14,9 @@ func view(key string) View { return NewView(key, []string{key}) }
 
 func seen(v *Version) []int {
 	lines := make([]int, 0, len(v.Seen))
-	for line := range v.Seen {
+	for line := range v.Seen.All() {
 		lines = append(lines, line)
 	}
-	slices.Sort(lines)
 	return lines
 }
 
@@ -72,8 +70,8 @@ func TestATextManyAgentsHoldCountsOnce(t *testing.T) {
 	for _, session := range []string{"main", "builder", "reviewer"} {
 		store.Record(session, "a", view(text), []int{1}, nil)
 	}
-	// Three histories cost one unit each, and their one text once.
-	if want := 3 + 2*len(text); store.units != want || len(store.texts) != 1 || store.texts[text].refs != 3 {
+	// Three histories cost their record and one run of seen lines each, and their one text once.
+	if want := 3*(historyUnits+runUnits) + 2*len(text); store.units != want || len(store.texts) != 1 || store.texts[text].refs != 3 {
 		t.Fatalf("units %d, want %d; texts %d", store.units, want, len(store.texts))
 	}
 	store.Record("main", "a", view("changed\n"), []int{1}, nil)
@@ -139,7 +137,7 @@ func TestCopyGivesAnotherSessionItsOwnCopy(t *testing.T) {
 		t.Fatalf("the copy must replace what the fork had and keep the parent's order, got %v", got)
 	}
 	versions := store.Versions("fork", "a")
-	if len(versions) != 2 || versions[0].Key != "two" || !reflect.DeepEqual(seen(versions[0]), []int{2}) || !reflect.DeepEqual(seen(versions[1]), []int{1}) || !versions[1].Known[9] {
+	if len(versions) != 2 || versions[0].Key != "two" || !reflect.DeepEqual(seen(versions[0]), []int{2}) || !reflect.DeepEqual(seen(versions[1]), []int{1}) || !versions[1].Known.Has(9) {
 		t.Fatalf("versions = %+v", versions)
 	}
 	if b := store.Versions("fork", "b"); len(b) != 1 || b[0].Seen != nil {
@@ -220,7 +218,7 @@ func TestCopyAsOfTakesOnlyWhatWasSeenBefore(t *testing.T) {
 		t.Fatalf("a path first seen after the moment must be left out, got %v", got)
 	}
 	versions := store.Versions("fork", "a")
-	if len(versions) != 1 || versions[0].Key != "one" || !reflect.DeepEqual(seen(versions[0]), []int{1, 2}) || !versions[0].Known[9] || versions[0].Known[8] {
+	if len(versions) != 1 || versions[0].Key != "one" || !reflect.DeepEqual(seen(versions[0]), []int{1, 2}) || !versions[0].Known.Has(9) || versions[0].Known.Has(8) {
 		t.Fatalf("the fork must hold version one as it was before the moment, got %+v", versions)
 	}
 	if u := store.Versions("fork", "unrestricted"); len(u) != 1 || u[0].Seen != nil {

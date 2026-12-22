@@ -23,16 +23,18 @@ type View struct {
 	Tag   string
 }
 
-// Version is a retained View; Seen is nil when edits may anchor anywhere, Known holds lines whose content the agent wrote or saw before they moved.
+// Version is a retained View; Seen is nil when edits may anchor anywhere, Known holds lines whose content the agent wrote or saw before they
+// moved. Each line keeps the moment it joined, so Copy can take only what is older than its moment. A Version the store holds never changes:
+// a record that adds lines replaces it.
 type Version struct {
 	View
-	Seen  map[int]bool
-	Known map[int]bool
-	// at is when the store first held this version, and seenAt and knownAt when each line joined Seen or Known, in Unix nanoseconds; Copy
-	// takes only what is older than its moment.
-	at              int64
-	seenAt, knownAt map[int]int64
+	Seen, Known Lines
+	// at is when the store first held this version, in Unix nanoseconds.
+	at int64
 }
+
+// units is what the version's line sets cost the store, in the bytes its limit counts.
+func (v *Version) units() int { return runUnits * (len(v.Seen) + len(v.Known)) }
 
 // At is when the store first held the version.
 func (v *Version) At() time.Time { return time.Unix(0, v.at) }
@@ -77,6 +79,9 @@ const (
 	maxPaths    = 4096
 	maxVersions = 4
 	maxUnits    = 128 * 1024 * 1024
+	// historyUnits and runUnits charge a history for its record and each run of lines in it for the memory it takes.
+	historyUnits = 1
+	runUnits     = 24
 	// maxForgotten bounds the evicted pairs remembered, so a refusal can say its earlier views were dropped.
 	maxForgotten = 16384
 	diffTimeout  = time.Second
@@ -104,8 +109,8 @@ type sharedText struct {
 	refs int
 }
 
-// Store holds per-session file versions with LRU eviction across all sessions and paths. It is safe for concurrent use; a Version's line
-// sets change only in Record, so a caller reads one it holds only while it keeps others from recording the same session and path.
+// Store holds per-session file versions with LRU eviction across all sessions and paths. It is safe for concurrent use, and so is reading
+// the versions it hands out.
 type Store struct {
 	mu        sync.Mutex
 	limits    Limits
@@ -162,22 +167,18 @@ func (s *Store) Record(session, path string, view View, seen, known []int) *Vers
 		s.order.Remove(element)
 		delete(s.histories, key)
 		s.units -= h.units
-		s.unshare(h.versions)
 	}
-	var version *Version
-	for i, existing := range h.versions {
-		if existing.Key == view.Key {
-			version = existing
-			h.versions = slices.Delete(h.versions, i, i+1)
-			break
-		}
-	}
-	if version == nil {
-		version = &Version{View: view, at: now}
+	version := &Version{View: view, at: now}
+	var replaced []*Version
+	if i := slices.IndexFunc(h.versions, func(v *Version) bool { return v.Key == view.Key }); i >= 0 {
+		held := h.versions[i]
+		version.at, version.Seen, version.Known = held.at, held.Seen, held.Known
+		h.versions = slices.Delete(h.versions, i, i+1)
+		replaced = append(replaced, held)
+	} else {
 		// A version recorded since the diff is the newer basis, and its lines were not carried.
 		if inherited != nil && len(h.versions) > 0 && h.versions[0].Key == inherited.from {
-			version.Seen, version.seenAt = inherited.seen, inherited.seenAt
-			version.Known, version.knownAt = inherited.known, inherited.knownAt
+			version.Seen, version.Known = inherited.seen, inherited.known
 		}
 		// The first version of a file since the server started takes up what the agent saw of it before a restart.
 		if seen != nil && len(h.versions) == 0 {
@@ -185,34 +186,44 @@ func (s *Store) Record(session, path string, view View, seen, known []int) *Vers
 		}
 	}
 	if seen != nil {
-		version.Seen, version.seenAt = stamp(version.Seen, version.seenAt, seen, now)
+		version.Seen = version.Seen.with(seen, now)
 	}
 	if known != nil {
-		version.Known, version.knownAt = stamp(version.Known, version.knownAt, known, now)
+		version.Known = version.Known.with(known, now)
 	}
 	h.versions = append([]*Version{version}, h.versions...)
-	if len(h.versions) > s.limits.Versions {
-		h.versions = h.versions[:s.limits.Versions]
+	if most := s.limits.Versions; len(h.versions) > most {
+		replaced = append(replaced, h.versions[most:]...)
+		h.versions = slices.Clone(h.versions[:most])
 	}
-	h.units = 1
-	s.share(h.versions)
+	// The new version takes its text before the one it replaces lets go of it.
+	s.share(version)
+	s.unshare(replaced...)
 	h.edited = h.edited || len(known) > 0
 	s.histories[key] = s.order.PushBack(h)
-	s.units += h.units
+	s.charge(h)
 	s.evict()
 	s.changed(session)
 	return version
 }
 
+// charge counts what h holds beside its texts, which share counts.
+func (s *Store) charge(h *history) {
+	h.units = historyUnits
+	for _, v := range h.versions {
+		h.units += v.units()
+	}
+	s.units += h.units
+}
+
 // carried are the lines of a newest version that hold for a new view, with the moments they joined their sets.
 type carried struct {
-	from            string
-	seen, known     map[int]bool
-	seenAt, knownAt map[int]int64
+	from        string
+	seen, known Lines
 }
 
 // carry is what the agent held of the newest version of path that still holds for view, or nil when view is not new or nothing restricts the
-// newest version; it copies under the lock and diffs outside it, as Held does.
+// newest version; it diffs outside the lock, as Held does.
 func (s *Store) carry(session, path string, view View) *carried {
 	s.mu.Lock()
 	element, ok := s.histories[id(session, path)]
@@ -226,51 +237,43 @@ func (s *Store) carry(session, path string, view View) *carried {
 		return nil
 	}
 	newest := versions[0]
-	from, lines := newest.Key, newest.Lines
-	seen, seenAt := before(newest.Seen, newest.seenAt, math.MaxInt64)
-	known, knownAt := before(newest.Known, newest.knownAt, math.MaxInt64)
 	s.mu.Unlock()
-	mapping, ok := LineMap(lines, view.Lines)
+	mapping, ok := LineMap(newest.Lines, view.Lines)
 	if !ok {
 		return nil
 	}
-	c := &carried{from: from, seen: map[int]bool{}, seenAt: map[int]int64{}, known: map[int]bool{}, knownAt: map[int]int64{}}
-	add := func(set map[int]bool, at map[int]int64, line int, moment int64) {
-		if !set[line] || moment < at[line] {
-			set[line], at[line] = true, moment
-		}
-	}
-	for old := range seen {
+	// A diff keeps the order of the lines it maps, so each set is built ascending.
+	kept, moved, known := Lines{}, Lines{}, Lines{}
+	for old, at := range newest.Seen.All() {
 		if now, ok := mapping[old]; ok {
 			if now == old {
-				add(c.seen, c.seenAt, now, seenAt[old])
+				kept = kept.push(Run{now, now, at})
 			}
-			add(c.known, c.knownAt, now, seenAt[old])
+			moved = moved.push(Run{now, now, at})
 		}
 	}
-	for old := range known {
+	for old, at := range newest.Known.All() {
 		if now, ok := mapping[old]; ok {
-			add(c.known, c.knownAt, now, knownAt[old])
+			known = known.push(Run{now, now, at})
 		}
 	}
-	return c
+	return &carried{from: newest.Key, seen: slices.Clip(kept), known: union(moved, known)}
 }
 
-// share charges the store for the texts of versions, each once, and makes every version hold the one copy of its text; unshare releases them.
-func (s *Store) share(versions []*Version) {
-	for _, v := range versions {
-		t, ok := s.texts[v.Key]
-		if !ok {
-			t = &sharedText{view: v.View}
-			s.texts[v.Key] = t
-			s.units += js.Len(v.Key) * 2
-		}
-		t.refs++
-		v.View.Key, v.View.Lines = t.view.Key, t.view.Lines
+// share charges the store for the text of a version not yet handed out, once however many hold it, and makes the version hold the one copy
+// of its text; unshare releases it.
+func (s *Store) share(v *Version) {
+	t, ok := s.texts[v.Key]
+	if !ok {
+		t = &sharedText{view: v.View}
+		s.texts[v.Key] = t
+		s.units += js.Len(v.Key) * 2
 	}
+	t.refs++
+	v.View.Key, v.View.Lines = t.view.Key, t.view.Lines
 }
 
-func (s *Store) unshare(versions []*Version) {
+func (s *Store) unshare(versions ...*Version) {
 	for _, v := range versions {
 		if t, ok := s.texts[v.Key]; ok {
 			if t.refs--; t.refs == 0 {
@@ -296,7 +299,7 @@ func (s *Store) evict() {
 			continue
 		}
 		s.units -= old.units
-		s.unshare(old.versions)
+		s.unshare(old.versions...)
 		s.order.Remove(oldest)
 		delete(s.histories, old.id)
 		s.forgotten[old.id] = true
@@ -368,15 +371,15 @@ func (s *Store) Forget(session string, moment time.Time) bool {
 			continue
 		}
 		// New versions rather than changed ones, so a call already holding the old ones reads them unchanged.
+		s.units -= h.units
 		for i, v := range h.versions {
-			kept := &Version{View: v.View, at: v.at}
-			kept.Seen, kept.seenAt = after(v.Seen, v.seenAt, at)
-			kept.Known, kept.knownAt = after(v.Known, v.knownAt, at)
+			kept := &Version{View: v.View, at: v.at, Seen: v.Seen.after(at), Known: v.Known.after(at)}
 			if kept.Seen == nil {
-				kept.Seen, kept.seenAt = map[int]bool{}, map[int]int64{}
+				kept.Seen = Lines{}
 			}
 			h.versions[i] = kept
 		}
+		s.charge(h)
 	}
 	for key := range s.taught {
 		if strings.HasPrefix(key, prefix) {
@@ -389,43 +392,36 @@ func (s *Store) Forget(session string, moment time.Time) bool {
 
 // Held maps each line of current that session saw in full in a version it still holds, and that has not changed since, to its number in
 // that version, the newest such version first, and each line it knows only the content of (shown by a plain read, or seen before it moved)
-// to 0; a version whose diff to current times out adds none. The lines are copied under the store's lock and diffed outside it, so it is
-// safe beside concurrent records.
+// to 0; a version whose diff to current times out adds none. It diffs outside the store's lock, so it is safe beside concurrent records.
 func (s *Store) Held(session, path string, current View) map[int]int {
-	type heldVersion struct {
-		key         string
-		lines       []string
-		seen, known []int
-	}
-	var versions []heldVersion
+	var versions []*Version
 	s.mu.Lock()
 	if element, ok := s.histories[id(session, path)]; ok {
-		for _, v := range element.Value.(*history).versions {
-			if len(v.Seen) > 0 || len(v.Known) > 0 {
-				versions = append(versions, heldVersion{v.Key, v.Lines, sortedKeys(v.Seen), sortedKeys(v.Known)})
-			}
-		}
+		versions = slices.Clone(element.Value.(*history).versions)
 	}
 	s.mu.Unlock()
 	held := map[int]int{}
 	mappings := map[string]map[int]int{}
-	place := func(v heldVersion, lines []int, from func(old int) int) {
-		if v.key == current.Key {
-			for _, line := range lines {
-				if _, ok := held[line]; !ok && line >= 1 && line <= len(current.Lines) {
+	place := func(v *Version, lines Lines, from func(old int) int) {
+		if len(lines) == 0 {
+			return
+		}
+		if v.Key == current.Key {
+			for line := range lines.within(len(current.Lines)).All() {
+				if _, ok := held[line]; !ok && line >= 1 {
 					held[line] = from(line)
 				}
 			}
 			return
 		}
-		mapping, cached := mappings[v.key]
+		mapping, cached := mappings[v.Key]
 		if !cached {
-			if m, ok := LineMap(v.lines, current.Lines); ok {
+			if m, ok := LineMap(v.Lines, current.Lines); ok {
 				mapping = m
 			}
-			mappings[v.key] = mapping
+			mappings[v.Key] = mapping
 		}
-		for _, old := range lines {
+		for old := range lines.All() {
 			if now, ok := mapping[old]; ok {
 				if _, taken := held[now]; !taken {
 					held[now] = from(old)
@@ -435,10 +431,10 @@ func (s *Store) Held(session, path string, current View) map[int]int {
 	}
 	// Lines seen with their numbers go first, whatever version saw them, so a line known only by content never hides where it was seen.
 	for _, v := range versions {
-		place(v, v.seen, func(old int) int { return old })
+		place(v, v.Seen, func(old int) int { return old })
 	}
 	for _, v := range versions {
-		place(v, v.known, func(int) int { return 0 })
+		place(v, v.Known, func(int) int { return 0 })
 	}
 	return held
 }
@@ -458,7 +454,7 @@ func (s *Store) SeenMoments(session, path string, current View, lines []int) (mo
 		}
 		moments = make(map[int]int64, len(lines))
 		for _, line := range lines {
-			at, ok := v.seenAt[line]
+			at, ok := v.Seen.At(line)
 			if !ok {
 				return nil, false
 			}
@@ -467,47 +463,6 @@ func (s *Store) SeenMoments(session, path string, current View, lines []int) (mo
 		return moments, true
 	}
 	return nil, false
-}
-
-// stamp adds lines to set, noting now for each line new to it.
-func stamp(set map[int]bool, at map[int]int64, lines []int, now int64) (map[int]bool, map[int]int64) {
-	if set == nil {
-		set, at = map[int]bool{}, map[int]int64{}
-	}
-	for _, line := range lines {
-		if !set[line] {
-			set[line], at[line] = true, now
-		}
-	}
-	return set, at
-}
-
-// before is the part of set, with its moments, that joined it before moment.
-func before(set map[int]bool, at map[int]int64, moment int64) (map[int]bool, map[int]int64) {
-	if set == nil {
-		return nil, nil
-	}
-	kept, keptAt := map[int]bool{}, map[int]int64{}
-	for line := range set {
-		if at[line] < moment {
-			kept[line], keptAt[line] = true, at[line]
-		}
-	}
-	return kept, keptAt
-}
-
-// after is the part of set, with its moments, that joined it at or after moment.
-func after(set map[int]bool, at map[int]int64, moment int64) (map[int]bool, map[int]int64) {
-	if set == nil {
-		return nil, nil
-	}
-	kept, keptAt := map[int]bool{}, map[int]int64{}
-	for line := range set {
-		if at[line] >= moment {
-			kept[line], keptAt[line] = true, at[line]
-		}
-	}
-	return kept, keptAt
 }
 
 // Copy makes session to's versions copies of session from's as they were just before asOf, each as recently used as its original, replacing
@@ -532,7 +487,7 @@ func (s *Store) Copy(from, to string, asOf time.Time) {
 		switch {
 		case strings.HasPrefix(h.id, target):
 			s.units -= h.units
-			s.unshare(h.versions)
+			s.unshare(h.versions...)
 			s.order.Remove(element)
 			delete(s.histories, h.id)
 		case strings.HasPrefix(h.id, source):
@@ -542,22 +497,20 @@ func (s *Store) Copy(from, to string, asOf time.Time) {
 	}
 	for _, element := range originals {
 		h := element.Value.(*history)
-		copied := &history{id: target + h.id[len(source):], units: 1, edited: h.edited}
+		copied := &history{id: target + h.id[len(source):], edited: h.edited}
 		for _, v := range h.versions {
 			if v.at >= moment {
 				continue
 			}
-			version := &Version{View: v.View, at: v.at}
-			version.Seen, version.seenAt = before(v.Seen, v.seenAt, moment)
-			version.Known, version.knownAt = before(v.Known, v.knownAt, moment)
+			version := &Version{View: v.View, at: v.at, Seen: v.Seen.before(moment), Known: v.Known.before(moment)}
+			s.share(version)
 			copied.versions = append(copied.versions, version)
 		}
 		if len(copied.versions) == 0 {
 			continue
 		}
-		s.share(copied.versions)
 		s.histories[copied.id] = s.order.InsertAfter(copied, element)
-		s.units += copied.units
+		s.charge(copied)
 	}
 	s.evict()
 }
@@ -617,7 +570,7 @@ func (s *Store) SeenAs(session, key, except string) map[int]bool {
 					seen[line] = true
 				}
 			}
-			for line := range v.Seen {
+			for line := range v.Seen.All() {
 				seen[line] = true
 			}
 		}
@@ -714,17 +667,17 @@ func Unverified(version *Version, edits []LineEdit) []int {
 			confirmed[line] = true
 		}
 		if edit.Operation != Replace {
-			if !version.Seen[edit.Start] && !confirmed[edit.Start] {
+			if !version.Seen.Has(edit.Start) && !confirmed[edit.Start] {
 				lines[edit.Start] = true
 			}
 			continue
 		}
 		for line := edit.Start; line <= edit.End; line++ {
-			if version.Seen[line] {
+			if version.Seen.Has(line) {
 				continue
 			}
 			end := line == edit.Start || line == edit.End
-			if !version.Known[line] || (end && !confirmed[line]) {
+			if !version.Known.Has(line) || (end && !confirmed[line]) {
 				lines[line] = true
 			}
 		}
@@ -904,7 +857,7 @@ func RescueShifted(versions []*Version, current View, edits []LineEdit, unseen m
 		}
 		v := version
 		if v.Key == current.Key {
-			images = append(images, func(line int) bool { return v.Seen[line] })
+			images = append(images, func(line int) bool { return v.Seen.Has(line) })
 			continue
 		}
 		forward, _ := LineMap(v.Lines, current.Lines)
@@ -912,7 +865,7 @@ func RescueShifted(versions []*Version, current View, edits []LineEdit, unseen m
 		for before, after := range forward {
 			backward[after] = before
 		}
-		images = append(images, func(line int) bool { return v.Seen[backward[line]] })
+		images = append(images, func(line int) bool { return v.Seen.Has(backward[line]) })
 	}
 	rescued := map[int]bool{}
 	for _, edit := range edits {

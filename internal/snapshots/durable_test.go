@@ -74,7 +74,7 @@ func TestOnlySessionsWithALastingKeyAreSaved(t *testing.T) {
 	restored := NewStore()
 	restored.Keep(dir)
 	restored.Persist("main", "claude:x")
-	if v := restored.Record("main", "/a", NewView("secret text\n", []string{"secret text"}), []int{}, nil); !v.Seen[1] {
+	if v := restored.Record("main", "/a", NewView("secret text\n", []string{"secret text"}), []int{}, nil); !v.Seen.Has(1) {
 		t.Fatalf("the restored version must hold line 1: %v", v.Seen)
 	}
 }

@@ -133,3 +133,15 @@ func TestImportTakesNamesAndNeedsNoTag(t *testing.T) {
 		}
 	}
 }
+
+func TestALineNumberNoFileHasIsRefused(t *testing.T) {
+	for _, line := range []string{"PUT 99999999999999999999:", "PUT 1.=1073741825:", "PUT 3:=99999999999999999999:", "PUT >99999999999999999999:", "PUT >99999999999999999999*:", "CUT 1.=99999999999999", "CUT 99999999999999*", "SUB 99999999999999: x"} {
+		sections, err := Parse("[a.go#ABCD]\n" + line + "\n+x\n[b.go#ABCD]\nCUT 1")
+		if err == nil || !strings.HasPrefix(err.Error(), "Patch line 2: no file nib edits has a line ") {
+			t.Errorf("%s: %v", line, err)
+		}
+		if len(sections) != 2 || sections[0].Broken == "" || sections[1].Broken != "" {
+			t.Errorf("%s: the other section must stay sound", line)
+		}
+	}
+}

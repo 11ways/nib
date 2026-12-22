@@ -39,10 +39,18 @@ func exists(path string) bool {
 	return err == nil
 }
 
+// isRepository reports whether folder is a repository's own as git takes one: its .git is a file or link, or a folder with a HEAD, which one
+// a program left empty is not.
+func isRepository(folder string) bool {
+	marker := filepath.Join(folder, ".git")
+	info, err := os.Lstat(marker)
+	return err == nil && (!info.IsDir() || exists(filepath.Join(marker, "HEAD")))
+}
+
 // repositoryOf is the folder of the repository holding location, or "" outside git.
 func repositoryOf(location string) string {
 	for directory := location; ; directory = filepath.Dir(directory) {
-		if exists(filepath.Join(directory, ".git")) {
+		if isRepository(directory) {
 			return directory
 		}
 		if filepath.Dir(directory) == directory {
@@ -90,8 +98,10 @@ func commonDirectory(repository string) string {
 	return shared
 }
 
+// gitEnvironment is nib's own environment without the caller's GIT_ variables, kept to repository and off the network: in a partial clone
+// git would otherwise fetch what it lacks, over a transport or with a program the repository's config names.
 func gitEnvironment(repository string) []string {
-	env := []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(repository), "GIT_LITERAL_PATHSPECS=1"}
+	env := []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(repository), "GIT_LITERAL_PATHSPECS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "GIT_") {
 			env = append(env, entry)
@@ -100,12 +110,23 @@ func gitEnvironment(repository string) []string {
 	return env
 }
 
-// gitIn is git run in repository as searches run it: a repository's config can name a command for core.fsmonitor, which git would run
-// there, and nib must never run code it finds, nor let the caller's GIT_ variables point git elsewhere.
+// gitIn is git run in repository as nib runs it for itself.
 func gitIn(ctx context.Context, repository string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", repository}, args...)...)
+	return gitAt(ctx, repository, repository, args...)
+}
+
+// gitAt is gitIn started in directory, a folder of repository. A repository's config can name programs, for core.fsmonitor and to check the
+// signatures log.showSignature asks for, and nib must never run code it finds, nor let the caller's GIT_ variables point git elsewhere.
+func gitAt(ctx context.Context, repository, directory string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-C", directory}, args...)...)
 	cmd.Env = gitEnvironment(repository)
 	return cmd
+}
+
+// Tracked reports whether git tracks the file at path; without git, or outside a repository, nothing is.
+func Tracked(path string) bool {
+	repository := repositoryOf(filepath.Dir(path))
+	return repository != "" && gitAt(context.Background(), repository, filepath.Dir(path), "ls-files", "--error-unmatch", "--", filepath.Base(path)).Run() == nil
 }
 
 // Ignored reports whether the ignore rules of the repository holding directory, a canonical path, cover it; false outside git, for a
@@ -144,17 +165,15 @@ func nestedRepositories(ctx context.Context, repository, within string, ignored 
 		return nil, nil
 	}
 	own := commonDirectory(repository)
-	isRepository := func(folder string) bool {
-		return exists(filepath.Join(folder, ".git")) && (own == "" || commonDirectory(folder) != own)
-	}
+	another := func(folder string) bool { return own == "" || commonDirectory(folder) != own }
 	var nested []string
 	for _, entry := range strings.Split(string(output), "\x00") {
 		if !strings.HasSuffix(entry, "/") {
 			continue
 		}
 		folder := filepath.Join(repository, entry)
-		if exists(filepath.Join(folder, ".git")) {
-			if isRepository(folder) {
+		if isRepository(folder) {
+			if another(folder) {
 				nested = append(nested, folder)
 			}
 			continue
@@ -165,7 +184,7 @@ func nestedRepositories(ctx context.Context, repository, within string, ignored 
 		}
 		for _, e := range entries {
 			if e.IsDir() {
-				if child := filepath.Join(folder, e.Name()); isRepository(child) {
+				if child := filepath.Join(folder, e.Name()); isRepository(child) && another(child) {
 					nested = append(nested, child)
 				}
 			}
@@ -199,8 +218,9 @@ func listedIn(ctx context.Context, root string, folders []string, flags []string
 	return found
 }
 
-// repositoriesBelow are the repositories under root, a folder outside git, found by walking at most foldersOutsideGit folders without following links.
-func repositoriesBelow(ctx context.Context, root string) ([]string, bool, error) {
+// repositoriesBelow are the repositories under root, a folder outside git, found by walking at most foldersOutsideGit folders without
+// following links; with most above 0, the walk ends at that many.
+func repositoriesBelow(ctx context.Context, root string, most int) ([]string, bool, error) {
 	var repositories []string
 	queue := []string{root}
 	for walked := 0; len(queue) > 0; walked++ {
@@ -213,12 +233,15 @@ func repositoriesBelow(ctx context.Context, root string) ([]string, bool, error)
 		folder := queue[0]
 		queue = queue[1:]
 		entries, _ := os.ReadDir(folder)
-		if folder != root && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".git" }) {
+		if folder != root && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == ".git" }) && isRepository(folder) {
 			repositories = append(repositories, folder)
+			if len(repositories) == most {
+				return repositories, false, nil
+			}
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() {
+			if e.IsDir() && e.Name() != ".git" {
 				queue = append(queue, filepath.Join(folder, e.Name()))
 			}
 		}
@@ -250,16 +273,31 @@ func untracked(ctx context.Context, repository, within string) bool {
 // is true when the walk outside git stopped early. A root in a folder its repository does not track is walked as one outside git, since git
 // lists nothing below such a folder. A repository's worktrees inside it are left out, as a submodule is.
 func Repositories(ctx context.Context, root string) (found []string, capped bool, err error) {
+	return repositories(ctx, root, 0)
+}
+
+// SeveralRepositories reports whether Repositories finds two or more at and below root, looking no further once it knows.
+func SeveralRepositories(ctx context.Context, root string) (bool, error) {
+	found, _, err := repositories(ctx, root, 2)
+	return len(found) > 1, err
+}
+
+// repositories is Repositories, or with most above 0 no more than that many of them.
+func repositories(ctx context.Context, root string, most int) (found []string, capped bool, err error) {
 	seen := map[string]bool{}
+	enough := func() bool { return most > 0 && len(found) >= most }
 	var visit func(repository, within string) error
 	visit = func(repository, within string) error {
 		for _, ignored := range []bool{true, false} {
+			if enough() {
+				return nil
+			}
 			nested, err := nestedRepositories(ctx, repository, within, ignored)
 			if err != nil {
 				return err
 			}
 			for _, folder := range nested {
-				if !seen[folder] {
+				if !seen[folder] && !enough() {
 					seen[folder] = true
 					found = append(found, folder)
 					if err := visit(folder, ""); err != nil {
@@ -288,9 +326,13 @@ func Repositories(ctx context.Context, root string) (found []string, capped bool
 		err = visit(repository, within)
 	} else {
 		var below []string
-		below, capped, err = repositoriesBelow(ctx, root)
+		below, capped, err = repositoriesBelow(ctx, root, most)
+		// Two folders side by side are enough, without the slower look into each for nested ones.
+		if most > 0 && len(below) >= most {
+			found, below = below, nil
+		}
 		for _, folder := range below {
-			if err != nil {
+			if err != nil || enough() {
 				break
 			}
 			if !seen[folder] {
@@ -368,7 +410,7 @@ func hiddenRepositories(ctx context.Context, roots []string, globs []string) ([]
 			continue
 		}
 		// Outside git ripgrep enters a repository by itself unless an .ignore or a glob keeps it out, and each one's own rules decide what it holds.
-		below, capped, err := repositoriesBelow(ctx, root)
+		below, capped, err := repositoriesBelow(ctx, root, 0)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -899,6 +941,7 @@ func valueOr(value *int, fallback int) int {
 func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 	defer func() { result.Text = e.teachRowNotes(ctx, result.Text) }()
 	var caps []string
+	args.Paths, caps = ColonRanges(ctx, args.Paths)
 	multiline := strings.Contains(args.Pattern, "\n") || strings.Contains(args.Pattern, `\n`)
 	mode := args.Mode
 	if mode == "" {

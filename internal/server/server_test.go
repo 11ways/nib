@@ -23,6 +23,7 @@ import (
 	"github.com/11ways/nib/internal/names"
 	"github.com/11ways/nib/internal/opencode"
 	"github.com/11ways/nib/internal/platform"
+	"github.com/11ways/nib/internal/snapshots"
 )
 
 // client is a session of the SDK's own client, on its latest protocol (2026-07-28 or later), against a server in memory.
@@ -118,12 +119,11 @@ func (c *client) seenBy(session string) string {
 	var out []string
 	for _, path := range store.Paths(session) {
 		for _, version := range store.Versions(session, path) {
-			lines := func(set map[int]bool) []int {
+			lines := func(set snapshots.Lines) []int {
 				var sorted []int
-				for line := range set {
+				for line := range set.All() {
 					sorted = append(sorted, line)
 				}
-				slices.Sort(sorted)
 				return sorted
 			}
 			out = append(out, fmt.Sprintf("%s#%s seen %v known %v", path, version.Tag, lines(version.Seen), lines(version.Known)))
