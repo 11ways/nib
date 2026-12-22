@@ -613,26 +613,46 @@ type sedRun struct {
 	ended bool
 	plain bool
 	after []string
+	// held is a line without its line break, which it gets once anything follows it.
+	held *record
+}
+
+// put prints r; false means nothing reads any more.
+func (s *sedRun) put(r record) bool {
+	if before := s.held; before != nil {
+		s.held = nil
+		before.open = false
+		if !s.emit(*before) {
+			return false
+		}
+	}
+	if r.open {
+		s.held = &r
+		return true
+	}
+	return s.emit(r)
+}
+
+// end prints what put held, as the last line it is.
+func (s *sedRun) end() {
+	if s.held != nil {
+		s.emit(*s.held)
+		s.held = nil
+	}
 }
 
 // next runs the script on one line; false once nothing more is to be read.
 func (s *sedRun) next(r record, last bool) bool {
 	s.line++
-	space := r.text
-	if r.raw != "" {
-		space = r.raw
-	}
+	space := r.bytes()
 	print := func() {
 		if !s.plain {
-			s.ended = !s.emit(r) || s.ended
+			s.ended = !s.put(r) || s.ended
 			return
 		}
-		for _, text := range strings.Split(space, "\n") {
-			out := record{text: strings.ToValidUTF8(text, "\uFFFD")}
-			if out.text != text {
-				out.raw = text
-			}
-			s.ended = !s.emit(out) || s.ended
+		texts := strings.Split(space, "\n")
+		for i, text := range texts {
+			s.ended = !s.put(lineRecord(text, i < len(texts)-1 || !r.open)) || s.ended
 		}
 	}
 	deleted, quit := false, false
@@ -653,7 +673,7 @@ func (s *sedRun) next(r record, last bool) bool {
 			case 'q', 'Q':
 				quit, s.exit, deleted = true, c.exit, c.name == 'Q'
 			case '=':
-				s.ended = !s.emit(record{text: strconv.Itoa(s.line)}) || s.ended
+				s.ended = !s.put(record{text: strconv.Itoa(s.line)}) || s.ended
 			case 's':
 				changed, done := c.sub.apply(space)
 				if done {
@@ -670,13 +690,13 @@ func (s *sedRun) next(r record, last bool) bool {
 					return r
 				}, space)
 			case 'i':
-				s.ended = !s.emit(record{text: c.text}) || s.ended
+				s.ended = !s.put(record{text: c.text}) || s.ended
 			case 'a':
 				s.after = append(s.after, c.text)
 			case 'c':
 				// A range is changed as a whole, at its end.
 				if c.to == nil || c.negate || !c.open {
-					s.ended = !s.emit(record{text: c.text}) || s.ended
+					s.ended = !s.put(record{text: c.text}) || s.ended
 				}
 				deleted = true
 			}
@@ -690,7 +710,7 @@ func (s *sedRun) next(r record, last bool) bool {
 		print()
 	}
 	for _, text := range s.after {
-		s.ended = !s.emit(record{text: text}) || s.ended
+		s.ended = !s.put(record{text: text}) || s.ended
 	}
 	s.after = nil
 	s.ended = s.ended || quit
@@ -808,6 +828,7 @@ func (p *sedPlan) run(inv *invocation) int {
 	if held != nil && !s.ended {
 		s.next(*held, true)
 	}
+	s.end()
 	if s.exit != 0 {
 		return s.exit
 	}

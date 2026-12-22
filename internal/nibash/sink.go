@@ -97,6 +97,17 @@ type entry struct {
 	part   bool
 }
 
+// midline is whether a program's or a plain line's text ends without its line break, so far.
+func (s *sink) midline() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.entries) == 0 || s.spill != nil {
+		return false
+	}
+	last := s.entries[len(s.entries)-1]
+	return last.record == nil && len(last.bytes) > 0 && last.bytes[len(last.bytes)-1] != '\n'
+}
+
 func (s *sink) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -705,7 +716,7 @@ func header(e *engine.Engine, ctx *engine.Context, source *engine.Source) string
 func lineOf(e *engine.Engine, ctx *engine.Context, source *engine.Source, line int) (string, bool) {
 	if source.View == nil {
 		text := ""
-		_ = source.Lines(func(n int, t string) bool {
+		_ = source.Lines(func(n int, t, _ string, _ bool) bool {
 			if n == line {
 				text = t
 				return false

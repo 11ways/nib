@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // dialect is how grep reads a pattern: basic (-G), extended (-E) or fixed strings (-F).
@@ -14,6 +15,7 @@ const (
 	basic dialect = iota
 	extended
 	fixed
+	perl
 )
 
 // errUntranslatable marks a pattern feature RE2 cannot run exactly, such as a backreference; the command then runs as the real program.
@@ -28,8 +30,11 @@ func translate(pattern string, d dialect) (string, error) { return translateWith
 
 // translateWith is translate with escapes that stand for a character, as sed's \n and \t.
 func translateWith(pattern string, d dialect, escapes map[rune]string) (string, error) {
-	if d == fixed {
+	switch d {
+	case fixed:
 		return regexp.QuoteMeta(pattern), nil
+	case perl:
+		return translatePerl(pattern)
 	}
 	var out strings.Builder
 	inClass := false
@@ -48,6 +53,9 @@ func translateWith(pattern string, d dialect, escapes map[rune]string) (string, 
 				out.WriteString(escapes[runes[i]])
 			case r == '\\':
 				out.WriteString(`\\`)
+			case r == ':' && i == classStart && strings.HasSuffix(upTo(runes[i+1:], ']'), ":"):
+				// [:alpha:] on its own, which GNU grep refuses as the mistake it is.
+				return "", untranslatable("a [:class:] outside brackets")
 			case r == '[' && i+1 < len(runes) && (runes[i+1] == ':' || runes[i+1] == '=' || runes[i+1] == '.'):
 				end := strings.Index(string(runes[i+2:]), string(runes[i+1])+"]")
 				if end < 0 {
@@ -171,6 +179,21 @@ func translateWith(pattern string, d dialect, escapes map[rune]string) (string, 
 	return out.String(), nil
 }
 
+// perlOnly are the parts of a Perl pattern RE2 reads otherwise than PCRE does, with the characters of a UTF-8 locale: classes and boundaries
+// that hold letters past ASCII, \v, a repeat without its lower bound. What RE2 lacks, as a lookahead, it refuses itself.
+var perlOnly = regexp.MustCompile(`\\[wWbBsSvhHRXKGN]|\[[:.=]|\{,|\(\?[^:imsP<]|\(\*`)
+
+// translatePerl is a -P pattern for RE2, which matches as Perl does, the first alternative that fits, where the two read it alike.
+func translatePerl(pattern string) (string, error) {
+	if perlOnly.MatchString(pattern) {
+		return "", untranslatable("a Perl pattern RE2 lacks")
+	}
+	if _, err := regexp.Compile(pattern); err != nil {
+		return "", untranslatable("a Perl pattern RE2 lacks")
+	}
+	return pattern, nil
+}
+
 // repeat writes the operator r of the pattern at runes[*i]: a group, an alternative or a repeat, whose bounds it reads.
 func repeat(out *strings.Builder, runes []rune, i *int, r rune, d dialect, repeatable *bool) error {
 	switch r {
@@ -219,26 +242,35 @@ func repeat(out *strings.Builder, runes []rune, i *int, r rune, d dialect, repea
 	return nil
 }
 
+// upTo is runes before the first end, or all of them.
+func upTo(runes []rune, end rune) string {
+	before, _, _ := strings.Cut(string(runes), string(end))
+	return before
+}
+
 func isWord(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // unicodeClasses are POSIX's classes inside brackets, as a UTF-8 locale has them.
 var unicodeClasses = map[string]string{"[:alpha:]": `\pL\pM`, "[:digit:]": "0-9", "[:alnum:]": `\pL\pM\pN`, "[:upper:]": `\p{Lu}`, "[:lower:]": `\p{Ll}`,
 	"[:space:]": `\s\v`, "[:blank:]": ` \t`, "[:punct:]": "[:punct:]", "[:xdigit:]": "[:xdigit:]", "[:cntrl:]": "[:cntrl:]", "[:print:]": `\PC`, "[:graph:]": `\pL\pM\pN\pP\pS`}
 
-// matcher matches one line the way grep's options ask: any of its patterns, case-insensitively, as a word or as the whole line.
+// matcher matches one line's bytes the way a grep dialect does: leftmost and longest, or leftmost first as Perl does.
 type matcher struct {
-	re    *regexp.Regexp
-	word  bool
-	empty bool
+	re *regexp.Regexp
+	// first and next find a match with -w's boundaries around it, at the line's start and after its first character: RE2 has no boundary
+	// that knows letters past ASCII, so each takes the character on both sides, the match itself being its first group.
+	first, next *regexp.Regexp
 }
 
+// notWord is any character but a letter, digit or underscore.
+const notWord = `[^\pL\pM\pN_]`
+
 func newMatcher(patterns []string, d dialect, ignoreCase, word, line bool) (*matcher, error) {
+	if d == perl && len(patterns) > 1 {
+		return nil, untranslatable("more than one Perl pattern")
+	}
 	var parts []string
-	empty := false
 	for _, pattern := range patterns {
-		if pattern == "" {
-			empty = true
-		}
 		translated, err := translate(pattern, d)
 		if err != nil {
 			return nil, err
@@ -246,43 +278,69 @@ func newMatcher(patterns []string, d dialect, ignoreCase, word, line bool) (*mat
 		parts = append(parts, "(?:"+translated+")")
 	}
 	expression := strings.Join(parts, "|")
+	if len(parts) == 0 {
+		// No pattern, as an empty -f file gives, matches nothing.
+		expression = `[^\x00-\x{10FFFF}]`
+	}
 	if line {
-		expression = "^(?:" + expression + ")$"
+		expression, word = "^(?:"+expression+")$", false
 	}
-	if ignoreCase {
-		expression = "(?i)" + expression
+	compile := func(expression string) (*regexp.Regexp, error) {
+		if ignoreCase {
+			expression = "(?i)" + expression
+		}
+		re, err := regexp.Compile(expression)
+		if err != nil {
+			return nil, untranslatable("a pattern RE2 does not compile, such as a repeat past 1000")
+		}
+		if d != perl {
+			re.Longest()
+		}
+		return re, nil
 	}
-	re, err := regexp.Compile(expression)
-	if err != nil {
-		return nil, untranslatable("a pattern RE2 does not compile, such as a repeat past 1000")
+	m := &matcher{}
+	var err error
+	if m.re, err = compile(expression); err != nil || !word {
+		return m, err
 	}
-	return &matcher{re: re, word: word, empty: empty && !word && !line}, nil
+	if d == perl || m.re.MatchString("") {
+		return nil, untranslatable("-w with a pattern that matches nothing at all")
+	}
+	if m.first, err = compile("(?:^|" + notWord + ")(" + expression + ")(?:$|" + notWord + ")"); err != nil {
+		return nil, err
+	}
+	m.next, err = compile(notWord + "(" + expression + ")(?:$|" + notWord + ")")
+	return m, err
 }
 
-func wordByte(b byte) bool {
-	return b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 0x80
-}
-
-// matches are the spans of a line's matches; with word, only those with a non-word character or the line's edge on both sides.
+// matches are the spans of a line's matches that hold anything, one after another.
 func (m *matcher) matches(text string) [][]int {
-	found := m.re.FindAllStringIndex(text, -1)
-	if !m.word {
+	var found [][]int
+	if m.first == nil {
+		for _, span := range m.re.FindAllStringIndex(text, -1) {
+			if span[1] > span[0] {
+				found = append(found, span)
+			}
+		}
 		return found
 	}
-	var kept [][]int
-	for _, span := range found {
-		before := span[0] == 0 || !wordByte(text[span[0]-1])
-		after := span[1] == len(text) || !wordByte(text[span[1]])
-		if before && after && span[1] > span[0] {
-			kept = append(kept, span)
+	// Each search begins at the character before where it may match.
+	re, from := m.first, 0
+	for {
+		span := re.FindStringSubmatchIndex(text[from:])
+		if span == nil {
+			return found
 		}
+		start, end := from+span[2], from+span[3]
+		found = append(found, []int{start, end})
+		_, size := utf8.DecodeLastRuneInString(text[:end])
+		re, from = m.next, end-size
 	}
-	return kept
 }
 
 func (m *matcher) match(text string) bool {
-	if !m.word {
-		return m.re.MatchString(text)
+	if m.first != nil {
+		return m.first.MatchString(text)
 	}
-	return len(m.matches(text)) > 0
+	return m.re.MatchString(text)
 }

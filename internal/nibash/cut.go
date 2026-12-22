@@ -17,33 +17,81 @@ import (
 	"github.com/11ways/nib/internal/js"
 )
 
-// --- cut -c
+// --- cut
 
-// cutPlan is cut -c: each line's characters at the positions its list names. A file's line it shortens prints as a row naming the stretches
-// it kept, which is no anchor; one it keeps whole stays the file's row.
+// cutPlan is cut -c or -b: each line's characters or bytes at the positions its list names, where a file's line it shortens prints as a row
+// naming the stretches it kept, which is no anchor, and one it keeps whole stays the file's row; or cut -f, whose fields print as plain text.
 type cutPlan struct {
-	ranges   [][2]int // positions from 1, both ends included; an end of 0 runs to the line's end
-	operands []string
-	// bytes is set where the system cut counts bytes, as in the C locale, rather than characters.
+	ranges     [][2]int // positions from 1, both ends included; an end of 0 runs to the line's end
+	complement bool
+	operands   []string
+	// bytes is set for -b, and for -c where the system cut counts bytes, as in the C locale, rather than characters; list is c, b or f.
 	bytes bool
+	list  string
+	// delimiter parts the fields of -f, joined by output, and only leaves out a line without one.
+	delimiter, output string
+	only              bool
 }
 
-var cutSpec = optionSpec{values: "c", long: map[string]string{"characters=": "c"}}
+var cutSpec = optionSpec{flags: "sn", values: "cbfd", long: map[string]string{"characters=": "c", "bytes=": "b", "fields=": "f", "delimiter=": "d",
+	"only-delimited": "s", "output-delimiter=": "", "complement": ""}}
 
-func prepareCut(name string, args []string) (plan, error) {
+func prepareCut(_ string, args []string) (plan, error) {
 	options, operands, err := parseOptions(cutSpec, args)
 	if err != nil {
 		return nil, err
 	}
+	p := &cutPlan{operands: operands, delimiter: "\t"}
+	lists, joined := 0, false
+	for _, o := range options {
+		switch o.name {
+		case "c", "b", "f":
+			lists++
+			p.list, p.bytes = o.name, o.name == "b"
+			var ok bool
+			if p.ranges, ok = cutList(o.value); !ok {
+				return nil, unsupported("a cut list nib's own does not read")
+			}
+		case "d":
+			p.delimiter = o.value
+		case "s":
+			p.only = true
+		case "output-delimiter":
+			p.output, joined = o.value, true
+		case "complement":
+			p.complement = true
+		}
+	}
 	// Without a list, or with two, cut only complains; the system program says how.
-	if len(options) != 1 {
-		return nil, unsupported("cut without one -c list")
+	if lists != 1 {
+		return nil, unsupported("cut without one list")
 	}
-	ranges, ok := cutList(options[0].value)
-	if !ok {
-		return nil, unsupported("a cut list nib's own does not read")
+	delimited := p.delimiter != "\t" || p.only
+	switch {
+	case p.list != "f" && (delimited || joined || p.complement):
+		return nil, unsupported("cut -c or -b with an option of -f's, --output-delimiter or --complement")
+	case len(p.delimiter) != 1 || p.delimiter[0] >= utf8.RuneSelf:
+		// Whether a character of several bytes parts fields is the cut on PATH's to say.
+		return nil, unsupported("a cut -d that is no single ASCII character")
+	case !joined:
+		p.output = p.delimiter
 	}
-	return &cutPlan{ranges: ranges, operands: operands}, nil
+	return p, nil
+}
+
+// fields is what cut -f prints for a line; ok is false for none.
+func (p *cutPlan) fields(line string) (text string, ok bool) {
+	if !strings.Contains(line, p.delimiter) {
+		return line, !p.only
+	}
+	var kept []string
+	for i, field := range strings.Split(line, p.delimiter) {
+		taken := slices.ContainsFunc(p.ranges, func(r [2]int) bool { return i+1 >= r[0] && (r[1] == 0 || i+1 <= r[1]) })
+		if taken != p.complement {
+			kept = append(kept, field)
+		}
+	}
+	return strings.Join(kept, p.output), true
 }
 
 // cutList parses a list like 1-5,8,10- as GNU cut takes one; ok is false for one it refuses, which the system program then reports.
@@ -79,6 +127,9 @@ var errUncounted = errors.New("the system cut counts in a way nib's own does not
 
 // standIn learns whether the system cut counts bytes or characters, which the locale and the cut on PATH decide.
 func (p *cutPlan) standIn(c *call, hc interp.HandlerContext) error {
+	if p.list != "c" {
+		return nil
+	}
 	counted, err := c.cutCounts(hc)
 	if err != nil {
 		return err
@@ -156,12 +207,18 @@ func (p *cutPlan) run(inv *invocation) int {
 		operands = []string{"-"}
 	}
 	status := 0
-	each := func(r record) bool { return inv.out.emit(p.cut(r)) }
+	each := func(r record) bool {
+		if p.list == "f" {
+			text, ok := p.fields(r.bytes())
+			return !ok || inv.out.emit(lineRecord(text, true))
+		}
+		return inv.out.emit(p.cut(r))
+	}
 	for _, operand := range operands {
 		if inv.out.stopped {
 			break
 		}
-		if operand == "-" {
+		if isStdin(operand) {
 			inv.stdin(each)
 			continue
 		}
@@ -170,15 +227,7 @@ func (p *cutPlan) run(inv *invocation) int {
 			status = 1
 			continue
 		}
-		_ = source.Raw(func(line int, text string) bool {
-			r := record{text: text}
-			if source.View != nil {
-				r.origin = &origin{source: source, line: line}
-			} else if !utf8.ValidString(text) {
-				r.text, r.raw = strings.ToValidUTF8(text, "�"), text
-			}
-			return each(r)
-		})
+		lines(source, each)
 	}
 	return status
 }
@@ -186,17 +235,12 @@ func (p *cutPlan) run(inv *invocation) int {
 // cut is what cut prints for r: r itself when it keeps all of it; the file's line with the stretches it keeps when r is that line, without
 // color codes, and the stretches fall between its characters; else plain text.
 func (p *cutPlan) cut(r record) record {
-	text := r.text
-	if r.raw != "" {
-		text = r.raw
-	}
+	// cut ends every line, also a last one that had no line break.
+	r.open = false
+	text := r.bytes()
 	o := r.origin
 	held := o != nil && !r.display && r.kept == nil && o.source.View != nil && o.line >= 1 && o.line <= len(o.source.View.Lines) &&
-		o.source.View.Lines[o.line-1] == r.text && engine.Visible(text) == text
-	if held && o.line == 1 && o.source.BOM {
-		// The program reads the byte order mark the row leaves out.
-		text, held = "\xef\xbb\xbf"+text, false
-	}
+		o.source.View.Lines[o.line-1] == r.text && engine.Visible(r.text) == r.text && strings.HasPrefix(text, r.text)
 	pieces, whole := p.pieces(text)
 	if whole {
 		return r
@@ -206,22 +250,21 @@ func (p *cutPlan) cut(r record) record {
 		b.WriteString(text[piece[0]:piece[1]])
 	}
 	cut := b.String()
-	plain := record{text: strings.ToValidUTF8(cut, "�")}
-	if plain.text != cut {
-		plain.raw = cut
-	}
+	plain := lineRecord(cut, true)
 	if !held {
 		return plain
 	}
 	between := func(at int) bool { return at == len(text) || utf8.RuneStart(text[at]) }
 	kept := make([]engine.Stretch, 0, len(pieces))
 	for _, piece := range pieces {
+		// The row does not show a carriage return at the end.
+		piece[0], piece[1] = min(piece[0], len(r.text)), min(piece[1], len(r.text))
 		if !between(piece[0]) || !between(piece[1]) {
 			return plain
 		}
 		kept = append(kept, engine.Stretch{Start: js.UnitsOf(text, piece[0]), End: js.UnitsOf(text, piece[1])})
 	}
-	r.text, r.kept = cut, kept
+	r.text, r.raw, r.kept = plain.text, plain.raw, kept
 	return r
 }
 

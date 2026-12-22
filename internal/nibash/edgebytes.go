@@ -17,6 +17,8 @@ import (
 func (p *edgePlan) span(size int64) (from, to int64) {
 	n := int64(p.count)
 	switch {
+	case p.butLast:
+		return 0, max(size-n, 0)
 	case !p.tail:
 		return 0, min(n, size)
 	case p.from:
@@ -30,6 +32,15 @@ func (p *edgePlan) span(size int64) (from, to int64) {
 // the file, and the one it cuts at an edge prints as a row naming the characters it shows, never an anchor; where a cut splits a character,
 // or the file is not held, the line is plain text.
 func (p *edgePlan) bytesOfFile(inv *invocation, operand string, source *engine.Source) int {
+	if source.Streamed() {
+		stream, err := source.Reader()
+		if err != nil {
+			inv.fail("%s: %v", operand, err)
+			return 1
+		}
+		defer stream.Close()
+		return p.bytesOf(inv, bufio.NewReaderSize(stream, 1<<16))
+	}
 	file, err := source.Open()
 	if err != nil {
 		inv.fail("%s: %v", operand, err)
@@ -108,49 +119,65 @@ func heldPiece(source *engine.Source, n int, line []byte, lo, hi int) record {
 	}
 	end := start + len(content)
 	whole := record{text: content, origin: &origin{source: source, line: n}}
+	piece := plainPiece(line[lo:hi])
+	exact := func(r record) record {
+		if r.open = piece.open; piece.bytes() != r.text {
+			r.raw = piece.bytes()
+		}
+		return r
+	}
 	switch {
 	case start > 0 && (lo > 0 && lo < start || hi < start):
 		// Part of the byte order mark, which no row shows.
 		return plainPiece(line[lo:hi])
 	case lo <= start && hi >= end:
-		return whole
+		return exact(whole)
 	}
 	clamp := func(at int) int { return min(max(at, start), end) - start }
 	from, to := clamp(lo), clamp(hi)
 	between := func(at int) bool { return at == len(content) || utf8.RuneStart(content[at]) }
 	if !between(from) || !between(to) || engine.Visible(content) != content {
-		return plainPiece(line[lo:hi])
+		return piece
 	}
 	kept := []engine.Stretch{}
 	if to > from {
 		kept = append(kept, engine.Stretch{Start: js.UnitsOf(content, from), End: js.UnitsOf(content, to)})
 	}
 	whole.text, whole.kept = content[from:to], kept
-	return whole
+	return exact(whole)
 }
 
 // plainPiece is printed bytes as a plain line, without its newline.
 func plainPiece(piece []byte) record {
-	text := strings.TrimSuffix(string(piece), "\n")
-	r := record{text: text}
-	if !utf8.ValidString(text) {
-		r.text, r.raw = strings.ToValidUTF8(text, "\xef\xbf\xbd"), text
-	}
-	return r
+	text, ended := strings.CutSuffix(string(piece), "\n")
+	return lineRecord(text, ended)
 }
 
 // bytesOfStdin prints the bytes of standard input head -c or tail -c prints, each line plain; a tail of a real program's output at the
 // model's end keeps all of it in a log, as tail -n does.
 func (p *edgePlan) bytesOfStdin(inv *invocation) int {
 	if inv.in.link != nil || inv.in.rows != nil {
-		// Classification never joins a byte count to nib's rows; only an option an expansion gave can.
-		inv.fail("-c counts the bytes a program writes, which rows of nib's own commands are not; write the option literally")
-		return 2
+		// Classification never joins a byte count to nib's rows; an option an expansion gave can.
+		reader, writer := io.Pipe()
+		go func() {
+			inv.stdin(func(r record) bool {
+				_, err := io.WriteString(writer, r.bytes()+r.lineBreak())
+				return err == nil
+			})
+			writer.Close()
+		}()
+		defer reader.Close()
+		return p.bytesOf(inv, bufio.NewReaderSize(reader, 1<<16))
 	}
 	if inv.in.reader == nil {
 		return 0
 	}
-	in := &input{reader: inv.in.reader}
+	return p.bytesOf(inv, inv.in.reader)
+}
+
+// bytesOf is bytesOfStdin for any reader.
+func (p *edgePlan) bytesOf(inv *invocation, reader *bufio.Reader) int {
+	in := &input{reader: reader}
 	defer func() { inv.in.tooLong = in.tooLong }()
 	each := func() {
 		for {
@@ -160,22 +187,27 @@ func (p *edgePlan) bytesOfStdin(inv *invocation) int {
 			}
 		}
 	}
-	if !p.tail {
-		in.reader = bufio.NewReader(io.LimitReader(inv.in.reader, int64(p.count)))
+	switch {
+	case p.butLast:
+		in.reader = bufio.NewReaderSize(&allButLast{r: reader, n: p.count}, 1<<16)
+		each()
+		return 0
+	case !p.tail:
+		in.reader = bufio.NewReader(io.LimitReader(reader, int64(p.count)))
 		each()
 		return 0
 	}
-	data, _ := io.ReadAll(io.LimitReader(inv.in.reader, int64(logLimit)+1))
+	data, _ := io.ReadAll(io.LimitReader(reader, int64(logLimit)+1))
 	if len(data) > logLimit {
 		if p.from {
 			// What +N skips is no end nib kept from the model, so it needs no log.
-			whole := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(data), inv.in.reader), 1<<16)
+			whole := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(data), reader), 1<<16)
 			_, _ = io.CopyN(io.Discard, whole, max(int64(p.count), 1)-1)
 			in.reader = whole
 			each()
 			return 0
 		}
-		p.endOfLongStdin(inv, data)
+		p.endOfLongStdin(inv, reader, data)
 		return 0
 	}
 	from, _ := p.span(int64(len(data)))
@@ -206,14 +238,14 @@ func (p *edgePlan) bytesOfStdin(inv *invocation) int {
 
 // endOfLongStdin prints the last bytes of standard input past logLimit, whose start is data, without holding what comes between; its log holds
 // that start.
-func (p *edgePlan) endOfLongStdin(inv *invocation, data []byte) {
+func (p *edgePlan) endOfLongStdin(inv *invocation, reader io.Reader, data []byte) {
 	log := inv.call.logs.save(string(data))
 	lines := bytes.Count(data, []byte("\n"))
 	end := bytes.Clone(data[max(0, len(data)-p.count):])
 	data = nil
 	chunk := make([]byte, 1<<20)
 	for {
-		n, err := inv.in.reader.Read(chunk)
+		n, err := reader.Read(chunk)
 		lines += bytes.Count(chunk[:n], []byte("\n"))
 		if end = append(end, chunk[:n]...); len(end) > 2*max(p.count, len(chunk)) {
 			end = bytes.Clone(end[len(end)-p.count:])
@@ -236,4 +268,27 @@ func (p *edgePlan) endOfLongStdin(inv *invocation, data []byte) {
 	}
 	log.lines = lines
 	inv.out.sink.addTail(&tailed{log: log, total: lines, shown: len(plainLines(end))})
+}
+
+// allButLast reads r without its last n bytes.
+type allButLast struct {
+	r    io.Reader
+	n    int
+	held []byte
+	err  error
+}
+
+func (a *allButLast) Read(p []byte) (int, error) {
+	chunk := make([]byte, 1<<16)
+	for len(a.held) <= a.n && a.err == nil {
+		var n int
+		n, a.err = a.r.Read(chunk)
+		a.held = append(a.held, chunk[:n]...)
+	}
+	if len(a.held) <= a.n {
+		return 0, a.err
+	}
+	n := copy(p, a.held[:len(a.held)-a.n])
+	a.held = append(a.held[:0], a.held[n:]...)
+	return n, nil
 }

@@ -41,7 +41,9 @@ func TestCutKeepsTheRowsItLeavesWholeAndNamesWhatItKeptOfTheRest(t *testing.T) {
 
 func TestCutFormsNibsOwnLacksRunTheSystemProgram(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": "a:b\n"})
-	expect(t, f.run("cut -d: -f2 a.txt"), "b\n[cut ran as the system program: nib's own does not implement this form of it, so its lines are plain output, not edit anchors]")
+	expect(t, f.run("cut -d: -f2 a.txt"), "b")
+	expect(t, f.run("cut -z -d: -f2 a.txt | tr -d '\\0'"), "b")
+	expect(t, f.run("cut --output-delimiter=+ -b1,3 a.txt"), "a+b\n[cut ran as the system program: nib's own does not implement this form of it, so its lines are plain output, not edit anchors]")
 	if out := f.run("cut -c0 a.txt"); !strings.Contains(out, "numbered from 1") || !strings.HasSuffix(out, "[exit 1]") {
 		t.Fatalf("got %s", out)
 	}

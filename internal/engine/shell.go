@@ -24,6 +24,10 @@ type Source struct {
 	// BOM is set when the file starts with a byte order mark, which View's first line leaves out but a program reading the file sees.
 	BOM  bool
 	path string
+	// exact is the held file's text as the file has it, when its line breaks or byte order mark make it differ from View's; ended is whether
+	// its last line has a line break.
+	exact string
+	ended bool
 	// stream is what a Source of OpenStream reads, once; nil once spent, when spent says so.
 	stream io.ReadCloser
 	spent  bool
@@ -78,20 +82,12 @@ func (e *Engine) OpenSource(ctx *Context, path string) (*Source, error) {
 		e.Store.Record(ctx.Session, t.canonical, view, []int{}, nil)
 		source.View = &view
 		source.BOM = decoded.bom != ""
+		source.ended = strings.HasSuffix(decoded.decoded, "\n")
+		if decoded.decoded != view.Key {
+			source.exact = decoded.decoded
+		}
 		return source, nil
 	})
-}
-
-// Lines calls each with every line of the source, numbered from 1, until it returns false; a streamed file's lines are its raw text, invalid
-// UTF-8 replaced, without the line break.
-func (s *Source) Lines(each func(line int, text string) bool) error {
-	return s.lines(true, each)
-}
-
-// Raw is Lines with a streamed file's lines as the file holds them, invalid UTF-8 and a carriage return before the newline kept; a held
-// file's lines are valid UTF-8 already.
-func (s *Source) Raw(each func(line int, text string) bool) error {
-	return s.lines(false, each)
 }
 
 // Open opens the file the source was opened from, for a command that needs its bytes as they are; a stream has no file to open again.
@@ -118,14 +114,22 @@ func (s *Source) Reader() (io.ReadCloser, error) {
 	return os.Open(s.path)
 }
 
-func (s *Source) lines(valid bool, each func(line int, text string) bool) error {
+// Lines calls each with every line of the source, numbered from 1, until it returns false: text as nib shows it, invalid UTF-8 replaced and
+// without its line break, raw as the file has it, with a carriage return before the newline and the first line's byte order mark, and ended
+// false for a last line without a line break.
+func (s *Source) Lines(each func(line int, text, raw string, ended bool) bool) error {
 	if s.View != nil {
 		// An empty file holds one empty line as a version, but no line to print.
-		if s.View.Key == "" {
+		if s.View.Key == "" && s.exact == "" {
 			return nil
 		}
+		rest := s.exact
 		for i, text := range s.View.Lines {
-			if !each(i+1, text) {
+			raw, ended := text, s.ended || i < len(s.View.Lines)-1
+			if s.exact != "" {
+				raw, rest, _ = strings.Cut(rest, "\n")
+			}
+			if !each(i+1, text, raw, ended) {
 				return nil
 			}
 		}
@@ -138,21 +142,15 @@ func (s *Source) lines(valid bool, each func(line int, text string) bool) error 
 	defer file.Close()
 	reader := bufio.NewReaderSize(file, 1<<16)
 	for line := 1; ; line++ {
-		text, err := reader.ReadString('\n')
-		if text == "" && err != nil {
+		raw, err := reader.ReadString('\n')
+		if raw == "" && err != nil {
 			if err == io.EOF {
 				return nil
 			}
 			return err
 		}
-		text = strings.TrimSuffix(text, "\n")
-		if valid {
-			text = strings.ToValidUTF8(strings.TrimSuffix(text, "\r"), "�")
-		}
-		if !each(line, text) {
-			return nil
-		}
-		if err != nil {
+		raw, ended := strings.CutSuffix(raw, "\n")
+		if !each(line, strings.ToValidUTF8(strings.TrimSuffix(raw, "\r"), "\uFFFD"), raw, ended) || err != nil {
 			return nil
 		}
 	}

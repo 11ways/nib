@@ -314,12 +314,12 @@ func TestOtherFormsRunTheSystemProgram(t *testing.T) {
 	expect(t, f.run("echo $(head -1 a.txt)"), "one")
 	// A command that would be nib's own but for an option or pattern says why its output is plain, once and only when it printed.
 	system := "[head ran as the system program: nib's own does not implement this form of it, so its lines are plain output, not edit anchors]"
-	expect(t, f.run("head -q -n 1 a.txt; head -q -n 1 a.txt"), "one\none\n"+system)
+	expect(t, f.run("head -z -n 1 a.txt; head -z -n 1 a.txt"), strings.Repeat(strings.TrimSuffix(numbers, "\n")+"\n", 2)+system)
 	expect(t, f.run("grep '\\`one' a.txt"), "one\n[grep ran as the system program: its pattern needs a feature nib's own cannot run exactly, so its lines are plain output, not edit anchors]")
 	expect(t, f.run("head -c 0 a.txt"), "(no output)")
 	expect(t, f.run("/usr/bin/head -1 a.txt"), "one")
 	// An option only an expansion supplies runs the system program, joined to other nib commands too.
-	expect(t, f.run("F=-q; head $F -n 1 a.txt"), "one\n"+system)
+	expect(t, f.run("F=-z; head $F -n 1 a.txt"), numbers+system)
 	expect(t, f.run("F=-q; head $F -n 1 a.txt | wc -l"), "1")
 	expect(t, f.run("F=-z; cat a.txt | head $F -n 1 | grep -c ."), "5")
 	out := f.run("head -1 a.txt > first.txt; cat first.txt")
@@ -581,7 +581,8 @@ func TestClassifierDecidesFromTheCommandLine(t *testing.T) {
 	// Each command line, with the commands that run as nibash's own and how they read.
 	cases := map[string][]string{
 		"grep -n x a":                   {"B:grep"},
-		"grep -P x a":                   {"S:grep"},
+		"grep -P x a":                   {"B:grep"},
+		"grep -P '\\bx' a":              {"S:grep"},
 		"grep x a > out":                nil,
 		"grep x a | tr a b":             nil,
 		"grep x a | head -1":            {"B:grep", "L:head"},
@@ -589,7 +590,8 @@ func TestClassifierDecidesFromTheCommandLine(t *testing.T) {
 		"grep() { :; }; grep x":         nil,
 		"/bin/grep x a":                 nil,
 		"head -c 5 a":                   {"B:head"},
-		"head -c 5K a":                  {"S:head"},
+		"head -c 5K a":                  {"B:head"},
+		"head -c 5T a":                  {"S:head"},
 		"head -c 5 a | wc":              {"B:head", "L:wc"},
 		"cat a | tail -c 5":             {"B:tail"},
 		"{ echo x; cat a; } | tail -c5": {"B:tail"},
@@ -604,7 +606,8 @@ func TestClassifierDecidesFromTheCommandLine(t *testing.T) {
 		"cat a | head < b":              {"B:head"},
 		"tr a b < f | head -2":          {"B:head"},
 		"cut -c1-5 a":                   {"B:cut"},
-		"cut -f1 a":                     {"S:cut"},
+		"cut -f1 a":                     {"B:cut"},
+		"cut -z -f1 a":                  {"S:cut"},
 		"sed -n 1p a | cut -c1-3":       {"B:sed", "L:cut"},
 		"for f in a; do sed -n 1p $f; done | cut -c1": {"B+:sed", "W:cut"},
 		`sed -n "$r" a`:                {"B:sed"},
@@ -710,4 +713,10 @@ func TestBashNibashDoesNotRunIsRefusedBeforeAnythingRan(t *testing.T) {
 		t.Error("part of a refused command ran")
 	}
 	expect(t, f.run("trap - DEBUG; trap -p DEBUG; echo coproc"), "coproc")
+}
+
+func TestGrepSaysWhenItsIncludeHoldsBracesOnlyTheShellReads(t *testing.T) {
+	f := newFixture(t, map[string]string{"d/a.go": "x\n", "d/b.md": "x\n"})
+	expect(t, f.run("grep -rl x --include='*.{go,md}' d"), "[grep reads no braces: --include='*.{go,md}' takes only files whose names hold them; without the quotes the shell gives grep one --include for each]\n[exit 1]")
+	expect(t, f.run("grep -rl x --include=*.{go,md} d"), "d/a.go\nd/b.md")
 }

@@ -68,7 +68,7 @@ func mixedSink() *sink {
 	}
 	s.Write([]byte(head.String()))
 	s.add(record{text: "record one"})
-	s.Write([]byte("bin\x00ary\nmore\nlines\n"))
+	s.Write([]byte("bin\x00\x00\x00\x01ary\nmore\nlines\n"))
 	s.add(record{text: "--", separator: true})
 	s.add(record{text: "record two"})
 	s.Write([]byte("unterminated"))

@@ -65,9 +65,13 @@ type ran struct {
 
 func (r ran) String() string { return "[" + strconv.Itoa(r.status) + "]\n" + r.out }
 
-// inFolder replaces a run's own folder by a name both runs share, and drops the line breaks at the end.
+// lineEnds are the carriage returns before a line's break, which nib's rows do not show; a script that is about them prints through od.
+var lineEnds = regexp.MustCompile(`\r+(\n|$)`)
+
+// inFolder replaces a run's own folder by a name both runs share, and drops the line breaks at the end, and what else nib shows otherwise.
 func (r ran) inFolder(dir string) ran {
-	return ran{strings.TrimRight(strings.ReplaceAll(r.out, dir, "/DIR"), "\n"), r.status}
+	out := lineEnds.ReplaceAllString(strings.ToValidUTF8(strings.ReplaceAll(r.out, dir, "/DIR"), "\uFFFD"), "$1")
+	return ran{strings.TrimRight(out, "\n"), r.status}
 }
 
 func runInBash(t *testing.T, bash, script string) ran {

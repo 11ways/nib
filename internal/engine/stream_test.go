@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,10 +35,39 @@ func (f *fixture) pipe(name, text string) (write chan error) {
 	return write
 }
 
+// TestLinesTellTheBytesOfALineAndWhetherItEnds reads files whose lines nib shows otherwise than they are.
+func TestLinesTellTheBytesOfALineAndWhetherItEnds(t *testing.T) {
+	f := newFixture(t)
+	for name, content := range map[string]string{"plain": "a\nb\n", "open": "a\nb", "crlf": "\xef\xbb\xbfa\r\nb\r\n\r\nc", "latin1": "a\xe9\r\nb", "empty": "", "bom": "\xef\xbb\xbf"} {
+		f.put(name, content)
+	}
+	for name, want := range map[string]string{
+		"plain":  `1 "a" "a" true;2 "b" "b" true;`,
+		"open":   `1 "a" "a" true;2 "b" "b" false;`,
+		"crlf":   `1 "a" "\ufeffa\r" true;2 "b" "b\r" true;3 "" "\r" true;4 "c" "c" false;`,
+		"latin1": "1 \"a\ufffd\"" + ` "a\xe9\r" true;2 "b" "b" false;`,
+		"empty":  "",
+		"bom":    `1 "" "\ufeff" false;`,
+	} {
+		source, err := f.engine.OpenSource(f.ctx, f.path(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		_ = source.Lines(func(line int, text, raw string, ended bool) bool {
+			got += fmt.Sprintf("%d %q %q %v;", line, text, raw, ended)
+			return true
+		})
+		if got != want {
+			t.Errorf("%s: got %s\nwant %s", name, got, want)
+		}
+	}
+}
+
 func linesOf(t *testing.T, source *Source) []string {
 	t.Helper()
 	var lines []string
-	if err := source.Lines(func(_ int, text string) bool { lines = append(lines, text); return true }); err != nil {
+	if err := source.Lines(func(_ int, text, _ string, _ bool) bool { lines = append(lines, text); return true }); err != nil {
 		t.Fatal(err)
 	}
 	return lines
@@ -80,7 +110,7 @@ func TestAPipeIsReadOnceByTheOneWhoAsksForAStream(t *testing.T) {
 	if err := <-written; err != nil {
 		t.Fatal(err)
 	}
-	if err := source.Lines(func(int, string) bool { return true }); err == nil {
+	if err := source.Lines(func(int, string, string, bool) bool { return true }); err == nil {
 		t.Fatal("a stream was read twice")
 	}
 }
@@ -125,7 +155,7 @@ func TestAStreamsWriterMayComeLateAndACancelEndsTheWait(t *testing.T) {
 	}
 	time.AfterFunc(50*time.Millisecond, cancel)
 	started = time.Now()
-	if err := source.Raw(func(int, string) bool { return true }); err == nil || time.Since(started) > 700*time.Millisecond {
+	if err := source.Lines(func(int, string, string, bool) bool { return true }); err == nil || time.Since(started) > 700*time.Millisecond {
 		t.Fatalf("%v after %s", err, time.Since(started))
 	}
 }

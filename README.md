@@ -6,7 +6,7 @@ based on [oh-my-pi](https://github.com/can1357/oh-my-pi)'s hashline format.
 Reads and searches print a `[PATH#TAG]` header (a 4-hex hash of the whole file) and `LINE:TEXT` rows.
 Edits have to be made using those line numbers, instead of repeating the old text.
 
-The shell (named nibash) is a bash interpreter whose own `cat`, `grep`, `head`, `sed -n` and similar print the same rows
+The shell (named nibash) is a bash interpreter whose own `cat`, `grep`, `head`, `sed` and similar print the same rows
 when being output to the model (outputs piped in to a file or other program remain the same as normal bash)
 
 Lines printed by these tools are also marked as "seen", so the assistant can directly edit a file from grep results.
@@ -298,12 +298,17 @@ Programs run as real processes with empty stdin, `PAGER=cat`, `GIT_PAGER=cat`, `
 `GIT_TERMINAL_PROMPT=0`. A command still running at `timeout` (default 2 minutes, at most 10) is not stopped; it goes on
 as a job.
 
-`cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `sed -n`, `cut -c` and `wc` run as nib's own when their output
-reaches the model and nib supports their options; they print `[PATH#TAG]` blocks of anchored rows. Anything else,
-including those commands with an unsupported option, piped into a real program or redirected to a file, runs the system
-program. `type cat` names the system program. `sed -n` is nib's own for `p` commands addressed by line numbers or by
-patterns (`5p`, `5,9p`, `5,$p`, `5,+3p`, `/^## Setup/,/^## /p`, `/re/Ip`, with `-E` too), several joined by `;`; a
-pattern RE2 cannot run exactly as sed would, or any other command, runs the system sed.
+`cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `sed`, `cut` and `wc` run as nib's own when their output reaches
+the model; they print `[PATH#TAG]` blocks of anchored rows. They take nearly every option agents give them, and work on
+a file's bytes as GNU's do: a carriage return, a byte order mark, a NUL and a last line without its line break count for
+what they are. A form nib's own lacks runs the system program, with a note, as does one of them piped into a real
+program or redirected to a file. `type cat` names the system program.
+
+- **sed** is nib's own for scripts of `s`, `y`, `d`, `p`, `q`, `Q`, `=`, `a`, `i`, `c` and blocks, with every kind of
+  address, with and without `-n` and `-E`. Lines it only selects stay rows to edit from; lines it changes print as text.
+  `sed -i`, `N`, `h`, labels and patterns RE2 cannot run exactly as sed would run the system sed.
+- **grep** takes `-P` where RE2 reads the pattern as Perl does, else the system grep runs it, and `-f`, `-a` and `-I`.
+- **cut** takes `-c`, `-b` and `-f` with `-d`, `-s`, `--complement` and `--output-delimiter`.
 
 - **git.** Where its output reaches the model, `status`, `diff`, `show`, `log`, `ls-files` and the subcommands that
   change a repository run the real git and are reformatted: paths grouped by folder, `--stat` with exact counts, diffs
@@ -322,8 +327,9 @@ pattern RE2 cannot run exactly as sed would, or any other command, runs the syst
   included; with none found it says so and fails. `git-each --pending ARGS` runs git only in the repositories with
   changed or untracked files, a branch ahead of or behind its upstream, or no upstream; `git-each --pending` alone is
   their `status -sb`, so one short call lists what is unlanded.
-- **Deletes go to the trash.** `rm`, `unlink`, `git rm`, `git clean`, `find -delete` and `edit`'s `REM` move files to
-  the user's trash. `trash list` shows them, `trash restore [-f] PATH` puts one back. What a memory filesystem holds
+- **Deletes go to the trash.** `rm`, `unlink`, `git rm`, `git clean`, `find -delete`, `find -exec rm`, `xargs rm` and
+  `edit`'s `REM` move files to the user's trash; a system `rm` run another way (`bash -c`, `sudo`) deletes, and the call
+  says so. `trash list` shows them, `trash restore [-f] PATH` puts one back. What a memory filesystem holds
   (tmpfs, ramfs; Linux only) is deleted instead, since a trash there would keep the memory in use, and the call says so.
 - **A failed `cd`** (or `pushd`, `popd`) ends the call unless the command line handles it (`if`, `&&`, `||`), as under
   `set -e`.
@@ -340,7 +346,9 @@ pattern RE2 cannot run exactly as sed would, or any other command, runs the syst
   started. A job's output goes to its log, and while its call runs also into the call's output, so `cmd & wait` shows it
   as bash would, and into a pipe or file its statement printed to; a call ends naming the log of each job it started that
   still runs. Inside `$(...)` a job prints to its log only. Finished jobs are reported at the next call. The end of nib,
-  by its client's going, SIGTERM, SIGINT or SIGHUP, ends the calls and jobs that run; a disowned job runs past it.
+  by its client's going, SIGTERM, SIGINT or SIGHUP, ends the calls and jobs that run; a disowned job's program runs past
+  it and goes on printing to its log. A log that is full at 64 MiB keeps the output's last lines too, under a line saying
+  how much it leaves out.
 - **Timers.** Where Claude Code was started with nib's channel, the `timer` tool sends the main agent a message later:
   `every: 50` each 50 minutes whatever happens, `idle: 5` only once the session has been idle for 5 minutes, and again
   after each further idle stretch, so `idle: 50` keeps the prompt cache warm without interrupting work; `once` sends
@@ -354,8 +362,8 @@ pattern RE2 cannot run exactly as sed would, or any other command, runs the syst
   allow. `kill -1`, the client that started nib and the client's process group are refused, so a kill cannot end the
   session.
 - **`trap`** is bash's, signal traps included, which run when a kill sends their signal to the shell; `trap ''` signals
-  stay ignored in the programs the shell starts, and a subshell runs the `EXIT` trap it set. `DEBUG` and `RETURN` traps
-  are refused.
+  stay ignored in the programs the shell starts, and a subshell runs the `EXIT` trap it set. A command
+  with a `DEBUG` or `RETURN` trap, or with `coproc`, which nibash lacks, is refused before any of it runs.
 - **Changed files** are listed with their new tags after the command; small changes to files the agent saw print as
   rows.
 - **Failures** that the exit status hides (stderr sent to `/dev/null`, an earlier pipeline stage) are named in a closing

@@ -227,7 +227,11 @@ func (c *call) ranAsSystem(name string, err error, dir string, args []string) {
 	case errors.Is(err, errUncounted):
 		why = "nib could not tell how it counts characters"
 	}
-	note := fmt.Sprintf("[%s ran as the system program: %s, so its lines are plain output, not edit anchors]", name, why)
+	c.closingNote(fmt.Sprintf("[%s ran as the system program: %s, so its lines are plain output, not edit anchors]", name, why))
+}
+
+// closingNote adds a note of nib's after the call's output, once.
+func (c *call) closingNote(note string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !slices.Contains(c.system, note) {

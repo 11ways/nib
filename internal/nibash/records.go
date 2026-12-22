@@ -2,6 +2,7 @@ package nibash
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf8"
+	"time"
 
 	"github.com/11ways/nib/internal/engine"
 	"github.com/11ways/nib/internal/platform"
@@ -32,22 +33,16 @@ type record struct {
 	display bool
 	// listed is the path the line names, when the program that printed it read one there.
 	listed *listedLine
-	// raw is the line as read from bytes when it was not valid UTF-8, which text shows with U+FFFD in its place.
+	// raw is the line's bytes where text does not show them as they are: a byte order mark, a carriage return at the end, invalid UTF-8.
 	raw string
+	// open is set for a last line without a line break, which what the writer writes next goes on.
+	open bool
 	// kept are the stretches of origin's line a command like cut kept, nil when text shows it whole.
 	kept []engine.Stretch
 	// shape is how the terminal prints a line of git's that nib reshapes for the model, whose text stays git's line; nil prints text.
 	shape *shaped
 	// input is the file, or "(standard input)", grep found the line in, which head counts files by.
 	input string
-}
-
-// bytes is the line as a program would have written it.
-func (r record) bytes() string {
-	if r.raw != "" {
-		return r.raw
-	}
-	return r.text
 }
 
 type origin struct {
@@ -164,7 +159,7 @@ func bytesOf(l *link) (*os.File, error) {
 			if !ok {
 				break
 			}
-			_, err := out.WriteString(r.bytes() + "\n")
+			_, err := out.WriteString(r.bytes() + r.lineBreak())
 			if err == nil && len(l.records) == 0 {
 				err = out.Flush()
 			}
@@ -191,8 +186,10 @@ type output struct {
 	buffer *bufio.Writer
 	bufMu  sync.Mutex
 	// model is whether what the command writes reaches the model through nothing but nib's own commands passing whole lines on.
-	model    bool
-	stopped  bool
+	model   bool
+	stopped bool
+	// unended is whether the last line sent had no line break.
+	unended  bool
 	sent     int
 	reporter func(record)
 	// pending go out before the next record, or before the command's next standard error, and not at all when neither comes: a header
@@ -261,6 +258,9 @@ func (o *output) send(r record) bool {
 		return false
 	}
 	switch {
+	case o.sink != nil && plain(r) && (r.open || o.sink.midline()):
+		// A line without its line break goes on with what the terminal gets next.
+		_, _ = o.sink.Write([]byte(r.text + r.lineBreak()))
 	case o.sink != nil:
 		o.sink.add(r)
 	case o.link != nil:
@@ -278,11 +278,12 @@ func (o *output) send(r record) bool {
 			return false
 		}
 	default:
-		if !o.write(r.text + "\n") {
+		if !o.write(r.bytes() + r.lineBreak()) {
 			return false
 		}
 	}
 	o.sent++
+	o.unended = r.open
 	return true
 }
 
@@ -345,6 +346,8 @@ type input struct {
 	rows   *rowBand
 	// all keeps the lines read from bytes, for tail's log of program output it dropped.
 	all *transcript
+	// ahead are records of the link read before the command asked for them.
+	ahead []record
 	// tooLong is set once a line went past lineBytes, which ends the input there.
 	tooLong bool
 }
@@ -367,8 +370,83 @@ func (in *input) line() (string, error) {
 	}
 }
 
-// next is the next record; ok is false at the end.
+// next is the next record; ok is false at the end. A record without its line break goes on with the one after it, whichever command wrote it.
 func (in *input) next() (record, bool) {
+	r, ok := in.one()
+	for ok && r.open {
+		after, more := in.one()
+		if !more {
+			break
+		}
+		r = lineRecord(r.bytes()+after.bytes(), !after.open)
+	}
+	return r, ok
+}
+
+// giveBack puts what the command read ahead of what it used of a file back for the next command that shares it, as head's lines end where a
+// tail after it in the same shell goes on.
+func (in *input) giveBack() { in.seek(in.position()) }
+
+// position is where in its file the command stands, -1 for an input that is no regular file.
+func (in *input) position() int64 {
+	if in.file == nil || in.reader == nil || in.rows != nil {
+		return -1
+	}
+	if info, err := in.file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return -1
+	}
+	at, err := in.file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return -1
+	}
+	return at - int64(in.reader.Buffered())
+}
+
+func (in *input) seek(at int64) {
+	if at >= 0 {
+		_, _ = in.file.Seek(at, io.SeekStart)
+	}
+}
+
+// startsBinary is whether the first of the input, as much as grep's first buffer holds and is there already, has a NUL byte in it.
+func (in *input) startsBinary() bool {
+	if in.link == nil {
+		if in.reader == nil {
+			return false
+		}
+		if _, err := in.reader.Peek(1); err != nil {
+			return false
+		}
+		start, _ := in.reader.Peek(in.reader.Buffered())
+		return bytes.IndexByte(start, 0) >= 0
+	}
+	// Another nib command writes without pause, so a moment without a record is the end of what there is.
+	pause := time.NewTimer(20 * time.Millisecond)
+	defer pause.Stop()
+	for size := 0; size < binaryStart; {
+		select {
+		case r, ok := <-in.link.records:
+			if !ok {
+				return false
+			}
+			in.ahead = append(in.ahead, r)
+			if strings.IndexByte(r.bytes(), 0) >= 0 {
+				return true
+			}
+			size += len(r.bytes()) + 1
+		case <-pause.C:
+			return false
+		}
+	}
+	return false
+}
+
+func (in *input) one() (record, bool) {
+	if len(in.ahead) > 0 {
+		r := in.ahead[0]
+		in.ahead = in.ahead[1:]
+		return r, true
+	}
 	if in.link != nil {
 		r, ok := <-in.link.records
 		return r, ok
@@ -380,7 +458,7 @@ func (in *input) next() (record, bool) {
 	if text == "" && err != nil {
 		return record{}, false
 	}
-	text = strings.TrimSuffix(text, "\n")
+	text, ended := strings.CutSuffix(text, "\n")
 	if in.rows != nil {
 		if r, ok := in.rows.take(text); ok {
 			if in.all != nil {
@@ -392,11 +470,7 @@ func (in *input) next() (record, bool) {
 	if in.all != nil {
 		in.all.add(text)
 	}
-	r := record{text: text}
-	if !utf8.ValidString(text) {
-		r.text, r.raw = strings.ToValidUTF8(text, "�"), text
-	}
-	return r, true
+	return lineRecord(text, ended), true
 }
 
 // linkWriter is a pipe's writing end whose lines become the records of a link, for a program that writes in place of a nib command; ended

@@ -126,6 +126,7 @@ head -n 2 -n 3 n.txt
 ###
 head n.txt -n 2
 ###
+# differs: a file without a final line break still ends its line
 head -2 -q a.txt b.txt
 ###
 sed -n '3p;1p' n.txt
@@ -490,42 +491,31 @@ grep -rnF '() {' d
 ###
 grep -rn 'foo() {' d
 ###
-# differs: wc counts a line break at the end that is not there, and lines without their CR and BOM
 wc -l < a.txt
 ###
-# differs: wc counts a line break at the end that is not there, and lines without their CR and BOM
 printf foo | wc -c
 ###
-# differs: wc counts a line break at the end that is not there, and lines without their CR and BOM
 cat crlf.txt | wc -c
 ###
-# differs: grep -r on one file names it
 grep -rn foo d/re.txt | head -2
 ###
-# differs: head names a missing file
 head -1 a.txt missing b.txt
 ###
 # differs: a file without a final line break still ends its line
 cat a.txt b.txt
 ###
-# differs: a file without a final line break still ends its line
 cat a.txt b.txt | grep -n three
 ###
-# differs: grep -w wants an ASCII boundary, and looks for no shorter match
 grep -w foo re.txt
 ###
-# differs: grep -w wants an ASCII boundary, and looks for no shorter match
 grep -w 'import.*Foo' re.txt
 ###
 grep -cE 'a{,2}b' re.txt
 ###
-# differs: ripgrep reads braces in --include
 grep -rn --include='*.{txt,md}' foo d/sub real
 ###
-# differs: grep -r without a path prints ./ before names
 cd d/sub; grep -rl foo
 ###
-# differs: grep -o prints no line for an empty match in GNU's way
 grep -o 'b*' re.txt
 ###
 grep -oE '\w+' re.txt
@@ -540,59 +530,43 @@ grep -oE '".*?"' re.txt
 ###
 grep 'a\{1' re.txt
 ###
-# differs: a pattern GNU grep refuses is searched for
 grep '[:alpha:]' re.txt
 ###
-# differs: grep prints no -- between two files' context
 grep -A1 -n o a.txt b.txt
 ###
 # differs: nib's own commands read only regular files
 head -c 4 /dev/zero | wc -c
 ###
-# differs: nib's own commands read only regular files
 mkfifo ff; (echo x > ff &) ; cat ff
 ###
-# differs: nib's own commands read only regular files
 cat <(echo hi)
 ###
-# differs: nib's own commands read only regular files
 grep hi <(echo hi there)
 ###
 echo hey | cat /dev/stdin
 ###
 echo hey | grep h /dev/stdin
 ###
-# differs: tail +N is taken for a file
 tail +2 b.txt
 ###
-# differs: grep prints a line with a NUL byte it matched
 printf 'foo\0bar\nbaz\n' | grep foo
 ###
-# differs: grep prints a line with a NUL byte it matched
 grep -c foo bin.dat
 ###
-# differs: grep prints a line with a NUL byte it matched
 grep -L nothere bin.dat
 ###
-# differs: head reads ahead of what it prints
 (head -1; tail -1) < n.txt
 ###
-# differs: nib's lines leave out their CR
 rg foo crlf.txt
 ###
-# differs: nib's lines leave out their CR
 grep -c $'\r' crlf.txt
 ###
-# differs: nib's lines leave out their CR
 grep 'foo$' crlf.txt
 ###
-# differs: a line with invalid UTF-8 is searched and printed otherwise
 rg foo latin1.txt
 ###
-# differs: a line with invalid UTF-8 is searched and printed otherwise
 grep foo latin1.txt
 ###
-# differs: nib's lines leave out a BOM
 grep '^foo' bom.txt
 ###
 echo foo | rg foo
@@ -603,46 +577,35 @@ rg -c '' a.txt b.txt | sort
 ###
 rg '' a.txt
 ###
-# differs: wc prints no counts for a folder
 wc d
 ###
-# differs: rg prints a matching line of a binary file
 rg foo bin.dat
 ###
 sed -n 1p a.txt missing
 ###
-# differs: grep takes no line break between patterns
 grep -e $'foo\nbar' re.txt
 ###
-# differs: grep -m stops before the context after its last match
 grep -m1 -A3 foo re.txt
 ###
-# differs: grep -o prints context lines
 grep -o -C1 four b.txt
 ###
-# differs: a recursive grep whose pattern Rust's syntax refuses finds nothing
 grep -rn '[[]x' d
 ###
 grep -rnE 'foo\(\) {' d
 ###
 ls | grep -E '*.txt'
 ###
-# differs: alternatives match leftmost first, not longest
 grep -oE 'get|getAll' re.txt
 ###
-# differs: grep -m 0 is no limit
 grep -m 0 foo re.txt
 ###
 # differs: grep -R follows no links and names no binary file
 grep -Rl foo d
 ###
-# differs: wc lays out its columns its own way
 cat re.txt b.txt | wc
 ###
-# differs: nib's own cat never ends by SIGPIPE under pipefail
 seq 1 100000 > s; set -o pipefail; cat s | head -1; echo $?
 ###
-# differs: rg reads the marks nib's commands leave in a pipe instead of their lines
 for f in a.txt b.txt; do cat $f; done | rg -n e
 ###
 { echo x; grep foo re.txt; } | rg foo

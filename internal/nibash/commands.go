@@ -68,8 +68,8 @@ var ownCommands = []command{
 	{name: "egrep", prepare: prepareGrep, rows: true, alias: true},
 	{name: "fgrep", prepare: prepareGrep, rows: true, alias: true},
 	{name: "rg", prepare: prepareRg, rows: true},
-	{name: "sed", form: "sed -n", prepare: prepareSed, rows: true},
-	{name: "cut", form: "cut -c", prepare: prepareCut, rows: true},
+	{name: "sed", prepare: prepareSed, rows: true},
+	{name: "cut", prepare: prepareCut, rows: true},
 	{name: "wc", prepare: prepareWc},
 	{name: "git", prepare: prepareGit, renders: true},
 	{name: "find", prepare: prepareFind, renders: true},
@@ -124,357 +124,6 @@ func (inv *invocation) path(operand string) string {
 	return filepath.Join(inv.dir, operand)
 }
 
-// open opens an operand through the engine; on failure it prints the GNU message and returns nil.
-func (inv *invocation) open(operand string, quiet bool) *engine.Source {
-	source, err := inv.call.engine.OpenSource(inv.call.tools, inv.path(operand))
-	if err == nil {
-		// A log shows as program output, so its rows reach the deciders and a summary; read still shows it as anchored rows.
-		if source.View != nil && looksLikeLog(source.Canonical, source.View.Lines) {
-			source.View = nil
-		}
-		return source
-	}
-	if !quiet {
-		var outside *engine.Outside
-		switch {
-		case errors.As(err, &outside):
-			inv.fail("%s", outside.Error())
-		case errors.Is(err, engine.ErrDirectory):
-			inv.fail("%s: Is a directory", operand)
-		default:
-			var missing *engine.NotFound
-			if errors.As(err, &missing) || errors.Is(err, os.ErrNotExist) {
-				inv.fail("%s: No such file or directory", operand)
-			} else {
-				inv.fail("%s: %v", operand, err)
-			}
-		}
-	}
-	return nil
-}
-
-// lines feeds each line of a source as a record with its origin when nib holds the file whole.
-func lines(source *engine.Source, each func(record) bool) {
-	_ = source.Lines(func(line int, text string) bool {
-		r := record{text: text}
-		if source.View != nil {
-			r.origin = &origin{source: source, line: line}
-		}
-		return each(r)
-	})
-}
-
-// stdin feeds standard input's records.
-func (inv *invocation) stdin(each func(record) bool) {
-	for {
-		r, ok := inv.in.next()
-		if !ok {
-			return
-		}
-		if !each(r) {
-			inv.in.stop()
-			return
-		}
-	}
-}
-
-// --- cat
-
-type catPlan struct {
-	number   bool
-	operands []string
-}
-
-func prepareCat(name string, args []string) (plan, error) {
-	options, operands, err := parseOptions(optionSpec{flags: "n", long: map[string]string{"number": "n"}}, args)
-	if err != nil {
-		return nil, err
-	}
-	p := &catPlan{operands: operands}
-	for _, o := range options {
-		p.number = p.number || o.name == "n"
-	}
-	return p, nil
-}
-
-func (p *catPlan) run(inv *invocation) int {
-	operands := p.operands
-	if len(operands) == 0 {
-		operands = []string{"-"}
-	}
-	status, number := 0, 0
-	emit := func(r record) bool {
-		if p.number {
-			number++
-			r.text = fmt.Sprintf("%6d\t%s", number, r.text)
-		}
-		return inv.out.emit(r)
-	}
-	for _, operand := range operands {
-		if inv.out.stopped {
-			break
-		}
-		if isStdin(operand) {
-			inv.stdin(emit)
-			continue
-		}
-		source := inv.open(operand, false)
-		if source == nil {
-			status = 1
-			continue
-		}
-		total := 0
-		lines(source, func(r record) bool {
-			total++
-			return emit(r)
-		})
-		if inv.outLink != nil && len(operands) == 1 && source.View != nil {
-			inv.outLink.stats = linkStats{kind: "lines", total: len(source.View.Lines), single: source}
-		}
-	}
-	return status
-}
-
-// --- head and tail
-
-type edgePlan struct {
-	tail     bool
-	count    int
-	from     bool // tail -n +N or -c +N
-	butLast  bool // head -n -N: all but the last N lines
-	bytes    bool // -c: count counts bytes
-	operands []string
-}
-
-// edgeSpec is head's and tail's options: -n and -c, the last one given counting.
-var edgeSpec = optionSpec{values: "nc", numeric: true, long: map[string]string{"lines=": "n", "bytes=": "c"}}
-
-func prepareHead(name string, args []string) (plan, error) { return prepareEdge(false, args) }
-func prepareTail(name string, args []string) (plan, error) { return prepareEdge(true, args) }
-
-func prepareEdge(tail bool, args []string) (plan, error) {
-	options, operands, err := parseOptions(edgeSpec, args)
-	if err != nil {
-		return nil, err
-	}
-	p := &edgePlan{tail: tail, count: 10, operands: operands}
-	for _, o := range options {
-		value := o.value
-		from := tail && strings.HasPrefix(value, "+")
-		butLast := !tail && o.name != "c" && strings.HasPrefix(value, "-")
-		if from || butLast {
-			value = value[1:]
-		}
-		n, ok := count(value)
-		if !ok {
-			// head -c -N (all but the last N bytes) and suffixes like 5K are left to the real program.
-			return nil, unsupported("a count such as -N or 5K")
-		}
-		p.count, p.from, p.butLast, p.bytes = n, from, butLast, o.name == "c"
-	}
-	return p, nil
-}
-
-// readsBytes is set for head -c and tail -c, which must read their input's bytes as a program wrote them, never rows sent between nib's
-// own commands.
-func (p *edgePlan) readsBytes() bool { return p.bytes }
-
-func (p *edgePlan) run(inv *invocation) int {
-	operands := p.operands
-	if len(operands) == 0 {
-		operands = []string{"-"}
-	}
-	status := 0
-	for index, operand := range operands {
-		if len(operands) > 1 {
-			if index > 0 {
-				inv.out.emit(record{text: ""})
-			}
-			name := operand
-			if isStdin(operand) {
-				name = "standard input"
-			}
-			inv.out.emit(record{text: fmt.Sprintf("==> %s <==", name)})
-		}
-		if isStdin(operand) {
-			if p.bytes {
-				status = max(status, p.bytesOfStdin(inv))
-			} else {
-				p.edgeOfStdin(inv)
-			}
-			continue
-		}
-		source := inv.open(operand, false)
-		if source == nil {
-			status = 1
-			continue
-		}
-		if p.bytes {
-			status = max(status, p.bytesOfFile(inv, operand, source))
-		} else {
-			p.edgeOfFile(inv, source)
-		}
-	}
-	return status
-}
-
-func (p *edgePlan) edgeOfFile(inv *invocation, source *engine.Source) {
-	var kept []record
-	total := 0
-	lines(source, func(r record) bool {
-		total++
-		switch {
-		case !p.tail && !p.butLast:
-			if total > p.count {
-				return false
-			}
-			kept = append(kept, r)
-		case p.from:
-			if total >= max(1, p.count) {
-				kept = append(kept, r)
-			}
-		default:
-			kept = append(kept, r)
-			if p.tail && len(kept) > p.count {
-				kept = kept[1:]
-			}
-		}
-		return true
-	})
-	if p.butLast {
-		kept = kept[:max(0, len(kept)-p.count)]
-	}
-	// A head of a file nib does not hold stops reading, so how many lines it has is unknown.
-	known := true
-	if !p.tail && !p.butLast && total > p.count {
-		known = source.View != nil
-		if known {
-			total = len(source.View.Lines)
-		}
-	}
-	for _, r := range kept {
-		if !inv.out.emit(r) {
-			break
-		}
-	}
-	if known && len(kept) > 0 {
-		first, last := 1, len(kept)
-		if p.tail {
-			first, last = total-len(kept)+1, total
-		}
-		inv.spanFact(source.Display, first, last, total)
-	}
-}
-
-// spanFact says, at the terminal, which of a file's lines a head or tail showed when it showed only some.
-func (inv *invocation) spanFact(display string, first, last, total int) {
-	if inv.out.sink == nil || last-first+1 >= total {
-		return
-	}
-	inv.out.sink.fact(func() string { return fmt.Sprintf("[%s: %s of %s]", display, lineSpan(first, last), thousands(total)) })
-}
-
-func (p *edgePlan) edgeOfStdin(inv *invocation) {
-	if p.butLast {
-		// All but the last count lines: each goes on once count lines followed it.
-		var held []record
-		inv.stdin(func(r record) bool {
-			held = append(held, r)
-			if len(held) <= p.count {
-				return true
-			}
-			next := held[0]
-			held = held[1:]
-			return inv.out.emit(next)
-		})
-		return
-	}
-	if !p.tail {
-		shown, matched := 0, 0
-		files := map[string]bool{}
-		if p.count > 0 {
-			inv.stdin(func(r record) bool {
-				shown++
-				if !r.context && !r.separator {
-					matched++
-				}
-				if r.input != "" {
-					files[r.input] = true
-				}
-				inv.out.emit(r)
-				return shown < p.count
-			})
-		} else {
-			inv.in.stop()
-		}
-		inv.edgeFact(shown, matched, len(files))
-		return
-	}
-	// tail of program output keeps everything it read in a log, so the model can grep it instead of running the command again.
-	if inv.in.link == nil && inv.out.sink != nil {
-		inv.in.all = &transcript{}
-	}
-	var kept []record
-	total := 0
-	inv.stdin(func(r record) bool {
-		total++
-		if p.from {
-			if total >= max(1, p.count) {
-				inv.out.emit(r)
-			}
-			return true
-		}
-		kept = append(kept, r)
-		if len(kept) > p.count {
-			kept = kept[1:]
-		}
-		return true
-	})
-	for _, r := range kept {
-		inv.out.emit(r)
-	}
-	if all := inv.in.all; all != nil && total-len(kept) >= tailNoted && !p.from {
-		raw := all.text.String()
-		log := inv.call.logs.save(raw)
-		log.lines = all.lines
-		inv.out.sink.addTail(&tailed{raw: raw, log: log, total: total, shown: len(kept)})
-	}
-}
-
-// edgeFact says, for head at the terminal reading another nib command, how much its writer had in all: matched are the rows head showed
-// that were not grep's context, and files the inputs they came from.
-func (inv *invocation) edgeFact(shown, matched, files int) {
-	if inv.out.sink == nil || inv.inLink == nil {
-		return
-	}
-	l := inv.inLink
-	inv.out.sink.fact(func() string {
-		s := l.stats
-		switch s.kind {
-		case "grep":
-			if s.total <= matched {
-				return ""
-			}
-			atLeast := ""
-			if s.partial {
-				atLeast = "at least "
-			}
-			fact := fmt.Sprintf("[head: %d of %s%s %s shown", matched, atLeast, thousands(s.total), s.unit)
-			// From one input, which a piped grep always reads, the files say nothing.
-			if s.unit != "files" && s.files > 1 {
-				fact += fmt.Sprintf(", from %d of %s%d files", files, atLeast, s.files)
-			}
-			return fact + "]"
-		case "lines":
-			if s.total <= shown || s.single == nil {
-				return ""
-			}
-			return fmt.Sprintf("[%s: %s of %s]", s.single.Display, lineSpan(1, shown), thousands(s.total))
-		}
-		return ""
-	})
-}
-
 // lineSpan is "line N" or "lines N-M".
 func lineSpan(first, last int) string {
 	if first == last {
@@ -489,538 +138,6 @@ func thousands(n int) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
-}
-
-// --- wc
-
-type wcPlan struct {
-	lines, words, bytes bool
-	operands            []string
-}
-
-func prepareWc(name string, args []string) (plan, error) {
-	options, operands, err := parseOptions(optionSpec{flags: "lwc", long: map[string]string{"lines": "l", "words": "w", "bytes": "c"}}, args)
-	if err != nil {
-		return nil, err
-	}
-	p := &wcPlan{operands: operands}
-	for _, o := range options {
-		switch o.name {
-		case "l":
-			p.lines = true
-		case "w":
-			p.words = true
-		case "c":
-			p.bytes = true
-		}
-	}
-	if !p.lines && !p.words && !p.bytes {
-		p.lines, p.words, p.bytes = true, true, true
-	}
-	return p, nil
-}
-
-type tally struct{ lines, words, bytes int }
-
-func (t *tally) add(text string, newline bool) {
-	if newline {
-		t.lines++
-		t.bytes++
-	}
-	t.bytes += len(text)
-	t.words += len(strings.Fields(text))
-}
-
-func (p *wcPlan) format(t tally, name string, width int) string {
-	var parts []string
-	for _, field := range []struct {
-		on    bool
-		value int
-	}{{p.lines, t.lines}, {p.words, t.words}, {p.bytes, t.bytes}} {
-		if field.on {
-			parts = append(parts, fmt.Sprintf("%*d", width, field.value))
-		}
-	}
-	line := strings.Join(parts, " ")
-	if name != "" {
-		line += " " + name
-	}
-	return line
-}
-
-func (p *wcPlan) run(inv *invocation) int {
-	operands := p.operands
-	if len(operands) == 0 {
-		var t tally
-		inv.stdin(func(r record) bool {
-			t.add(r.text, true)
-			return true
-		})
-		inv.out.emit(record{text: p.format(t, "", 1)})
-		return 0
-	}
-	status := 0
-	var results []tally
-	var names []string
-	var total tally
-	for _, operand := range operands {
-		var t tally
-		if isStdin(operand) {
-			inv.stdin(func(r record) bool {
-				t.add(r.text, true)
-				return true
-			})
-		} else {
-			// open judges the path (sandbox, links) before its bytes are counted.
-			source := inv.open(operand, false)
-			if source == nil {
-				status = 1
-				continue
-			}
-			data, err := os.ReadFile(source.Canonical)
-			if err != nil {
-				inv.fail("%s: %s", operand, err)
-				status = 1
-				continue
-			}
-			// A file is counted by its bytes, so a missing final newline counts as GNU counts it.
-			t.lines = bytes.Count(data, []byte{'\n'})
-			t.bytes = len(data)
-			t.words = len(bytes.Fields(data))
-		}
-		results = append(results, t)
-		names = append(names, operand)
-		total.lines += t.lines
-		total.words += t.words
-		total.bytes += t.bytes
-	}
-	if len(results) > 1 {
-		results = append(results, total)
-		names = append(names, "total")
-	}
-	width := 1
-	if len(results) > 1 || (p.lines && p.words) || (p.lines && p.bytes) || (p.words && p.bytes) {
-		width = len(strconv.Itoa(max(total.lines, total.words, total.bytes)))
-	}
-	for i, t := range results {
-		inv.out.emit(record{text: p.format(t, names[i], width)})
-	}
-	return status
-}
-
-// --- grep, egrep, fgrep
-
-type grepPlan struct {
-	name                                  string
-	dialect                               dialect
-	patterns                              []string
-	operands                              []string
-	number, recursive, invert, ignoreCase bool
-	word, line, list, listMissing, count  bool
-	only, quiet, silent                   bool
-	withName, noName                      bool
-	maxCount, before, after               int
-	context                               bool
-	include, exclude, excludeDir          []string
-	matcher                               *matcher
-}
-
-func (p *grepPlan) printsRows() bool { return !p.list && !p.listMissing && !p.count && !p.quiet }
-
-var grepSpec = optionSpec{
-	flags:  "nrREFGviwxlLchHsqo",
-	values: "mABCe",
-	long: map[string]string{
-		"line-number": "n", "recursive": "r", "dereference-recursive": "R", "extended-regexp": "E", "fixed-strings": "F", "basic-regexp": "G",
-		"invert-match": "v", "ignore-case": "i", "word-regexp": "w", "line-regexp": "x", "files-with-matches": "l", "files-without-match": "L",
-		"count": "c", "no-filename": "h", "with-filename": "H", "no-messages": "s", "quiet": "q", "silent": "q", "only-matching": "o",
-		"max-count=": "m", "after-context=": "A", "before-context=": "B", "context=": "C", "regexp=": "e",
-		"include=": "", "exclude=": "", "exclude-dir=": "", "color=": "", "colour=": "",
-	},
-}
-
-func prepareGrep(name string, args []string) (plan, error) {
-	options, operands, err := parseOptions(grepSpec, args)
-	if err != nil {
-		return nil, err
-	}
-	p := &grepPlan{name: name, maxCount: -1}
-	switch name {
-	case "egrep":
-		p.dialect = extended
-	case "fgrep":
-		p.dialect = fixed
-	}
-	for _, o := range options {
-		switch o.name {
-		case "n":
-			p.number = true
-		case "r", "R":
-			p.recursive = true
-		case "E":
-			p.dialect = extended
-		case "F":
-			p.dialect = fixed
-		case "G":
-			p.dialect = basic
-		case "v":
-			p.invert = true
-		case "i":
-			p.ignoreCase = true
-		case "w":
-			p.word = true
-		case "x":
-			p.line = true
-		case "l":
-			p.list = true
-		case "L":
-			p.listMissing = true
-		case "c":
-			p.count = true
-		case "h":
-			p.noName = true
-		case "H":
-			p.withName = true
-		case "s":
-			p.silent = true
-		case "q":
-			p.quiet = true
-		case "o":
-			p.only = true
-		case "e":
-			p.patterns = append(p.patterns, o.value)
-		case "m", "A", "B", "C":
-			n, ok := count(o.value)
-			if !ok {
-				return nil, unsupported("a -" + o.name + " count nib's own does not read")
-			}
-			switch o.name {
-			case "m":
-				p.maxCount = n
-			case "A":
-				p.after = n
-			case "B":
-				p.before = n
-			case "C":
-				p.before, p.after = n, n
-			}
-			if o.name != "m" {
-				p.context = true
-			}
-		case "include":
-			p.include = append(p.include, o.value)
-		case "exclude":
-			p.exclude = append(p.exclude, o.value)
-		case "exclude-dir":
-			p.excludeDir = append(p.excludeDir, o.value)
-		case "color", "colour":
-			if o.value != "never" && o.value != "auto" {
-				return nil, unsupported("option --color=" + o.value)
-			}
-		}
-	}
-	if len(p.patterns) == 0 {
-		if len(operands) == 0 {
-			return nil, unsupported("grep without a pattern")
-		}
-		p.patterns, operands = strings.Split(operands[0], "\n"), operands[1:]
-	}
-	p.operands = operands
-	if p.matcher, err = newMatcher(p.patterns, p.dialect, p.ignoreCase, p.word, p.line); err != nil {
-		if errors.Is(err, errUntranslatable) {
-			return nil, err
-		}
-		return nil, unsupported("a pattern nib's own cannot run")
-	}
-	if p.recursive {
-		if _, err := exec.LookPath("rg"); err != nil {
-			return nil, unsupported("grep -r without rg on PATH")
-		}
-	}
-	return p, nil
-}
-
-// grepState is what one grep run has found so far, over all its files: rows counts the rows it printed or would have printed after its
-// reader stopped, context and separators aside.
-type grepState struct {
-	matched  bool
-	status   int
-	rows     int
-	files    int
-	counting bool
-	deadline time.Time
-}
-
-func (p *grepPlan) run(inv *invocation) int {
-	state := &grepState{}
-	operands := p.operands
-	if p.recursive && len(operands) == 0 {
-		operands = []string{"."}
-	}
-	if len(operands) == 0 {
-		operands = []string{"-"}
-	}
-	named := (len(operands) > 1 || p.recursive || p.withName) && !p.noName
-	for _, operand := range operands {
-		if p.quiet && state.matched {
-			break
-		}
-		if isStdin(operand) {
-			p.grepRecords(inv, state, "(standard input)", named, func(each func(record) bool) { inv.stdin(each) })
-			continue
-		}
-		if p.recursive {
-			p.grepTree(inv, state, operand, named)
-			continue
-		}
-		source := inv.open(operand, p.silent)
-		if source == nil {
-			state.status = 2
-			continue
-		}
-		p.grepSource(inv, state, source, operand, named)
-	}
-	if inv.outLink != nil {
-		unit := "matching lines"
-		switch {
-		case p.count || p.list || p.listMissing:
-			unit = "files"
-		case p.only:
-			unit = "matches"
-		}
-		inv.outLink.stats = linkStats{kind: "grep", total: state.rows, files: state.files, unit: unit,
-			partial: state.counting && time.Now().After(state.deadline)}
-	}
-	switch {
-	case p.quiet && state.matched:
-		return 0
-	case state.status != 0 && !(p.quiet && state.matched):
-		return state.status
-	case state.matched:
-		return 0
-	}
-	return 1
-}
-
-// grepTree searches below a directory: ripgrep finds the files that may match, without ignore files as GNU grep -r has none, and each is then
-// searched like a named file.
-func (p *grepPlan) grepTree(inv *invocation, state *grepState, operand string, named bool) {
-	info, err := os.Stat(inv.path(operand))
-	if err != nil {
-		if !p.silent {
-			inv.fail("%s: No such file or directory", operand)
-		}
-		state.status = 2
-		return
-	}
-	if !info.IsDir() {
-		if source := inv.open(operand, p.silent); source != nil {
-			p.grepSource(inv, state, source, operand, named)
-		}
-		return
-	}
-	args := []string{"--files-with-matches", "--null", "--no-config", "--hidden", "--no-ignore", "--no-messages"}
-	if p.ignoreCase {
-		args = append(args, "--ignore-case")
-	}
-	for _, glob := range p.include {
-		args = append(args, "--glob", glob)
-	}
-	for _, glob := range p.exclude {
-		args = append(args, "--glob", "!"+glob)
-	}
-	for _, dir := range p.excludeDir {
-		args = append(args, "--glob", "!"+dir)
-	}
-	// Candidates are found with the translated pattern; -v needs every file, since any line may not match.
-	if p.invert || p.listMissing {
-		args = []string{"--files", "--null", "--no-config", "--hidden", "--no-ignore", "--no-messages"}
-		for _, glob := range p.include {
-			args = append(args, "--glob", glob)
-		}
-		for _, glob := range p.exclude {
-			args = append(args, "--glob", "!"+glob)
-		}
-		for _, dir := range p.excludeDir {
-			args = append(args, "--glob", "!"+dir)
-		}
-	} else {
-		args = append(args, "--regexp", p.matcher.re.String())
-	}
-	cmd := exec.CommandContext(inv.ctx, "rg", append(args, "--", operand)...)
-	cmd.Dir = inv.dir
-	output, _ := cmd.Output()
-	var names []string
-	for _, name := range strings.Split(string(output), "\x00") {
-		if name != "" {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if p.quiet && state.matched {
-			return
-		}
-		if source := inv.open(name, true); source != nil {
-			p.grepSource(inv, state, source, name, named)
-		}
-	}
-}
-
-func binarySource(source *engine.Source, path string) bool {
-	if source.View != nil {
-		return false
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	head := make([]byte, 32*1024)
-	n, _ := file.Read(head)
-	return bytes.IndexByte(head[:n], 0) >= 0
-}
-
-func (p *grepPlan) grepSource(inv *invocation, state *grepState, source *engine.Source, name string, named bool) {
-	if binarySource(source, inv.path(name)) {
-		found := false
-		lines(source, func(r record) bool {
-			found = p.matcher.match(r.text) != p.invert
-			return !found
-		})
-		if found {
-			state.matched = true
-			state.files++
-			if !p.quiet && !p.count && !p.list {
-				state.rows++
-				inv.out.emit(record{text: fmt.Sprintf("grep: %s: binary file matches", name), input: name})
-			} else if p.list {
-				state.rows++
-				inv.out.emit(record{text: name, input: name})
-			}
-		}
-		return
-	}
-	p.grepRecords(inv, state, name, named, func(each func(record) bool) { lines(source, each) })
-}
-
-// grepRecords searches one file's records, printing GNU grep's forms: name and number prefixes, -- between groups of context, counts and names.
-func (p *grepPlan) grepRecords(inv *invocation, state *grepState, name string, named bool, feed func(func(record) bool)) {
-	prefix := func(sep string, line int) string {
-		text := ""
-		if named {
-			text = name + sep
-		}
-		if p.number {
-			text += strconv.Itoa(line) + sep
-		}
-		return text
-	}
-	var pending []record // before-context, with their line numbers in text already
-	var pendingLines []int
-	afterLeft := 0
-	lastPrinted := 0
-	matches := 0
-	line := 0
-	stopped := false
-	emit := func(r record) {
-		if !r.context && !r.separator {
-			state.rows++
-		}
-		if stopped {
-			return
-		}
-		r.input = name
-		if !inv.out.emit(r) {
-			stopped = true
-			if inv.outLink != nil && !state.counting {
-				// The reader stopped; keep counting a while, without printing, for its fact.
-				state.counting = true
-				state.deadline = time.Now().Add(countAfter)
-			}
-		}
-	}
-	quietDone := false
-	feed(func(r record) bool {
-		line++
-		if state.counting && time.Now().After(state.deadline) {
-			return false
-		}
-		hit := p.matcher.match(r.text) != p.invert
-		if !hit {
-			if afterLeft > 0 && !p.count && !p.list && !p.listMissing && !p.quiet {
-				afterLeft--
-				c := r
-				c.text = prefix("-", line) + r.text
-				c.context = true
-				emit(c)
-				lastPrinted = line
-			} else if p.before > 0 {
-				pending = append(pending, r)
-				pendingLines = append(pendingLines, line)
-				if len(pending) > p.before {
-					pending, pendingLines = pending[1:], pendingLines[1:]
-				}
-			}
-			return true
-		}
-		matches++
-		if matches == 1 {
-			state.files++
-		}
-		state.matched = true
-		if p.quiet {
-			quietDone = true
-			return false
-		}
-		if p.list || p.listMissing {
-			return false
-		}
-		if p.count {
-			return p.maxCount < 0 || matches < p.maxCount
-		}
-		if p.maxCount >= 0 && matches > p.maxCount {
-			return false
-		}
-		if p.context && lastPrinted > 0 && len(pendingLines) > 0 && pendingLines[0] > lastPrinted+1 || p.context && lastPrinted > 0 && len(pendingLines) == 0 && line > lastPrinted+1 {
-			emit(record{text: "--", separator: true})
-		}
-		for i, c := range pending {
-			c.text = prefix("-", pendingLines[i]) + c.text
-			c.context = true
-			emit(c)
-		}
-		pending, pendingLines = nil, nil
-		if p.only {
-			for _, span := range p.matcher.matches(r.text) {
-				emit(record{text: prefix(":", line) + r.text[span[0]:span[1]]})
-			}
-		} else {
-			m := r
-			m.text = prefix(":", line) + r.text
-			m.match = p.context
-			if !p.context && m.origin != nil {
-				m.match = true
-			}
-			emit(m)
-		}
-		lastPrinted = line
-		afterLeft = p.after
-		return p.maxCount < 0 || matches < p.maxCount || afterLeft > 0
-	})
-	_ = quietDone
-	switch {
-	case p.count:
-		text := strconv.Itoa(matches)
-		if named {
-			text = name + ":" + text
-		}
-		emit(record{text: text})
-	case p.list && matches > 0:
-		emit(record{text: name})
-	case p.listMissing && matches == 0:
-		emit(record{text: name})
-	}
 }
 
 // --- rg
@@ -1150,7 +267,10 @@ type rgEvent struct {
 			Text string `json:"text"`
 		} `json:"path"`
 		LineNumber int `json:"line_number"`
-		Lines      struct {
+		// BinaryOffset is where ripgrep met the first NUL byte of a binary file.
+		BinaryOffset   *int64 `json:"binary_offset"`
+		AbsoluteOffset int64  `json:"absolute_offset"`
+		Lines          struct {
 			Text  string `json:"text"`
 			Bytes []byte `json:"bytes"`
 		} `json:"lines"`
@@ -1164,6 +284,12 @@ type rgEvent struct {
 		} `json:"stats"`
 	} `json:"data"`
 }
+
+// rgHeld is how many matches of a file wait for its end, and rgBuffer how far into a file ripgrep looks for a NUL byte before it prints any.
+const (
+	rgHeld   = 5000
+	rgBuffer = 64 << 10
+)
 
 // run runs ripgrep itself, so every match and every file it searches is ripgrep's own decision; its rows then take their origin from nib's
 // copy of each file.
@@ -1187,7 +313,7 @@ func (p *rgPlan) run(inv *invocation) int {
 			if !ok {
 				break
 			}
-			buffer.WriteString(r.text + "\n")
+			buffer.WriteString(r.bytes() + r.lineBreak())
 		}
 		cmd.Stdin = &buffer
 	}
@@ -1223,20 +349,16 @@ func (p *rgPlan) run(inv *invocation) int {
 			multiple = true
 		}
 	}
-	for scanner.Scan() {
-		var event rgEvent
-		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			continue
-		}
-		if event.Type != "match" && event.Type != "context" {
-			continue
-		}
-		path := event.Data.Path.Text
-		named := (multiple || p.withName) && !p.noName
+	names := func(path string) bool {
 		if path == "<stdin>" {
 			// ripgrep names its standard input only beside other files.
-			named = p.withName || len(p.operands) > 1 && !p.noName
+			return p.withName || len(p.operands) > 1 && !p.noName
 		}
+		return (multiple || p.withName) && !p.noName
+	}
+	show := func(event rgEvent) {
+		path := event.Data.Path.Text
+		named := names(path)
 		if !paths[path] {
 			paths[path] = true
 			order = append(order, path)
@@ -1249,7 +371,7 @@ func (p *rgPlan) run(inv *invocation) int {
 			}
 		}
 		if stopped || p.list || p.count {
-			continue
+			return
 		}
 		sep := ":"
 		if event.Type == "context" {
@@ -1283,13 +405,62 @@ func (p *rgPlan) run(inv *invocation) int {
 			if p.number {
 				prefix += strconv.Itoa(number) + sep
 			}
-			r := record{text: prefix + strings.ToValidUTF8(strings.TrimSuffix(text, "\r"), "\uFFFD"), match: event.Type == "match", context: event.Type == "context", input: path}
+			r := lineRecord(text, true).prefixed(prefix)
+			r.match, r.context, r.input = event.Type == "match", event.Type == "context", path
 			if s := source(path); !p.only && s != nil && s.View != nil {
 				r.origin = &origin{source: s, line: number}
 			}
 			if !inv.out.emit(r) {
 				stopped = true
 				break
+			}
+		}
+	}
+	// A file's first rows wait until ripgrep says whether it is binary, which its JSON tells only at the file's end.
+	var held []rgEvent
+	holds := true
+	release := func() {
+		for _, event := range held {
+			show(event)
+		}
+		held = nil
+	}
+	for scanner.Scan() {
+		var event rgEvent
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			continue
+		}
+		switch event.Type {
+		case "begin":
+			held, holds = nil, true
+		case "match", "context":
+			if held = append(held, event); !holds || len(held) == rgHeld {
+				holds = false
+				release()
+			}
+		case "end":
+			path := event.Data.Path.Text
+			offset := event.Data.BinaryOffset
+			if offset == nil || p.list || p.count {
+				release()
+				break
+			}
+			matched := counts[path] > 0 || slices.ContainsFunc(held, func(e rgEvent) bool { return e.Type == "match" })
+			note := "WARNING: stopped searching binary file after match"
+			if slices.Contains(p.operands, path) || path == "<stdin>" {
+				// Of a file it was given ripgrep shows what it found before it met the NUL byte, past its first buffer.
+				note = "binary file matches"
+				held = slices.DeleteFunc(held, func(e rgEvent) bool { return *offset < rgBuffer || e.Data.AbsoluteOffset >= *offset })
+			}
+			release()
+			if matched {
+				if note = fmt.Sprintf("%s (found \"\\0\" byte around offset %d)", note, *offset); names(path) {
+					note = path + ": " + note
+				}
+				if counts[path] == 0 {
+					total++
+				}
+				inv.out.emit(record{text: note, input: path})
 			}
 		}
 	}

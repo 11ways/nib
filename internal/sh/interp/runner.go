@@ -39,7 +39,8 @@ const (
 	// the select command or of the read command, when no variable name is specified
 	shellReplyVar = "REPLY"
 
-	fifoNamePrefix = "sh-interp-"
+	// FIFONamePrefix starts the name of each FIFO the interpreter makes in $TMPDIR for a process substitution.
+	FIFONamePrefix = "sh-interp-"
 )
 
 func (r *Runner) fillExpandConfig(ctx context.Context) {
@@ -100,7 +101,7 @@ func (r *Runner) fillExpandConfig(ctx context.Context) {
 			var path string
 			try := 0
 			for {
-				path = filepath.Join(r.tempDir, fifoNamePrefix+strconv.FormatUint(mathrand.Uint64(), 16))
+				path = filepath.Join(r.tempDir, FIFONamePrefix+strconv.FormatUint(mathrand.Uint64(), 16))
 				err := mkfifo(path, 0o666)
 				if err == nil {
 					break
@@ -1405,7 +1406,7 @@ func (r *Runner) open(ctx context.Context, path string, flags int, mode os.FileM
 	// need their own separate handler API matching Unix-like semantics.
 	dir, name := filepath.Split(path)
 	dir = strings.TrimSuffix(dir, "/")
-	if dir == r.tempDir && strings.HasPrefix(name, fifoNamePrefix) {
+	if dir == r.tempDir && strings.HasPrefix(name, FIFONamePrefix) {
 		return os.OpenFile(path, flags, mode)
 	}
 

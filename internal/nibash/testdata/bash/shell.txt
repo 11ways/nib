@@ -590,10 +590,8 @@ for ((i=0;i<3;i++)); do echo $i; false; done; echo end $?
 ###
 for ((i=0;i<3;i++)); do echo "try $i"; ls nofile 2>/dev/null; done; echo end
 ###
-# differs: nib's own commands read only regular files
 echo a > a.txt; grep a a.txt /dev/null; echo $?
 ###
-# differs: nib's own commands read only regular files
 echo a > a.txt; cat a.txt /dev/null; echo $?
 ###
 # differs: $(...) does not wait for what a job in it prints

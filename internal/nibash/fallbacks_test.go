@@ -15,7 +15,7 @@ func TestAFallbackIsLoggedByItsFormAndReasonWithoutItsData(t *testing.T) {
 	f := newFixture(t, map[string]string{"notes.txt": "secretword here\n"})
 	log := filepath.Join(t.TempDir(), "fallbacks.jsonl")
 	f.shell.FallingBack(log)
-	f.run("for i in 1 2 3; do grep -P secretword notes.txt; done")
+	f.run("for i in 1 2 3; do grep -P '\\bsecretword' notes.txt; done")
 	f.run("sed 's/secretword/other/m' notes.txt; grep --colour=always secretword notes.txt; grep -o 'x\\1' notes.txt")
 	f.run("printf '%(%Y)T|%s\\n' 0 secretword; printf '%d\\n' secretword; printf 'plain %s\\n' fine")
 	f.run("x=1; echo $x | wc -l")
@@ -37,11 +37,11 @@ func TestAFallbackIsLoggedByItsFormAndReasonWithoutItsData(t *testing.T) {
 		kind, form string
 		count      int
 	}{
-		"grep | option -P":             {fallback.Missing, "grep -P ... ...", 3},
-		"sed | the sed s flag m":       {fallback.Missing, "sed s/.../.../m ...", 1},
-		"grep | option --color=always": {fallback.Missing, "grep --colour=... ... ...", 1},
-		`grep | a backreference \1`:    {fallback.Missing, "grep -o ... ...", 1},
-		"printf | %(...)T":             {fallback.Missing, "printf %(...)T %s", 1},
+		"grep | a Perl pattern RE2 lacks":                               {fallback.Missing, "grep -P ... ...", 3},
+		"sed | the sed s flag m":                                        {fallback.Missing, "sed s/.../.../m ...", 1},
+		"grep | option --color=always":                                  {fallback.Missing, "grep --colour=... ... ...", 1},
+		`grep | a backreference \1`:                                     {fallback.Missing, "grep -o ... ...", 1},
+		"printf | %(...)T":                                              {fallback.Missing, "printf %(...)T %s", 1},
 		"printf | a %d operand bash reports as invalid or out of range": {fallback.Error, "printf %d", 1},
 	}
 	for key, w := range want {
