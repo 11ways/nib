@@ -112,6 +112,9 @@ type Runner struct {
 
 	// subshellEnd are the words of the command run as each subshell's statements end, for what a shell does as it exits; none run when empty.
 	subshellEnd []string
+
+	// pipeEnd is told of each end of a pipeline's pipe just before the shell closes it, when set.
+	pipeEnd func(ctx context.Context, end *os.File, writes bool)
 	// timeHandler runs around the statement of a time command; see [TimeHandler].
 	timeHandler TimeHandlerFunc
 	// funcSource and traceName are how functions and command names read as written; see [FuncSource] and [TraceName].
@@ -636,27 +639,19 @@ func AccessHandler(f AccessHandlerFunc) RunnerOption {
 	}
 }
 
-// StdIO configures an interpreter's standard input, standard output, and
-// standard error. If out or err are nil, they default to a writer that discards
-// the output.
-//
-// Note that providing a non-nil standard input other than [*os.File] will require
-// an [os.Pipe] and spawning a goroutine to copy into it,
-// as an [os.File] is the only way to share a reader with subprocesses.
-// This may cause the interpreter to consume the entire reader.
-// See [os/exec.Cmd.Stdin].
-//
-// When providing an [*os.File] as standard input, consider using an [os.Pipe]
-// as it has the best chance to support cancellable reads via [os.File.SetReadDeadline],
-// so that cancelling the runner's context can stop a blocked standard input read.
-//
-// On js/wasm, where there are no subprocesses nor OS pipes, any reader is used
-// directly, and read deadlines are not supported: cancelling the runner's
-// context cannot stop a blocked standard input read.
 // Umask is the mask the shell creates files with instead of the process's own.
 func Umask(mask int) RunnerOption {
 	return func(r *Runner) error {
 		r.umask = mask
+		return nil
+	}
+}
+
+// PipeEnd sets what is told as a stage of a pipeline ended, just before the shell closes its end of the pipe the stage wrote to, with writes, or
+// read from: also for a stage whose command never started.
+func PipeEnd(f func(ctx context.Context, end *os.File, writes bool)) RunnerOption {
+	return func(r *Runner) error {
+		r.pipeEnd = f
 		return nil
 	}
 }
@@ -699,6 +694,23 @@ func TraceName(f func(name string) string) RunnerOption {
 	}
 }
 
+// StdIO configures an interpreter's standard input, standard output, and
+// standard error. If out or err are nil, they default to a writer that discards
+// the output.
+//
+// Note that providing a non-nil standard input other than [*os.File] will require
+// an [os.Pipe] and spawning a goroutine to copy into it,
+// as an [os.File] is the only way to share a reader with subprocesses.
+// This may cause the interpreter to consume the entire reader.
+// See [os/exec.Cmd.Stdin].
+//
+// When providing an [*os.File] as standard input, consider using an [os.Pipe]
+// as it has the best chance to support cancellable reads via [os.File.SetReadDeadline],
+// so that cancelling the runner's context can stop a blocked standard input read.
+//
+// On js/wasm, where there are no subprocesses nor OS pipes, any reader is used
+// directly, and read deadlines are not supported: cancelling the runner's
+// context cannot stop a blocked standard input read.
 func StdIO(in io.Reader, out, err io.Writer) RunnerOption {
 	return func(r *Runner) error {
 		stdin, _err := newStdinFile(in)
@@ -1003,6 +1015,7 @@ func (r *Runner) Reset() {
 		accessHandler:  r.accessHandler,
 		umask:          r.umask,
 		subshellEnd:    r.subshellEnd,
+		pipeEnd:        r.pipeEnd,
 		timeHandler:    r.timeHandler,
 		funcSource:     r.funcSource,
 		traceName:      r.traceName,
@@ -1215,6 +1228,7 @@ func (r *Runner) subshell(background bool) *Runner {
 		files:       r.files,
 		umask:       r.umask,
 		subshellEnd: r.subshellEnd,
+		pipeEnd:     r.pipeEnd,
 		timeHandler: r.timeHandler,
 		funcSource:  r.funcSource,
 		traceName:   r.traceName,

@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -24,6 +25,12 @@ func Release(int) {}
 
 // SignalGroup sends sig to the process group pid leads.
 func SignalGroup(pid int, sig syscall.Signal) error { return syscall.Kill(-pid, sig) }
+
+// GroupLeft says whether processes of the group pid led still run now that nib reaped pid itself: a process there under pid is another one,
+// which the system gives the number only once the group is gone.
+func GroupLeft(pid int) bool {
+	return errors.Is(Signal(pid, 0), syscall.ESRCH) && !errors.Is(SignalGroup(pid, 0), syscall.ESRCH)
+}
 
 // Signal sends sig to one process.
 func Signal(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }

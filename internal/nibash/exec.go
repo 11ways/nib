@@ -51,7 +51,7 @@ func (sess *session) execMiddleware(next interp.ExecHandlerFunc) interp.ExecHand
 		}()
 		// A watched command's failure is recorded for the notes that close the call, with the first line of a standard error that went to
 		// /dev/null.
-		ctx, kept := keepDiscarded(ctx)
+		ctx, kept := c.keepDiscarded(ctx, args)
 		defer func() {
 			name := args[0]
 			if _, marked, ok := parseMarker(name); ok {
@@ -268,11 +268,8 @@ func (c *call) runNib(ctx context.Context, mode string, name string, args []stri
 	args = append([]string{name}, args[1:]...)
 	prepare := commands[name].prepare
 	p, err := prepare(name, args[1:])
-	because := fmt.Sprintf("an option nibash does not implement reached it through an expansion, inside a pipeline of nib's own commands; write the option literally, or the command as /usr/bin/%s", name)
 	if s, ok := p.(standIn); err == nil && ok {
-		if err = s.standIn(c, hc); err != nil {
-			because = fmt.Sprintf("%v, and inside a pipeline of nib's own commands the system program cannot stand in; write the command as /usr/bin/%s", err, name)
-		}
+		err = s.standIn(c, hc)
 	}
 	if err != nil {
 		if !errors.Is(err, errForeign) {
@@ -282,33 +279,14 @@ func (c *call) runNib(ctx context.Context, mode string, name string, args []stri
 			}
 			c.fellBack(name, kind, fallbackReason(err), fallbackForm(name, args[1:]))
 		}
-		// An option the command line or an expansion gave it that nib's own lacks. With no other nib command reading or writing its records,
-		// the system program runs, as it would have, and says so when its output reaches the model; joined to one, it cannot stand in, so the
-		// command says why. Bytes a nib reader takes in band are such a program's to write.
-		out, isFile := hc.Stdout.(*os.File)
-		if mode != fromLink && mode != fromBand && (band || !(isFile && c.links.get(out) != nil)) {
-			return c.runProgram(ctx, args, func() { c.ranAsSystem(name, err, hc.Dir, args[1:]) })
-		}
-		fmt.Fprintf(stderrOf(ctx), "%s: %s\n", name, because)
-		// The stages it was joined to must still see it end, or they would wait for it.
-		if isFile && !band {
-			if l := c.links.get(out); l != nil {
-				close(l.records)
-			}
-		}
-		if in, isFile := hc.Stdin.(*os.File); isFile && mode == fromLink {
-			if l := c.links.get(in); l != nil {
-				(&input{link: l}).stop()
-			}
-		}
-		return interp.ExitStatus(2)
+		return c.standsIn(ctx, mode == fromLink, band, args, func() { c.ranAsSystem(name, err, hc.Dir, args[1:]) })
 	}
 	inv := &invocation{ctx: ctx, call: c, name: name, dir: hc.Dir, stderr: stderrOf(ctx)}
 	inv.out = &output{ctx: ctx, model: model}
 	inv.in = &input{}
 	if file, ok := hc.Stdin.(*os.File); ok && file != nil {
 		if mode == fromLink {
-			inv.in.link = c.links.get(file)
+			inv.in.link = c.links.reads(file)
 			inv.inLink = inv.in.link
 		} else {
 			inv.in.reader = bufio.NewReaderSize(flushingReader{inv.out, file}, 1<<16)
@@ -324,7 +302,7 @@ func (c *call) runNib(ctx context.Context, mode string, name string, args []stri
 	case *os.File:
 		if band {
 			inv.out.rows = c.band()
-		} else if l := c.links.get(out); l != nil {
+		} else if l := c.links.writes(out); l != nil {
 			inv.out.link = l
 			inv.outLink = l
 		}
@@ -365,6 +343,41 @@ func (c *call) runNib(ctx context.Context, mode string, name string, args []stri
 	}
 	return nil
 }
+
+// standsIn runs the system program for a nib command that an option or an expansion gave it asks more of than nib's own does. Joined to
+// other nib commands, which pass records past the pipe, it reads theirs as the bytes they stand for, and what it prints becomes records; bytes
+// a nib reader takes in band (band) are such a program's to write.
+func (c *call) standsIn(ctx context.Context, linked, band bool, args []string, printed func()) error {
+	hc := interp.HandlerCtx(ctx)
+	stdout, stderr := hc.Stdout, stderrOf(ctx)
+	if in, ok := hc.Stdin.(*os.File); ok && linked {
+		if l := c.links.reads(in); l != nil {
+			reader, err := bytesOf(l)
+			if err != nil {
+				return err
+			}
+			defer reader.Close()
+			ctx = context.WithValue(ctx, stdinKey{}, reader)
+		}
+	}
+	if out, ok := stdout.(*os.File); ok && !band {
+		if l := c.links.writes(out); l != nil {
+			writer, ended, err := linkWriter(ctx, l)
+			if err != nil {
+				return err
+			}
+			defer ended()
+			if stderr == stdout {
+				stderr = writer
+			}
+			stdout = writer
+		}
+	}
+	return c.runProgramTo(ctx, args, stdout, stderr, printed)
+}
+
+// stdinKey is the context key of a program's standard input when it is not the shell's.
+type stdinKey struct{}
 
 // band is the call's in-band carrier of rows, made when a command first needs it.
 func (c *call) band() *rowBand {
@@ -452,7 +465,9 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	}
 	cmd.Dir = hc.Dir
 	platform.Prepare(cmd)
-	if hc.Stdin != nil {
+	if stdin, ok := ctx.Value(stdinKey{}).(*os.File); ok {
+		cmd.Stdin = stdin
+	} else if hc.Stdin != nil {
 		cmd.Stdin = hc.Stdin
 	}
 	// kept counts the reading of a kept standard error, whose first line only a failure needs, so a success does not wait for it.
@@ -463,7 +478,7 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	// without the wait waiting for it.
 	attach := func(w io.Writer, printed func()) (io.Writer, error) {
 		switch w.(type) {
-		case *sink, *keptStderr:
+		case *sink, *keptStderr, *jobOutput:
 		case *strings.Builder:
 			// A command substitution's text, which the interpreter holds in memory.
 			held = &boundedWriter{w: w}
@@ -480,10 +495,15 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		if _, ok := w.(*keptStderr); ok {
 			group = &kept
 		}
+		release := func() {}
+		if job := c.ownJob(); job != nil {
+			release = job.reading(reader)
+		}
 		group.Add(1)
 		go func() {
 			defer group.Done()
 			defer reader.Close()
+			defer release()
 			buffer := make([]byte, 64*1024)
 			for {
 				n, err := reader.Read(buffer)
@@ -715,7 +735,7 @@ func absolute(dir, path string) string {
 
 // allowedPath checks a path the shell touches against the sandbox; device files and process substitution's FIFOs pass.
 func (c *call) allowedPath(path string) error {
-	if !c.tools.Sandbox || strings.HasPrefix(path, "/dev/") || strings.HasPrefix(path, "/proc/self/fd/") {
+	if !c.tools.Sandbox || isDevice(path) {
 		return nil
 	}
 	refused, err := c.tools.Refused(path)
@@ -733,11 +753,8 @@ func (sess *session) openHandler(ctx context.Context, path string, flag int, per
 	c := callOf(ctx)
 	if c != nil {
 		// A redirect alone runs no command, so a halted call refuses the file itself, which ends the interpreter.
-		if h := c.haltReaching(ctx); h != nil {
-			if c.inShell(ctx) {
-				c.markExited()
-			}
-			return nil, h
+		if err := c.refusesFile(ctx); err != nil {
+			return nil, err
 		}
 		full := absolute(interp.HandlerCtx(ctx).Dir, path)
 		if err := c.allowedPath(full); err != nil {
@@ -747,8 +764,58 @@ func (sess *session) openHandler(ctx context.Context, path string, flag int, per
 			_, err := os.Lstat(full)
 			c.wrote(full, err == nil)
 		}
+		if info, err := os.Stat(full); err == nil && info.Mode()&fs.ModeNamedPipe != 0 && flag&os.O_RDWR == 0 {
+			return c.openFIFO(ctx, full, flag, perm)
+		}
 	}
 	return interp.DefaultOpenHandler()(ctx, path, flag, perm)
+}
+
+// refusesFile is the halt that ends the interpreter ctx's file is opened in, nil when none does.
+func (c *call) refusesFile(ctx context.Context) error {
+	h := c.haltReaching(ctx)
+	if h == nil {
+		return nil
+	}
+	if c.inShell(ctx) {
+		c.markExited()
+	}
+	return h
+}
+
+// openFIFO opens an end of a named pipe, which waits until something opens the other, but no longer than the call or job runs: one that ends
+// first opens the other end itself for a moment, which lets the open go.
+func (c *call) openFIFO(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
+	type opened struct {
+		file *os.File
+		err  error
+	}
+	done := make(chan opened, 1)
+	go func() {
+		file, err := os.OpenFile(path, flag, perm)
+		done <- opened{file, err}
+	}()
+	var err error
+	select {
+	case o := <-done:
+		if o.err != nil {
+			return nil, o.err
+		}
+		return o.file, nil
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-c.stopping():
+		if err = c.refusesFile(ctx); err == nil {
+			err = errHalted
+		}
+	}
+	if both, err := os.OpenFile(path, os.O_RDWR|platform.NonBlock, 0); err == nil {
+		defer both.Close()
+		if o := <-done; o.file != nil {
+			o.file.Close()
+		}
+	}
+	return nil, err
 }
 
 func (sess *session) statHandler(ctx context.Context, name string, followSymlinks bool) (fs.FileInfo, error) {

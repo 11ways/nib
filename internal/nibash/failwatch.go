@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -456,8 +457,15 @@ func (k *keptStderr) line() string {
 
 type keptKey struct{}
 
-// keepDiscarded gives a command whose standard error is /dev/null a keptStderr in its place, through ctx; nil for any other.
-func keepDiscarded(ctx context.Context) (context.Context, *keptStderr) {
+// detaching are the programs that start one to run past its caller, which a pipe of nib's in place of /dev/null would end with nib.
+var detaching = []string{"setsid", "nohup", "daemonize", "start-stop-daemon", "systemd-run"}
+
+// keepDiscarded gives a command whose standard error is /dev/null a keptStderr in its place, through ctx; nil for any other, and for one that
+// may outlive nib: a job's, or one a program that detaches starts.
+func (c *call) keepDiscarded(ctx context.Context, args []string) (context.Context, *keptStderr) {
+	if c.ownJob() != nil || slices.Contains(detaching, filepath.Base(args[0])) {
+		return ctx, nil
+	}
 	if file, ok := interp.HandlerCtx(ctx).Stderr.(*os.File); !ok || file == nil || file.Name() != os.DevNull {
 		return ctx, nil
 	}

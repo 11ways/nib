@@ -163,6 +163,15 @@ func (c *call) killOne(ctx context.Context, word string, sig syscall.Signal, id 
 	if err != nil {
 		return fmt.Errorf("(%d) - %s", pid, errorText(err))
 	}
+	if platform.Ends(sig) {
+		for _, j := range c.session.jobs.all() {
+			if j.child(max(pid, -pid)) != nil {
+				j.mu.Lock()
+				j.ending = true
+				j.mu.Unlock()
+			}
+		}
+	}
 	return nil
 }
 

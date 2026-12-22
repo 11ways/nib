@@ -2,8 +2,12 @@ package nibash
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -153,4 +157,76 @@ func TestAWaitThatRunsOutNamesItsJobsAndGoesOnAsNoJob(t *testing.T) {
 		t.Errorf("a cancelled wait: %q, %v", result.Text, err)
 	}
 	expect(t, f.run("kill %1 %2"), "(no output)")
+}
+
+func TestALogThatIsFullKeepsTheOutputsEnd(t *testing.T) {
+	was := logLimit
+	logLimit = 1000
+	t.Cleanup(func() { logLimit = was })
+	f := newFixture(t, nil)
+	f.quiet("(seq 1 200000; echo BUILD FAILED) & wait $!")
+	data, err := os.ReadFile(f.jobLog(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.HasSuffix(text, "\n200000\nBUILD FAILED\n") || !strings.HasPrefix(text, "1\n2\n") || len(text) > logTail+2000 {
+		t.Fatalf("%d bytes, ending %q", len(text), text[max(len(text)-40, 0):])
+	}
+	middle := regexp.MustCompile(`\n\[nibash: the log is full at 1,000 bytes; the output's last lines follow once it ends\]\n\[nibash: ([\d,]+) bytes left out here\]\n(\d+)\n(\d+)\n`).FindStringSubmatch(text)
+	if middle == nil {
+		t.Fatalf("no mark where the log leaves output out: %.1200q", text)
+	}
+	first, _ := strconv.Atoi(middle[2])
+	if second, _ := strconv.Atoi(middle[3]); second != first+1 {
+		t.Errorf("the end begins in the middle of a line: %q", middle[0])
+	}
+}
+
+// disownHelper marks the run of the test binary that stands for a nib whose session ends while a disowned job runs.
+const disownHelper = "NIB_DISOWN_HELPER"
+
+func TestADisownedProgramAndItsLogOutliveNib(t *testing.T) {
+	if directory := os.Getenv(disownHelper); directory != "" {
+		f := newFixture(t, nil)
+		f.run("sh -c 'for i in 1 2 3 4 5 6 7 8; do echo line $i; echo error $i >&2; sleep 0.1; done; echo last; touch " + directory + "/ended' & disown; sleep 0.15")
+		f.run("setsid sh -c 'sleep 0.5; echo gone >&2; touch " + directory + "/detached' >/dev/null 2>/dev/null & disown; sleep 0.1")
+		fmt.Printf("log=%s\n", f.jobLog(1))
+		f.shell.Close("session")
+		// As main ends the process: nothing of nib's reads on.
+		os.Exit(0)
+	}
+	directory := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestADisownedProgramAndItsLogOutliveNib$", "-test.count=1")
+	cmd.Env = append(os.Environ(), disownHelper+"="+directory)
+	out, err := cmd.Output()
+	_, log, found := strings.Cut(string(out), "log=")
+	log, _, _ = strings.Cut(log, "\n")
+	if err != nil || !found {
+		t.Fatalf("the run that ends early: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = os.Remove(log) })
+	for range 300 {
+		if data, _ := os.ReadFile(log); strings.HasSuffix(string(data), "last\n") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	data, _ := os.ReadFile(log)
+	for i := 1; i <= 8; i++ {
+		if strings.Count(string(data), fmt.Sprintf("line %d\n", i)) != 1 || strings.Count(string(data), fmt.Sprintf("error %d\n", i)) != 1 {
+			t.Fatalf("the log of the job that ran on: %q", data)
+		}
+	}
+	for _, name := range []string{"ended", "detached"} {
+		for range 200 {
+			if _, err = os.Stat(filepath.Join(directory, name)); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err != nil {
+			t.Errorf("a program did not run to its end past nib's: %v", err)
+		}
+	}
 }

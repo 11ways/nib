@@ -657,9 +657,15 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 				r2.leave(ctx)
 				r2.closeKept()
 				r2.exit.exiting = false // subshells don't exit the parent shell
+				if r.pipeEnd != nil {
+					r.pipeEnd(ctx, pw, true)
+				}
 				pw.Close()
 			})
 			r.stmt(ctx, cm.Y)
+			if r.pipeEnd != nil {
+				r.pipeEnd(ctx, pr, false)
+			}
 			pr.Close()
 			wg.Wait()
 			r.stdin = oldIn

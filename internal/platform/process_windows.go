@@ -69,6 +69,9 @@ func ending(sig syscall.Signal) error {
 	return fmt.Errorf("signal %d is not supported on Windows", int(sig))
 }
 
+// GroupLeft is false: the job object that held what pid started was released as pid ended, and its number alone names nothing of nib's.
+func GroupLeft(int) bool { return false }
+
 // SignalGroup ends the job object pid's program is in, with the exit status a shell gives a process sig ended (128 plus its number); signal 0
 // only checks that pid runs.
 func SignalGroup(pid int, sig syscall.Signal) error {

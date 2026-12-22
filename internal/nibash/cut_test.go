@@ -47,18 +47,14 @@ func TestCutFormsNibsOwnLacksRunTheSystemProgram(t *testing.T) {
 	}
 }
 
-// TestACutThatCountsInAnUnknownWayRunsItselfAloneAndSaysWhyInAPipeline gives cut's probe an answer it cannot read: alone, the system cut runs;
-// fed by another nib command, it cannot stand in, and the message names that cause rather than an expansion.
-func TestACutThatCountsInAnUnknownWayRunsItselfAloneAndSaysWhyInAPipeline(t *testing.T) {
+// TestACutThatCountsInAnUnknownWayRunsItself gives cut's probe an answer it cannot read: the system cut runs, also fed by another nib command.
+func TestACutThatCountsInAnUnknownWayRunsItself(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": "abcdef\n"})
-	odd := `mkdir -p bin; printf '#!/bin/sh\necho odd\n' > bin/cut; chmod +x bin/cut; export PATH="$PWD/bin:$PATH"; `
-	if out := f.run(odd + "cut -c1-2 a.txt"); !strings.HasPrefix(out, "odd\n") || !strings.Contains(out, "[cut ran as the system program") {
+	odd := `mkdir -p bin; printf '#!/bin/sh\ncat\necho odd\n' > bin/cut; chmod +x bin/cut; export PATH="$PWD/bin:$PATH"; `
+	if out := f.run(odd + "cut -c1-2 a.txt < /dev/null"); !strings.HasPrefix(out, "odd\n") || !strings.Contains(out, "[cut ran as the system program") {
 		t.Fatalf("alone, got %s", out)
 	}
-	out := f.run(odd + "sed -n 1p a.txt | cut -c1-2")
-	if !strings.Contains(out, "cut: the system cut counts in a way nib's own does not know, and inside a pipeline") || strings.Contains(out, "expansion") {
-		t.Fatalf("in a pipeline, got %s", out)
-	}
+	expect(t, f.run(odd+"sed -n 1p a.txt | cut -c1-2"), "abcdef\nodd")
 }
 
 // shownLines reads nibash output back into the lines it shows: a row's text, the stretches a cut row shows joined, a plain line as it is;
@@ -136,14 +132,14 @@ func TestNibCommandsInACompoundCommandSendTheirRowsThroughThePipeToANibReader(t 
 		t.Fatalf("edit from a row that came through the pipe: %v", err)
 	}
 	// A form only running it rules out runs the system program into the same reader.
-	expect(t, f.run(`s='s/one/ONE/p'; { sed -n "$s" a.txt; sed -n 5p a.txt; } | cut -c1-3`), fmt.Sprintf("ONE\n[a.txt#%s]\n[line 5, chars 1-3 of 4]|fiv", tagOf(t, f.run("sed -n 5p a.txt"))))
+	expect(t, f.run(`s='s/one/ONE/w/dev/stdout'; { sed -n "$s" a.txt; sed -n 5p a.txt; } | cut -c1-3`), fmt.Sprintf("ONE\n[a.txt#%s]\n[line 5, chars 1-3 of 4]|fiv", tagOf(t, f.run("sed -n 5p a.txt"))))
 }
 
 func TestARangeOnlyAnExpansionGivesIsDecidedWhenTheCommandRuns(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": numbers})
 	out := f.run(`r=2,3; sed -n "${r}p" a.txt`)
 	expect(t, out, fmt.Sprintf("[a.txt#%s]\n2:two needle\n3:three", tagOf(t, out)))
-	expect(t, f.run(`r=s/one/ONE/p; sed -n "$r" a.txt`), "ONE\n[sed ran as the system program: nib's own does not implement this form of it, so its lines are plain output, not edit anchors]")
+	expect(t, f.run(`r=s/one/ONE/w/dev/stdout; sed -n "$r" a.txt`), "ONE\n[sed ran as the system program: nib's own does not implement this form of it, so its lines are plain output, not edit anchors]")
 }
 
 func TestRowsPipedIntoARealProgramAreNotedOncePerAgent(t *testing.T) {

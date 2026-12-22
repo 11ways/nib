@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,8 +31,10 @@ type job struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	mu      sync.Mutex
-	groups  map[int]bool
-	exit    int
+	// groups are the process groups of the job's programs, true while the program that leads one runs; one whose leader ended stays as long
+	// as what the program left behind may run.
+	groups map[int]bool
+	exit   int
 	// reported is whether the job's end was told, by a call's report, a wait or a push; waiters counts the waits on it now. The table's
 	// lock guards both.
 	reported bool
@@ -45,6 +48,8 @@ type job struct {
 	started, ended time.Time
 	// killed is the last signal kill sent that ends a process; a process the job starts after it gets it at once.
 	killed syscall.Signal
+	// ending is set once kill sent one of the job's programs, by its pid, a signal that ends a process, after which the job may end at once.
+	ending bool
 	// call is the call that runs the job's command: a statement's own, or the call that went on as the job.
 	call *call
 	// programs are the programs the job started, in order, the last programsKept of them, for wait PID and jobs -l.
@@ -53,6 +58,47 @@ type job struct {
 	// which leaves it in the table but running past the session's end, as bash's sends it no SIGHUP when it exits. The table's lock guards
 	// both.
 	disowned, kept bool
+	// readers are the pipes nib reads the output of the job's running programs from, for what goes on reading them past nib's own end.
+	readers map[*os.File]bool
+}
+
+// reading notes a pipe nib reads a program of the job through, until what it returns is called.
+func (j *job) reading(pipe *os.File) (done func()) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.readers == nil {
+		j.readers = map[*os.File]bool{}
+	}
+	j.readers[pipe] = true
+	return func() {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		delete(j.readers, pipe)
+	}
+}
+
+// handOver has cat go on writing what the job's programs print to its log once nib is gone, whose end would otherwise end a program at its
+// next line with SIGPIPE; without cat, on Windows, nothing does.
+func (j *job) handOver() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cat, err := exec.LookPath("cat")
+	if err != nil || len(j.readers) == 0 {
+		return
+	}
+	log, err := os.OpenFile(j.log, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return
+	}
+	defer log.Close()
+	for reader := range j.readers {
+		cmd := exec.Command(cat)
+		cmd.Stdin, cmd.Stdout = reader, log
+		platform.Prepare(cmd)
+		if cmd.Start() == nil {
+			go func() { _ = cmd.Wait() }()
+		}
+	}
 }
 
 // child is a program a job started: its process group, which its pid leads, and once done is closed its exit status.
@@ -86,6 +132,17 @@ func (j *job) childEnded(pgid, status int) {
 		if p.pgid == pgid && !isClosed(p.done) {
 			p.status = status
 			close(p.done)
+		}
+	}
+	j.groups[pgid] = false
+	j.dropGone()
+}
+
+// dropGone forgets the groups nothing runs in any more, whose numbers the system may give to processes that are none of nib's; mu is held.
+func (j *job) dropGone() {
+	for pgid, led := range j.groups {
+		if !led && !platform.GroupLeft(pgid) {
+			delete(j.groups, pgid)
 		}
 	}
 }
@@ -176,6 +233,7 @@ func (j *job) signal(sig syscall.Signal) {
 // stopped program holds the signal until it continues; where the OS does not tell what is stopped, to each, which a running one ignores.
 func (j *job) sendGroups(sig syscall.Signal) {
 	j.mu.Lock()
+	j.dropGone()
 	groups := make([]int, 0, len(j.groups))
 	for pgid := range j.groups {
 		groups = append(groups, pgid)
@@ -353,24 +411,35 @@ func (t *jobTable) tell(j *job) {
 // errHalted is the error of a wait its call's halt stopped.
 var errHalted = errors.New("halted")
 
-// killAll ends every running job and its shell, as the connection ends, but those disown let run past it.
+// killAll ends every running job and its shell, as the connection ends, but those disown let run past it, whose output goes on to their logs.
 func (t *jobTable) killAll() {
 	for _, j := range t.all() {
 		t.mu.Lock()
 		spared := j.disowned || j.kept
 		t.mu.Unlock()
-		if j.running() && !spared {
+		switch {
+		case !j.running():
+		case spared:
+			j.handOver()
+		default:
 			j.signal(syscall.SIGKILL)
 			j.cancel()
 		}
 	}
 }
 
-// cappedWriter writes to a log until it holds logLimit bytes, then drops the rest; without a file it drops everything.
+// logTail is how much of the end of an output longer than logLimit its log keeps after the start.
+const logTail = 256 << 10
+
+// cappedWriter writes to a log until it holds logLimit bytes, then says so there and keeps the last logTail bytes of the rest, which close
+// adds with how much is left out before them; without a file it drops everything.
 type cappedWriter struct {
 	mu      sync.Mutex
 	file    *os.File
 	written int
+	// dropped counts the bytes past logLimit, and tail holds the last of them, up to twice logTail.
+	dropped int
+	tail    []byte
 	// newlines counts the line breaks written, and open is true while what was written does not end in one.
 	newlines int
 	open     bool
@@ -379,16 +448,46 @@ type cappedWriter struct {
 func (w *cappedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if room := logLimit - w.written; room > 0 && w.file != nil && len(p) > 0 {
-		n, err := w.file.Write(p[:min(len(p), room)])
-		w.written += n
-		w.newlines += bytes.Count(p[:n], []byte("\n"))
-		w.open = n > 0 && p[n-1] != '\n' || n == 0 && w.open
-		if err != nil {
-			return n, err
+	if w.file == nil {
+		return len(p), nil
+	}
+	kept := min(len(p), max(logLimit-w.written, 0))
+	if n, err := w.put(p[:kept]); err != nil {
+		return n, err
+	}
+	if rest := p[kept:]; len(rest) > 0 {
+		if w.dropped == 0 {
+			if _, err := w.put(fmt.Appendf(w.fresh(), "[nibash: the log is full at %s; the output's last lines follow once it ends]\n", megabytes(logLimit))); err != nil {
+				return 0, err
+			}
+		}
+		w.dropped += len(rest)
+		w.tail = append(w.tail, rest[max(len(rest)-logTail, 0):]...)
+		if len(w.tail) > 2*logTail {
+			w.tail = append(w.tail[:0], w.tail[len(w.tail)-logTail:]...)
 		}
 	}
 	return len(p), nil
+}
+
+// put writes p to the file whatever it holds.
+func (w *cappedWriter) put(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := w.file.Write(p)
+	w.written += n
+	w.newlines += bytes.Count(p[:n], []byte("\n"))
+	w.open = n > 0 && p[n-1] != '\n' || n == 0 && w.open
+	return n, err
+}
+
+// fresh is the line break a line of nib's own needs before it.
+func (w *cappedWriter) fresh() []byte {
+	if w.open {
+		return []byte("\n")
+	}
+	return nil
 }
 
 // lines counts the lines written, a last one without its line break included.
@@ -402,9 +501,23 @@ func (w *cappedWriter) lines() int {
 }
 
 func (w *cappedWriter) close() {
-	if w.file != nil {
-		w.file.Close()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return
 	}
+	if w.dropped > 0 {
+		tail := w.tail[max(len(w.tail)-logTail, 0):]
+		if left := w.dropped - len(tail); left > 0 {
+			// From a whole line on, when there is one.
+			if at := bytes.IndexByte(tail, '\n'); at >= 0 && at < len(tail)-1 {
+				left, tail = left+at+1, tail[at+1:]
+			}
+			_, _ = w.put(fmt.Appendf(nil, "[nibash: %s bytes left out here]\n", thousands(left)))
+		}
+		_, _ = w.put(tail)
+	}
+	w.file.Close()
 }
 
 // open adds a new job that began at started, ended through cancel, with a new log for its output; finish ends it.
@@ -413,7 +526,7 @@ func (t *jobTable) open(logs *logDirectory, command string, cancel context.Cance
 	if err != nil {
 		return nil, nil, err
 	}
-	logFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	logFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -615,7 +728,7 @@ func (c *call) jobsRunningOn() []string {
 			continue
 		}
 		j.mu.Lock()
-		killed := j.killed != 0
+		killed := j.killed != 0 || j.ending
 		j.mu.Unlock()
 		if killed {
 			select {

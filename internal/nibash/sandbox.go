@@ -1,51 +1,33 @@
 package nibash
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// sandboxed wraps a real program in bwrap: the system read-only, an empty home except the toolchain directories on PATH and those in
-// NIB_SANDBOX_BIND, the workspace roots writable, a private /tmp and, unless NIB_SANDBOX_NETWORK=1, no network. through is set when argv runs
-// the program through nib's own binary (ignoringArgv), which the sandbox then holds too.
+// sandboxed wraps a real program in bwrap (see Confined), with the logs of nib's it is given, which are in a folder the sandbox hides, readable.
+// through is set when argv runs the program through nib's own binary (ignoringArgv), which the sandbox then holds too.
 func (c *call) sandboxed(dir string, argv []string, through bool) ([]string, error) {
-	bwrap, err := exec.LookPath("bwrap")
-	if err != nil {
-		return nil, errors.New("the sandbox runs programs in bwrap, which is not installed")
-	}
-	roots, err := c.tools.WorkspaceRoots()
-	if err != nil {
-		return nil, err
-	}
-	home, _ := os.UserHomeDir()
-	args := []string{bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
-	if home != "" && home != "/" {
-		args = append(args, "--tmpfs", home)
-		var keep []string
-		for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
-			if strings.HasPrefix(entry, home+string(filepath.Separator)) {
-				keep = append(keep, entry)
-			}
-		}
-		keep = append(keep, filepath.SplitList(os.Getenv("NIB_SANDBOX_BIND"))...)
-		for _, path := range keep {
-			if info, err := os.Stat(path); err == nil && info.IsDir() {
-				args = append(args, "--ro-bind", path, path)
+	var visible []string
+	for _, arg := range argv[1:] {
+		if strings.HasPrefix(arg, c.logs.path+string(filepath.Separator)) && filepath.Clean(arg) == arg {
+			if info, err := os.Lstat(arg); err == nil && info.Mode().IsRegular() {
+				visible = append(visible, arg)
 			}
 		}
 	}
-	for _, root := range roots {
-		args = append(args, "--bind", root, root)
+	args, err := c.tools.Confined(dir, argv, false, visible...)
+	if err != nil || !through {
+		return args, err
 	}
-	if os.Getenv("NIB_SANDBOX_NETWORK") != "1" {
-		args = append(args, "--unshare-net")
-	}
-	if through {
-		args = append(args, "--ro-bind", argv[0], argv[0])
-	}
-	args = append(args, "--die-with-parent", "--chdir", dir, "--")
-	return append(args, argv...), nil
+	return slices.Insert(args, slices.Index(args, "--unsetenv"), "--ro-bind", argv[0], argv[0]), nil
+}
+
+// devices are the files of /dev the shell opens in the sandbox: the others, as those in /dev/shm, are the system's.
+var devices = []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
+
+func isDevice(path string) bool {
+	return slices.Contains(devices, path) || strings.HasPrefix(path, "/dev/fd/") || strings.HasPrefix(path, "/proc/self/fd/")
 }

@@ -60,12 +60,13 @@ type gitOptions struct {
 var gitSubcommands = map[string]gitOptions{
 	"status": {
 		flags:    []string{"-s", "--short", "-b", "--branch", "--porcelain", "--long", "-u", "-u*", "--untracked-files", "--ignored", "--no-renames", "--renames", "--ahead-behind", "--no-ahead-behind", "--show-stash"},
-		attached: []string{"--porcelain=v1", "--untracked-files=", "--ignored="},
+		attached: []string{"--porcelain=", "--untracked-files=", "--ignored="},
 	},
 	"add": {flags: []string{"-v", "--verbose", "-A", "--all", "-u", "--update", "-n", "--dry-run", "-f", "--force", "-N", "--intent-to-add", "--no-all", "--ignore-removal", "--ignore-errors"}},
 	"rm":  {flags: []string{"-r", "-f", "--force", "--cached", "-n", "--dry-run", "-q", "--quiet", "--ignore-unmatch"}},
 	"ls-files": {
-		flags:    []string{"-c", "--cached", "-m", "--modified", "-o", "--others", "-d", "--deleted", "-i", "--ignored", "--exclude-standard", "--full-name", "--directory", "--no-empty-directory", "--error-unmatch"},
+		flags: []string{"-c", "--cached", "-m", "--modified", "-o", "--others", "-d", "--deleted", "-i", "--ignored", "--exclude-standard", "--full-name", "--directory", "--no-empty-directory", "--error-unmatch",
+			"-s", "--stage", "-u", "--unmerged", "-t", "-v"},
 		attached: []string{"--exclude=", "--exclude-from=", "--exclude-per-directory="},
 	},
 	"diff": diffOptions,
@@ -110,10 +111,19 @@ var diffOptions = gitOptions{
 		"--staged", "--no-renames", "-M", "-M*", "--find-renames", "-w", "--ignore-all-space", "-b", "--ignore-space-change", "--ignore-blank-lines",
 		"--minimal", "--patience", "--histogram", "--no-color", "--no-ext-diff", "--relative", "--no-prefix", "--oneline", "--abbrev-commit",
 		"--no-merges", "--merges", "--first-parent", "--reverse", "--all", "--graph", "--decorate", "--no-decorate", "--full-diff", "--follow",
-		"-R", "--text", "-a", "-U*", "-n*", "-[0-9]*"},
+		"-R", "--text", "-a", "-U*", "-n*", "-[0-9]*", "--check", "--exit-code", "--quiet", "-s", "--no-patch", "--no-index", "-W", "--function-context",
+		"--ignore-space-at-eol", "--ignore-cr-at-eol", "--ignore-submodules", "-C", "-C*", "--find-copies", "--find-copies-harder", "--full-index",
+		"--textconv", "--no-textconv", "-S*", "-G*", "-L*", "--pickaxe-all", "--pickaxe-regex", "-i", "--regexp-ignore-case", "-E", "--extended-regexp",
+		"-F", "--fixed-strings", "--perl-regexp", "--invert-grep", "--all-match", "--not", "--branches", "--remotes", "--tags", "--left-right",
+		"--left-only", "--right-only", "--cherry", "--cherry-pick", "--cherry-mark", "--topo-order", "--date-order", "--author-date-order", "--source",
+		"--simplify-by-decoration", "--boundary", "--ancestry-path", "-g", "--walk-reflogs", "--notes", "--no-notes", "--no-expand-tabs"},
 	attached: []string{"--stat=", "--unified=", "--format=", "--pretty=", "--date=", "--since=", "--until=", "--after=", "--before=", "--author=",
-		"--committer=", "--grep=", "--max-count=", "--find-renames=", "--diff-filter=", "--color=never", "--diff-algorithm=", "--abbrev="},
-	separate: []string{"-n"},
+		"--committer=", "--grep=", "--max-count=", "--find-renames=", "--diff-filter=", "--color=never", "--diff-algorithm=", "--abbrev=",
+		"--stat-count=", "--stat-width=", "--stat-name-width=", "--stat-graph-width=", "--skip=", "--branches=", "--remotes=", "--tags=", "--glob=",
+		"--exclude=", "--decorate=", "--ignore-submodules=", "--inter-hunk-context=", "--submodule=", "--ws-error-highlight=", "--min-parents=",
+		"--max-parents=", "--ancestry-path="},
+	separate: []string{"-n", "-S", "-G", "-L", "--since", "--until", "--after", "--before", "--author", "--committer", "--grep", "--max-count", "--skip",
+		"--date", "--diff-filter"},
 }
 
 func prepareGit(_ string, args []string) (plan, error) {
@@ -147,6 +157,8 @@ subcommand:
 		return nil, errForeign
 	}
 	verbose, shapes, sized, formatted, resumed := false, false, false, false, false
+	// bare is set for output with neither a diff nor a list of files, and columns for a status in lines nib reads no path from.
+	bare, columns := false, false
 	onto := ""
 	var operands []string
 	rest := args[i+1:]
@@ -187,8 +199,11 @@ subcommand:
 			ok = strings.Trim(a[1:], "rfnq") == ""
 			name = a
 		}
+		if !ok && p.subcommand == "status" && statusBundle.MatchString(a) {
+			ok, name = true, a
+		}
 		if !ok {
-			return nil, unsupported("git " + p.subcommand + " option " + optionName(a))
+			return nil, unsupported("git " + p.subcommand + " option " + shortOption(a))
 		}
 		if spec.takesNext(name) {
 			if k+1 >= len(rest) {
@@ -219,6 +234,18 @@ subcommand:
 			shapes, p.diffs = true, true
 		case "--oneline", "--graph":
 			formatted = true
+		case "--check", "-s", "--no-patch":
+			bare = p.subcommand != "ls-files"
+		case "--quiet":
+			bare = true
+		case "--no-index":
+			// The paths compared are given, and printed, from the working directory.
+			p.relative = true
+		case "--porcelain=v2", "--porcelain=2":
+			columns = true
+		}
+		if strings.HasPrefix(name, "-L") {
+			shapes, p.diffs = true, true
 		}
 		if strings.HasPrefix(name, "--format=") || strings.HasPrefix(name, "--pretty=") || strings.HasPrefix(name, "--date=") {
 			formatted = true
@@ -234,11 +261,13 @@ subcommand:
 	p.wide = p.wide && !sized
 	switch p.subcommand {
 	case "status":
-		p.forms = statusForms
+		if !columns {
+			p.forms = statusForms
+		}
 	case "rm":
 		p.forms = []*regexp.Regexp{gitVerbose}
 	case "ls-files":
-		p.forms = []*regexp.Regexp{gitBarePath}
+		p.forms = []*regexp.Regexp{gitStaged, gitBarePath}
 	case "add":
 		p.forms = []*regexp.Regexp{gitVerbose}
 		// Without -v or -n add prints nothing to reshape.
@@ -256,7 +285,7 @@ subcommand:
 		p.patch = true
 		p.headers = p.subcommand == "show" && !formatted
 		// Without a list of files they print the diff itself.
-		p.diffs = p.diffs || len(p.forms) == 0
+		p.diffs = p.diffs || len(p.forms) == 0 && !bare
 	case "commit", "stash":
 		p.forms, p.columns, p.tidy = append(slices.Clone(changeForms), statusForms...), true, true
 	case "checkout", "switch", "reset":
@@ -278,6 +307,17 @@ subcommand:
 		}
 	}
 	return p, nil
+}
+
+// statusBundle is status's short options in one word, as -sb.
+var statusBundle = regexp.MustCompile(`^-[sb]+(?:u(?:no|normal|all)?)?$`)
+
+// shortOption is an option without its value, for the fallback log: a short one's follows its letter.
+func shortOption(a string) string {
+	if !strings.HasPrefix(a, "--") && len(a) > 2 {
+		return a[:2]
+	}
+	return optionName(a)
 }
 
 // match is the option name a matches, as listed: a flag, an attached value's "name=" or a name with "*".
@@ -576,6 +616,7 @@ var (
 	gitStat     = regexp.MustCompile(`^( )(\S(?:.*\S)?) +(\| +(?:\d+(?: [+-]+)?|Bin .*))$`)
 	gitStatus   = regexp.MustCompile(`^([ACDMTUXB]\t)(.+)()$`)
 	gitNumstat  = regexp.MustCompile(`^((?:\d+|-)\t(?:\d+|-)\t)(.+)()$`)
+	gitStaged   = regexp.MustCompile(`^((?:[HSMRCKU?a-z] )?\d{6} [0-9a-f]+ [0-3]\t|[HSMRCKU?a-z] )(.+)()$`)
 	gitBarePath = regexp.MustCompile(`^()([^ \t]*[/.][^ \t]*)()$`)
 	gitSummary  = regexp.MustCompile(`^( (?:create|delete) mode \d{6} | mode change \d{6} => \d{6} )(.+)()$`)
 	gitConflict = regexp.MustCompile(`^(CONFLICT \([^)]+\): Merge conflict in )(.+)()$`)

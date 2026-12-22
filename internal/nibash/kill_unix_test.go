@@ -10,6 +10,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/11ways/nib/internal/platform"
+	"github.com/11ways/nib/internal/server"
 )
 
 // killHelper marks the run of the test binary that TestKillOfTheShellsGroupReachesNoProcessBeyondTheCall starts in a process group of its
@@ -94,5 +97,55 @@ func TestKillNeverSignalsNibsClient(t *testing.T) {
 	case err := <-ended:
 		t.Fatalf("the client ended: %v", err)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestAGroupIsForgottenOnceNothingOfTheProgramThatLedItRuns(t *testing.T) {
+	// The program ends at once and leaves one behind in its group, which a kill of the job must still reach.
+	program := exec.Command("sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!")
+	platform.Prepare(program)
+	out, err := program.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := program.Process.Pid
+	other, wait := sleeper(t)
+	j := &job{groups: map[int]bool{}, done: make(chan struct{})}
+	j.add(ended)
+	j.childEnded(ended, 0)
+	if _, held := j.groups[ended]; !held {
+		t.Fatalf("the group of the program that ran on (%s) was forgotten", strings.TrimSpace(string(out)))
+	}
+	// Another process under a group's number: the group is gone, and its number was given away.
+	j.groups[other.Process.Pid] = false
+	j.sendGroups(syscall.SIGKILL)
+	if _, held := j.groups[other.Process.Pid]; held {
+		t.Error("a group whose number names another process now is still the job's")
+	}
+	if err := syscall.Kill(other.Process.Pid, 0); err != nil {
+		t.Errorf("the kill of the job reached a process that is not its own: %v", err)
+	}
+	for range 100 {
+		if j.dropGone(); len(j.groups) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(j.groups) != 0 {
+		t.Errorf("groups that ended are kept: %v", j.groups)
+	}
+	_ = other.Process.Kill()
+	endedBy(t, wait)
+}
+
+func TestARedirectFromANamedPipeEndsWithItsCallOrJob(t *testing.T) {
+	f := newFixture(t, nil)
+	expect(t, f.quiet("mkfifo p; cat < p & sleep 0.1; kill -9 %1; wait %1; echo $?"), "137")
+	expect(t, f.quiet("(sleep 0.1; echo sent > p) & cat < p; wait"), "sent")
+	started := time.Now()
+	timeout := 200
+	f.call(server.ShellCall{Command: "cat < p", Timeout: &timeout})
+	if out := f.quiet("kill %3; wait %3; echo $?"); out != "143" || time.Since(started) > 5*time.Second {
+		t.Errorf("the open that waited for a writer: %q after %v", out, time.Since(started))
 	}
 }

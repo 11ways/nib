@@ -288,9 +288,17 @@ func partialClone(ctx *Context, repository string) bool {
 	return err == nil
 }
 
-// gitOutput runs git in directory of repository as gitAt does; past revisionLimit it fails.
+// gitOutput runs git in directory of repository as gitAt does; past revisionLimit it fails. In the sandbox git runs in it too: what a program
+// there wrote to .git can name another repository, or objects outside the roots.
 func gitOutput(ctx *Context, repository, directory string, args ...string) ([]byte, error) {
 	cmd := gitAt(ctx.Ctx, repository, directory, args...)
+	if ctx.Sandbox {
+		confined, err := ctx.Confined(directory, append([]string{cmd.Path}, cmd.Args[1:]...), true)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Path, cmd.Args = confined[0], confined
+	}
 	out := &limitedBuffer{limit: revisionLimit}
 	cmd.Stdout = out
 	if err := cmd.Run(); err != nil {

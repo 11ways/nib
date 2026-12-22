@@ -36,12 +36,13 @@ func TestSedPrintsTheLinesTheSystemSedPrints(t *testing.T) {
 			continue
 		}
 		var got strings.Builder
-		prints := plan.(*sedPlan).prints
+		run := &sedRun{plan: plan.(*sedPlan), emit: func(r record) bool {
+			got.WriteString(r.text + "\n")
+			return true
+		}, plain: plan.(*sedPlan).changes()}
 		for i, line := range lines {
-			for p := range prints {
-				if prints[p].prints(i+1, line) {
-					got.WriteString(line + "\n")
-				}
+			if !run.next(record{text: line}, i == len(lines)-1) {
+				break
 			}
 		}
 		want, err := exec.Command(system, append(args, file)...).Output()
@@ -56,8 +57,8 @@ func TestSedPrintsTheLinesTheSystemSedPrints(t *testing.T) {
 }
 
 func TestSedLeavesTheSystemSedWhatItDoesNotRunExactly(t *testing.T) {
-	for _, script := range []string{"$p", "0,/a/p", "/a/!p", "//p", "/a\\nb/p", "/a\\tb/p", "/\\(a\\)\\1/p", "1~2p", "/a/,~2p", "/a/Mp", "\\,a,p", "/a/{p}",
-		"/a/d", "2q", "/a/p x", "/a\\</p", "/[/]/p", "/a", "s/a/b/p", "2,$ p;="} {
+	for _, script := range []string{"//p", "/\\(a\\)\\1/p", "/a/Mp", "/a/p x", "/a\\</p", "/a", "N;p", "$!N", "h;G", ":a;ba", "s/a/b/w f", "s/a/b/e", "s/a/b/m",
+		"s/\\(a\\|ab\\)/[\\1]/", "s/a/\\1/", "s//b/", "s/a/b", "#n", "r f", "w f", "l", "y/ab/c/", "0p", "2,3q", "{p", "a", "a\\", "s/a\\/b/c/p;/[/p", "1~p", "1,p"} {
 		if _, err := prepareSed("sed", []string{"-n", script, "x"}); err == nil {
 			t.Errorf("sed -n %q ran as nib's own", script)
 		}
@@ -76,4 +77,15 @@ func TestSedByPatternPrintsAnchoredRowsAndStopsEarlyOnlyByLineNumbers(t *testing
 			t.Errorf("%q: last %v, err %v, want %d", script, plan, err, last)
 		}
 	}
+}
+
+// TestSedKeepsTheAnchorsOfLinesItLeavesAlone checks that a script that only leaves lines out prints the file's rows, and that one that changes
+// text prints plain lines, which no edit can take for the file's.
+func TestSedKeepsTheAnchorsOfLinesItLeavesAlone(t *testing.T) {
+	f := newFixture(t, map[string]string{"r.md": sedText})
+	out := f.run("sed '3,$d' r.md")
+	expect(t, out, fmt.Sprintf("[r.md#%s]\n1:a\n2:## One", tagOf(t, out)))
+	expect(t, f.run("sed 2q r.md"), out)
+	expect(t, f.run("sed 's/^## /# /;3,$d' r.md"), "a\n# One")
+	expect(t, f.run("sed -n '2{=;p}' r.md"), "2\n## One")
 }

@@ -1,0 +1,251 @@
+. ./repo.sh; git status -sb
+###
+. ./repo.sh; git status --porcelain=v1 -b; git status --porcelain=v2; git status -suno
+###
+. ./repo.sh; git diff --check HEAD~1 HEAD; echo $?
+###
+. ./repo.sh; git diff --quiet; echo $?; git diff --exit-code --stat; echo $?
+###
+. ./repo.sh; git log --oneline -S 'spill two' -- src; git log --oneline -Sone; git log --oneline -G gamma
+###
+. ./repo.sh; git log --left-right --oneline HEAD~1...HEAD; git log --oneline --grep second -i; git log --oneline --not HEAD~1
+###
+. ./repo.sh; git ls-files -s; git ls-files -t; git ls-files -u; git ls-files -v src
+###
+. ./repo.sh; git show -s --format=%h HEAD; git log -L1,2:src/a.go --oneline
+###
+. ./repo.sh; git diff --no-index src/a.go new.txt; echo $?
+###
+ls -l --time-style=+%F d a.txt | sed 's/ [0-9-]* / /3'
+###
+ls -la --time-style=long-iso d | wc -l; ls -f d | sort; ls -1F d; ls -rS *.txt | tail -2
+###
+ls -Q a.txt; ls -m a.txt b.txt; ls --zero a.txt | tr '\0' ,
+###
+find d -name '*.txt' -newermt 2020-01-01 | sort; find d -newermt 2099-01-01
+###
+find d -name '*.txt' -printf '%s %f\n' | sort; find d -name s.txt -printf '%p'
+###
+find d -name s.txt -ls | wc -l; find d -name s.txt -fprintf out.txt '%p\n'; cat out.txt
+###
+rg --files d -g '*.txt' | sort
+###
+rg --files d | rg s.txt
+###
+rg --sort path -no 'fo+' b.txt re.txt
+###
+rg -o 'o.' re.txt | sort | uniq -c
+###
+rg -a foo d/bin | tr -d '\0'
+###
+rg --no-heading -n foo d | sort
+###
+rg -H foo re.txt; rg -I foo re.txt d/re.txt | sort
+###
+rg -U 'o\nt' a.txt b.txt; echo $?
+###
+rg -r X foo re.txt
+###
+rg -q foo re.txt && echo found; rg -q nothing re.txt || echo none
+###
+# differs: rg's lines come without their CR
+rg foo crlf.txt
+###
+{ echo x; echo foo; } | rg -n foo; echo foo | rg -c foo; echo foo | rg foo - b.txt
+###
+rg --sort path -c '' a.txt b.txt
+###
+printf 'a b\nfoo bar\nbaz\n' | sed 's/a/X/g'
+###
+printf 'a b\nfoo bar\nbaz\n' | sed 's/\(a\)\(.\)/\2\1/2;s/b/&&/'
+###
+printf 'a b\nfoo bar\nbaz\n' | sed -E 's/([a-z]+) ([a-z]+)/\u\1 \U\2\E!/'
+###
+printf 'a b\nfoo bar\nbaz\n' | sed '1d;$d'
+###
+printf 'a b\nfoo bar\nbaz\n' | sed '$!d'
+###
+printf 'a b\nfoo bar\nbaz\n' | sed -n '$='
+###
+printf 'a b\nfoo bar\nbaz\n' | sed -n '2{p;q}'
+###
+printf 'a b\nfoo bar\nbaz\n' | sed '2q5'; echo $?
+###
+printf 'a b\nfoo bar\nbaz\n' | sed '2Q'; echo $?
+###
+seq 10 | sed -n '0~3p'
+###
+seq 10 | sed -n '1~4p;2,~4p'
+###
+seq 10 | sed '3,5!d'
+###
+seq 10 | sed '0,/1/d'
+###
+seq 10 | sed '1,/1/d'
+###
+seq 10 | sed '2,4c changed'
+###
+seq 10 | sed '$!{2,4c changed
+}'
+###
+seq 3 | sed '2i before' 
+###
+seq 3 | sed '2a after'
+###
+seq 3 | sed '2a\
+after'
+###
+seq 3 | sed '/2/{s/2/two/;a after
+}'
+###
+seq 3 | sed 'y/123/abc/'
+###
+seq 3 | sed 's/$/;/;s/^/> /'
+###
+seq 3 | sed -e 's/1/a\nb/' -e '3s/3/\t|/'
+###
+printf 'a.b.c\n' | sed 's|\.|/|g; s#/#-#2'
+###
+printf 'aaa bbb\n' | sed 's/x*/-/g'
+###
+printf 'aaa bbb\n' | sed 's/b*/-/2'
+###
+printf 'aaa bbb\n' | sed 's/a*/-/2g'
+###
+printf 'baaac\n' | sed 's/a*/x/g'
+###
+printf 'hello world\n' | sed 's/\bw/W/;s/\<h/H/;s/o\>/0/g'
+###
+printf 'hello world\n' | sed 's/[[:space:]].*//'
+###
+printf 'hello world\n' | sed 's/\s\+/_/g;s/\w/x/3'
+###
+printf 'Hello\n' | sed 's/h/j/I;s/L/r/ig'
+###
+printf 'a,b,c\n' | sed 's/,/\n/g' | sed -n 2p
+###
+printf 'a,b,c\n' | sed 's/,/\
+/g'
+###
+sed 's/a/b/' missing one.txt; echo $?
+###
+sed 's/e/E/' two.txt; echo $?
+###
+sed -n '$p' one.txt two.txt
+###
+sed 5q one.txt two.txt | head -3
+###
+sed '/^$/d' one.txt
+###
+sed '/^#/d;/^$/d' two.txt
+###
+printf 'x\n' | sed -n 's/x/y/p'
+###
+printf 'x\n' | sed 's/x/y/p'
+###
+printf 'x\n' | sed 's/\(x\|y\)/[\1]/'
+###
+printf 'foobar\n' | sed -E 's/(foo|foobar)(bar)?/[\1][\2]/'
+###
+printf '\x1b[31mred\x1b[0m\n' | sed 's/\x1b\[[0-9;]*m//g'
+###
+printf 'red\n' | sed 's/\x72/R/'
+###
+printf 'a\\b\n' | sed 's/\\/\//'
+###
+printf 'a/b\n' | sed 's/[/]/|/'
+###
+printf 'a b\n' | sed 's/ /\&/'
+###
+printf 'no newline' | sed 's/no/a/'
+###
+printf 'a\r\nb\r\n' | sed 's/\r$//' | od -c
+###
+printf 'é1\n' | sed 's/[^[:alpha:]]//;s/é/e/'
+###
+seq 5 | sed -n '2,3!p'
+###
+seq 5 | sed -n '/2/,/4/{/3/!p}'
+###
+seq 5 | sed '2,3{d};4s/4/four/'
+###
+seq 5 | sed -s '1d'
+###
+seq 5 | sed '2r /dev/null'
+###
+seq 5 | sed 'N;s/\n/ /'
+###
+seq 5 | sed -z 's/\n/,/g'
+###
+seq 5 | sed ':a;N;$!ba;s/\n/,/g'
+###
+sed ''  one.txt
+###
+echo x | sed 's/x/$HOME/;s/$/ end/'
+###
+echo 'key: value' | sed -n 's/^key: *//p'
+###
+echo '"version": "1.2.3",' | sed -E 's/.*"([^"]+)".*/\1/'
+###
+echo 'aXbXc' | sed 's/X/\n/2'
+###
+echo abc | sed 's/b/[&]/;s/\[/(/'
+###
+echo abc | sed 's/\(b\)*/x/g'
+###
+echo abc | sed 's/b\?/x/g'
+###
+echo '  x  ' | sed 's/^ *//;s/ *$//'
+###
+echo abcabc | sed 's/b/X/2p'
+###
+echo abc | sed s/a/b/w; echo $?
+###
+echo abc | sed 's/a/b/k'; echo $?
+###
+echo abc | sed 's/a/b'; echo $?
+###
+seq 3 | sed 1!G\;h\;\$!d
+###
+seq 3 | sed -n '2p' -
+###
+seq 3 | sed --expression='2d' --quiet; seq 3 | sed --expression=2d
+###
+seq 3 | sed -ne '2,$p'
+###
+seq 3 | sed -n -e '1p' -e '3p'
+###
+echo a.b | sed 's/a\.b/ok/'
+###
+echo 'a+b' | sed 's/a+b/ok/'; echo 'aab' | sed 's/a\+b/ok/'
+###
+echo 'ab{2}' | sed 's/b{2}/ok/'; echo abb | sed 's/b\{2\}/ok/'
+###
+echo 'x*y' | sed 's/*/+/'
+###
+echo 'x^y$z' | sed 's/^y/N/;s/x^/q/;s/$z/w/'
+###
+cat < missing | head -1; echo $? ${PIPESTATUS[@]}
+###
+cat n.txt | head -1 < missing; echo $?
+###
+yes | head -c 200000 > big.txt; cat big.txt | head -1 < missing; echo $?
+###
+cat < missing | grep x | head -1; echo $?
+###
+F=--quiet; head $F -n 3 n.txt | wc -l
+###
+# differs: a last line without its newline gets one
+F=-z; cat a.txt | head $F -n 1 | wc -c
+###
+F=-P; grep $F '^1' n.txt | head -2
+###
+F=-P; cat n.txt | grep $F '^1' | head -2 | tail -1
+###
+F=-P; cat n.txt | grep $F '^2'
+###
+F=-P; cat big.txt n.txt | grep $F '^2' | cat
+###
+for i in 1 2 3; do cat n.txt | head -1 < missing; cat < missing | tail -1; done; echo done
+###
+F=-z; { cat a.txt | sort $F; } | head -2

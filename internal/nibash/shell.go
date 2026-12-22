@@ -307,6 +307,11 @@ func (sess *session) newRunner(directory string, names namer, functions map[*syn
 		interp.FuncSource(func(body *syntax.Stmt) *syntax.Stmt { return functions[body] }),
 		// The EXIT trap a subshell set runs as it ends (exitWithTrap).
 		interp.SubshellEnd(marker+internalLeave),
+		interp.PipeEnd(func(ctx context.Context, end *os.File, writes bool) {
+			if c := callOf(ctx); c != nil {
+				c.links.closing(end, writes)
+			}
+		}),
 	)
 }
 

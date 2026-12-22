@@ -148,7 +148,7 @@ func TestNibashRunsScriptsAsBashDoes(t *testing.T) {
 	if err != nil || version[0] < '5' {
 		t.Skipf("bash %s is older than the bash nibash follows", version)
 	}
-	for _, name := range []string{"shell.txt", "commands.txt"} {
+	for _, name := range []string{"shell.txt", "commands.txt", "forms.txt"} {
 		for _, s := range readBashScripts(t, name) {
 			t.Run(name+"/"+s.text[:min(len(s.text), 60)], func(t *testing.T) {
 				t.Parallel()

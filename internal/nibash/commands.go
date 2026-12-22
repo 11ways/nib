@@ -11,12 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/11ways/nib/internal/engine"
 )
@@ -491,266 +489,6 @@ func thousands(n int) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
-}
-
-// --- sed -n
-
-// sedAddress is one address of a sed command: a line number, a regular expression or, as a range's end only, the last line or a count
-// of lines more.
-type sedAddress struct {
-	line       int
-	last, more bool
-	re         *regexp.Regexp
-}
-
-// sedPrint is one p command: the lines at its address, or from one match of it through the next line its end address takes.
-type sedPrint struct {
-	from sedAddress
-	to   *sedAddress
-	// open is whether a range has begun and not ended, and until the line it ends at when its end is a line.
-	open  bool
-	until int
-}
-
-type sedPlan struct {
-	prints   []sedPrint
-	operands []string
-}
-
-// sedEscapes are the letters after a backslash that sed's patterns read as grep's do; another letter is an escape of sed's own.
-const sedEscapes = "wWsSbB"
-
-// sedAddressOf reads the address script begins with, an end address when end, and returns what follows it.
-func sedAddressOf(script string, d dialect, end bool) (sedAddress, string, error) {
-	digits := 0
-	for digits < len(script) && script[digits] >= '0' && script[digits] <= '9' {
-		digits++
-	}
-	switch {
-	case digits > 0:
-		line, ok := count(script[:digits])
-		if !ok || (line == 0 && !end) {
-			return sedAddress{}, "", unsupported("a sed address of line 0")
-		}
-		return sedAddress{line: line}, script[digits:], nil
-	case end && strings.HasPrefix(script, "$"):
-		return sedAddress{last: true}, script[1:], nil
-	case end && strings.HasPrefix(script, "+"):
-		address, rest, err := sedAddressOf(script[1:], d, true)
-		if err != nil || address.last || address.more || address.re != nil {
-			return sedAddress{}, "", unsupported("a sed addr,+N whose N is not a line count")
-		}
-		address.more = true
-		return address, rest, nil
-	case strings.HasPrefix(script, "/"):
-		var pattern strings.Builder
-		for i := 1; i < len(script); i++ {
-			switch c := script[i]; {
-			case c == '\n':
-				return sedAddress{}, "", unsupported("a newline inside a sed pattern")
-			case c == '\\' && i+1 < len(script):
-				i++
-				next := script[i]
-				if (next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z') && !strings.ContainsRune(sedEscapes, rune(next)) {
-					return sedAddress{}, "", unsupported(`the sed escape \` + string(next))
-				}
-				if next != '/' {
-					pattern.WriteByte('\\')
-				}
-				pattern.WriteByte(next)
-			case c == '/':
-				// An empty pattern is the last one sed matched, which only sed knows.
-				if pattern.Len() == 0 {
-					return sedAddress{}, "", unsupported("the empty sed pattern //")
-				}
-				expression, err := translate(pattern.String(), d)
-				if err != nil {
-					return sedAddress{}, "", err
-				}
-				rest := script[i+1:]
-				if strings.HasPrefix(rest, "I") {
-					expression, rest = "(?i)"+expression, rest[1:]
-				}
-				re, err := regexp.Compile(expression)
-				if err != nil {
-					return sedAddress{}, "", unsupported("a sed pattern RE2 does not compile")
-				}
-				return sedAddress{re: re}, rest, nil
-			default:
-				pattern.WriteByte(c)
-			}
-		}
-	}
-	return sedAddress{}, "", unsupported("a sed address nib's own lacks, such as $ alone, first~step or \\cREc")
-}
-
-// sedPrints are the p commands of script, the only ones nib's sed runs; anything else in it is errUnsupported.
-func sedPrints(script string, d dialect) ([]sedPrint, error) {
-	var prints []sedPrint
-	for {
-		script = strings.TrimLeft(script, " \t\n;")
-		if script == "" {
-			return prints, nil
-		}
-		var p sedPrint
-		var err error
-		if p.from, script, err = sedAddressOf(script, d, false); err != nil {
-			return nil, err
-		}
-		if script = strings.TrimLeft(script, " \t"); strings.HasPrefix(script, ",") {
-			var to sedAddress
-			if to, script, err = sedAddressOf(strings.TrimLeft(script[1:], " \t"), d, true); err != nil {
-				return nil, err
-			}
-			p.to = &to
-		}
-		script = strings.TrimLeft(script, " \t")
-		if !strings.HasPrefix(script, "p") {
-			return nil, unsupported("the sed command " + sedCommandName(script))
-		}
-		if script = strings.TrimLeft(script[1:], " \t"); script != "" && script[0] != ';' && script[0] != '\n' {
-			return nil, unsupported("more after a sed p command than ; or a newline")
-		}
-		prints = append(prints, p)
-	}
-}
-
-// sedCommandName is the command script starts with, for the fallback log: its letter, or "nothing" at the end of the script.
-func sedCommandName(script string) string {
-	if script == "" {
-		return "nothing (an address alone)"
-	}
-	r, _ := utf8.DecodeRuneInString(script)
-	return string(r)
-}
-func prepareSed(name string, args []string) (plan, error) {
-	options, operands, err := parseOptions(optionSpec{flags: "nEr", values: "e", long: map[string]string{"quiet": "n", "silent": "n", "expression=": "e", "regexp-extended": "E"}}, args)
-	if err != nil {
-		return nil, err
-	}
-	quiet, d := false, basic
-	var scripts []string
-	for _, o := range options {
-		switch o.name {
-		case "n":
-			quiet = true
-		case "E", "r":
-			d = extended
-		case "e":
-			scripts = append(scripts, o.value)
-		}
-	}
-	if !quiet {
-		return nil, unsupported("sed without -n")
-	}
-	if len(scripts) == 0 {
-		if len(operands) == 0 {
-			return nil, unsupported("sed without a script")
-		}
-		scripts, operands = operands[:1], operands[1:]
-	}
-	p := &sedPlan{operands: operands}
-	for _, script := range scripts {
-		prints, err := sedPrints(script, d)
-		if err != nil {
-			return nil, err
-		}
-		p.prints = append(p.prints, prints...)
-	}
-	if len(p.prints) == 0 {
-		return nil, unsupported("a sed script that prints nothing")
-	}
-	return p, nil
-}
-
-func (a sedAddress) matches(line int, text string) bool {
-	if a.re != nil {
-		return a.re.MatchString(text)
-	}
-	return line == a.line
-}
-
-// prints says whether the command prints this line, the next of its input, and moves its range on.
-func (p *sedPrint) prints(line int, text string) bool {
-	if p.open {
-		switch {
-		case p.to.re != nil:
-			p.open = !p.to.re.MatchString(text)
-		case !p.to.last:
-			p.open = line < p.until
-		}
-		return true
-	}
-	if !p.from.matches(line, text) {
-		return false
-	}
-	switch {
-	case p.to == nil:
-	case p.to.re != nil || p.to.last:
-		p.open = true
-	case p.to.more:
-		p.until = line + p.to.line
-		p.open = p.until > line
-	default:
-		// An end line at or before the range's first prints that one line, as sed does.
-		p.until = p.to.line
-		p.open = p.until > line
-	}
-	return true
-}
-
-// last is the highest line any command can print, so sed stops reading after it; 0 when one may print up to the end.
-func (p *sedPlan) last() int {
-	top := 0
-	for _, print := range p.prints {
-		switch {
-		case print.from.re != nil || (print.to != nil && (print.to.re != nil || print.to.last)):
-			return 0
-		case print.to != nil && print.to.more:
-			top = max(top, print.from.line+print.to.line)
-		case print.to != nil:
-			top = max(top, print.from.line, print.to.line)
-		default:
-			top = max(top, print.from.line)
-		}
-	}
-	return top
-}
-
-func (p *sedPlan) run(inv *invocation) int {
-	operands := p.operands
-	if len(operands) == 0 {
-		operands = []string{"-"}
-	}
-	// Like GNU sed without -s, the files are one stream and their lines are numbered on.
-	line, status, last := 0, 0, p.last()
-	prints := slices.Clone(p.prints)
-	each := func(r record) bool {
-		line++
-		// A line prints once for each command that takes it.
-		for i := range prints {
-			if prints[i].prints(line, r.text) && !inv.out.emit(r) {
-				return false
-			}
-		}
-		return last == 0 || line < last
-	}
-	for _, operand := range operands {
-		if last != 0 && line >= last {
-			break
-		}
-		if isStdin(operand) {
-			inv.stdin(each)
-			continue
-		}
-		source := inv.open(operand, false)
-		if source == nil {
-			status = 2
-			continue
-		}
-		lines(source, each)
-	}
-	return status
 }
 
 // --- wc
@@ -1292,24 +1030,50 @@ type rgPlan struct {
 	number   bool
 	list     bool
 	count    bool
+	only     bool
 	context  bool
+	withName bool
+	noName   bool
 	operands []string
 	pattern  string
+	// given is whether pattern was given as the first operand; it may be empty.
+	given bool
 }
 
 func (p *rgPlan) printsRows() bool { return !p.list && !p.count }
 
+// rgSpec holds the options that change what ripgrep searches or finds, which go to it as they are, and those that change how nib prints it.
 var rgSpec = optionSpec{
-	flags:  "niSFwlcvuN",
-	values: "gtTABCme",
+	flags:  "niSFwlcvuNaPxLUzsoHI",
+	values: "gtTABCmefjEd",
 	long: map[string]string{
+		"text": "a", "pcre2": "P", "line-regexp": "x", "follow": "L", "multiline": "U", "search-zip": "z", "case-sensitive": "s", "unrestricted": "u",
+		"only-matching": "o", "with-filename": "H", "no-filename": "I", "crlf": "", "no-ignore-vcs": "", "no-ignore-parent": "", "no-ignore-global": "",
+		"no-ignore-dot": "", "no-ignore-exclude": "", "no-ignore-files": "", "no-ignore-messages": "", "no-messages": "", "one-file-system": "",
+		"multiline-dotall": "", "no-config": "", "binary": "", "glob-case-insensitive": "", "no-heading": "", "no-unicode": "", "mmap": "", "no-mmap": "",
+		"file=": "f", "threads=": "j", "encoding=": "E", "max-depth=": "d", "iglob=": "", "sort=": "", "sortr=": "", "max-filesize=": "", "type-add=": "",
+		"engine=": "", "ignore-file=": "", "dfa-size-limit=": "", "regex-size-limit=": "",
 		"line-number": "n", "ignore-case": "i", "smart-case": "S", "fixed-strings": "F", "word-regexp": "w", "files-with-matches": "l",
 		"count": "c", "invert-match": "v", "hidden": "", "no-ignore": "", "no-line-number": "N", "glob=": "g", "type=": "t", "type-not=": "T",
 		"after-context=": "A", "before-context=": "B", "context=": "C", "max-count=": "m", "regexp=": "e", "color=": "", "colour=": "",
 	},
 }
 
+// rgForeign are the options with which ripgrep prints nothing to read, or its help.
+var rgForeign = []string{"-q", "--quiet", "-h", "--help", "-V", "--version", "--type-list"}
+
 func prepareRg(name string, args []string) (plan, error) {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--files" {
+			return &listerPlan{name: name, args: args, parse: pathLines}, nil
+		}
+		if slices.Contains(rgForeign, a) {
+			return nil, errForeign
+		}
+	}
 	options, operands, err := parseOptions(rgSpec, args)
 	if err != nil {
 		return nil, err
@@ -1334,8 +1098,19 @@ func prepareRg(name string, args []string) (plan, error) {
 			continue
 		case "A", "B", "C":
 			p.context = true
-		case "e":
+		case "e", "f":
 			patterns++
+		case "o":
+			p.only = true
+			continue
+		case "H":
+			p.withName, p.noName = true, false
+			continue
+		case "I":
+			p.withName, p.noName = false, true
+			continue
+		case "no-heading", "no-config":
+			continue
 		case "color", "colour":
 			if o.value != "never" && o.value != "auto" {
 				return nil, unsupported("option --color=" + o.value)
@@ -1348,14 +1123,21 @@ func prepareRg(name string, args []string) (plan, error) {
 		case len(o.name) == 1:
 			p.args = append(p.args, "-"+o.name)
 		default:
-			p.args = append(p.args, "--"+o.name)
+			if _, valued := rgSpec.long[o.name+"="]; valued {
+				p.args = append(p.args, "--"+o.name+"="+o.value)
+			} else {
+				p.args = append(p.args, "--"+o.name)
+			}
 		}
+	}
+	if p.only && (p.count || p.list || p.context) {
+		return nil, unsupported("rg -o with -c, -l or context")
 	}
 	if patterns == 0 {
 		if len(operands) == 0 {
 			return nil, unsupported("rg without a pattern")
 		}
-		p.pattern, operands = operands[0], operands[1:]
+		p.pattern, p.given, operands = operands[0], true, operands[1:]
 	}
 	p.operands = operands
 	return p, nil
@@ -1369,8 +1151,14 @@ type rgEvent struct {
 		} `json:"path"`
 		LineNumber int `json:"line_number"`
 		Lines      struct {
-			Text string `json:"text"`
+			Text  string `json:"text"`
+			Bytes []byte `json:"bytes"`
 		} `json:"lines"`
+		Submatches []struct {
+			Match struct {
+				Text string `json:"text"`
+			} `json:"match"`
+		} `json:"submatches"`
 		Stats struct {
 			MatchedLines int `json:"matched_lines"`
 		} `json:"stats"`
@@ -1381,17 +1169,18 @@ type rgEvent struct {
 // copy of each file.
 func (p *rgPlan) run(inv *invocation) int {
 	args := append([]string{"--json", "--no-config"}, p.args...)
-	if p.pattern != "" {
-		args = append(args, "--regexp", p.pattern)
+	if p.given {
+		args = append(args, "--regexp="+p.pattern)
 	}
 	args = append(append(args, "--"), p.operands...)
 	cmd := exec.CommandContext(inv.ctx, "rg", args...)
 	cmd.Dir = inv.dir
 	cmd.Stderr = inv.stderr
-	if inv.in.reader != nil && len(p.operands) == 0 {
+	reads := len(p.operands) == 0 || slices.Contains(p.operands, "-")
+	if reads && inv.in.reader != nil && inv.in.rows == nil {
 		cmd.Stdin = inv.in.file
-	} else if inv.in.link != nil && len(p.operands) == 0 {
-		// Records from another nib command reach ripgrep as their text.
+	} else if reads && (inv.in.link != nil || inv.in.rows != nil) {
+		// Records from other nib commands reach ripgrep as their text.
 		var buffer bytes.Buffer
 		for {
 			r, ok := inv.in.next()
@@ -1428,7 +1217,7 @@ func (p *rgPlan) run(inv *invocation) int {
 	lastLine := map[string]int{}
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 1<<20), 64<<20)
-	multiple := len(p.operands) != 1
+	multiple := len(p.operands) != 1 || p.withName
 	if len(p.operands) == 1 {
 		if info, err := os.Stat(inv.path(p.operands[0])); err == nil && info.IsDir() {
 			multiple = true
@@ -1443,6 +1232,11 @@ func (p *rgPlan) run(inv *invocation) int {
 			continue
 		}
 		path := event.Data.Path.Text
+		named := (multiple || p.withName) && !p.noName
+		if path == "<stdin>" {
+			// ripgrep names its standard input only beside other files.
+			named = p.withName || len(p.operands) > 1 && !p.noName
+		}
 		if !paths[path] {
 			paths[path] = true
 			order = append(order, path)
@@ -1457,30 +1251,46 @@ func (p *rgPlan) run(inv *invocation) int {
 		if stopped || p.list || p.count {
 			continue
 		}
-		text := strings.TrimSuffix(strings.TrimSuffix(event.Data.Lines.Text, "\n"), "\r")
 		sep := ":"
 		if event.Type == "context" {
 			sep = "-"
 		}
-		prefix := ""
-		if multiple && path != "" {
-			prefix = path + sep
-		}
-		if p.number {
-			prefix += strconv.Itoa(event.Data.LineNumber) + sep
-		}
 		if p.context && lastLine[path] > 0 && event.Data.LineNumber > lastLine[path]+1 {
 			inv.out.emit(record{text: "--", separator: true})
 		}
-		lastLine[path] = event.Data.LineNumber
-		r := record{text: prefix + text, match: event.Type == "match", context: event.Type == "context", input: path}
-		if path != "" && !strings.Contains(text, "\n") {
-			if s := source(path); s != nil && s.View != nil {
-				r.origin = &origin{source: s, line: event.Data.LineNumber}
+		// A match of -U is all the lines it is on; every other event is one line.
+		raw := event.Data.Lines.Text
+		if event.Data.Lines.Bytes != nil {
+			raw = string(event.Data.Lines.Bytes)
+		}
+		texts := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
+		if p.only {
+			texts = nil
+			for _, m := range event.Data.Submatches {
+				texts = append(texts, m.Match.Text)
 			}
 		}
-		if !inv.out.emit(r) {
-			stopped = true
+		for i, text := range texts {
+			number := event.Data.LineNumber
+			if !p.only {
+				number += i
+			}
+			lastLine[path] = number
+			prefix := ""
+			if named {
+				prefix = path + sep
+			}
+			if p.number {
+				prefix += strconv.Itoa(number) + sep
+			}
+			r := record{text: prefix + strings.ToValidUTF8(strings.TrimSuffix(text, "\r"), "\uFFFD"), match: event.Type == "match", context: event.Type == "context", input: path}
+			if s := source(path); !p.only && s != nil && s.View != nil {
+				r.origin = &origin{source: s, line: number}
+			}
+			if !inv.out.emit(r) {
+				stopped = true
+				break
+			}
 		}
 	}
 	err = cmd.Wait()
@@ -1492,7 +1302,7 @@ func (p *rgPlan) run(inv *invocation) int {
 	case p.count:
 		for _, path := range order {
 			text := strconv.Itoa(counts[path])
-			if multiple {
+			if (multiple || p.withName) && !p.noName && path != "<stdin>" {
 				text = path + ":" + text
 			}
 			inv.out.emit(record{text: text})

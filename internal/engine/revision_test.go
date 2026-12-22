@@ -285,3 +285,41 @@ func expectText(t *testing.T, got, want string) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestAGitFolderOutsideTheSandboxIsNotReadThroughAGitFileInside(t *testing.T) {
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("bwrap is not installed")
+	}
+	// Not below /tmp, which the sandbox leaves empty but for the roots.
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	outside, inside := filepath.Join(base, "outside"), filepath.Join(base, "inside")
+	run := func(directory string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", directory, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	for _, directory := range []string{outside, inside} {
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run(directory, "init", "-q")
+		if err := os.WriteFile(filepath.Join(directory, "a.txt"), []byte(filepath.Base(directory)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(directory, "add", ".")
+		run(directory, "commit", "-qm", "c")
+	}
+	ctx := &Context{Ctx: context.Background(), Directory: inside, Session: "s", Sandbox: true, Roots: func(context.Context) ([]string, error) { return []string{inside}, nil }}
+	expectText(t, readText(t, New(), ctx, "a.txt@HEAD"), "[a.txt@HEAD]\n1|inside")
+	if err := os.Rename(filepath.Join(inside, ".git"), filepath.Join(inside, "kept")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inside, ".git"), []byte("gitdir: "+filepath.Join(outside, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := New().Read(ctx, ReadArgs{Paths: []string{"a.txt@HEAD"}}); err == nil && strings.Contains(result.Text, "outside\n") {
+		t.Fatalf("read another repository's file: %s", result.Text)
+	}
+}

@@ -18,7 +18,7 @@ grep '\d' re.txt
 ###
 grep -nE 'foo\(\) {' d/re.txt
 ###
-grep -r foo d
+grep -r foo d | sort
 ###
 grep -rs foo d/secret d/sub
 ###
@@ -517,7 +517,6 @@ grep -w foo re.txt
 # differs: grep -w wants an ASCII boundary, and looks for no shorter match
 grep -w 'import.*Foo' re.txt
 ###
-# differs: RE2 has no {,N}
 grep -cE 'a{,2}b' re.txt
 ###
 # differs: ripgrep reads braces in --include
@@ -529,22 +528,16 @@ cd d/sub; grep -rl foo
 # differs: grep -o prints no line for an empty match in GNU's way
 grep -o 'b*' re.txt
 ###
-# differs: \w and [[:alpha:]] are ASCII
 grep -oE '\w+' re.txt
 ###
-# differs: GNU grep -E has no lazy quantifier or (?...)
 grep -E 'fo+?' -o re.txt
 ###
-# differs: GNU grep -E has no lazy quantifier or (?...)
 grep -nE '(?:foo)' re.txt
 ###
-# differs: GNU grep -E has no lazy quantifier or (?...)
 grep -E '(?i)FOO' re.txt
 ###
-# differs: GNU grep -E has no lazy quantifier or (?...)
 grep -oE '".*?"' re.txt
 ###
-# differs: a pattern GNU grep refuses is searched for
 grep 'a\{1' re.txt
 ###
 # differs: a pattern GNU grep refuses is searched for
@@ -602,16 +595,12 @@ grep foo latin1.txt
 # differs: nib's lines leave out a BOM
 grep '^foo' bom.txt
 ###
-# differs: rg names standard input <stdin>, and takes no - for it
 echo foo | rg foo
 ###
-# differs: rg names standard input <stdin>, and takes no - for it
 echo foo | rg foo -
 ###
-# differs: rg with an empty pattern takes the first file for it
-rg -c '' a.txt b.txt
+rg -c '' a.txt b.txt | sort
 ###
-# differs: rg with an empty pattern takes the first file for it
 rg '' a.txt
 ###
 # differs: wc prints no counts for a folder
@@ -620,7 +609,6 @@ wc d
 # differs: rg prints a matching line of a binary file
 rg foo bin.dat
 ###
-# differs: sed succeeds without a file it was to read
 sed -n 1p a.txt missing
 ###
 # differs: grep takes no line break between patterns
@@ -635,10 +623,8 @@ grep -o -C1 four b.txt
 # differs: a recursive grep whose pattern Rust's syntax refuses finds nothing
 grep -rn '[[]x' d
 ###
-# differs: a recursive grep whose pattern Rust's syntax refuses finds nothing
 grep -rnE 'foo\(\) {' d
 ###
-# differs: grep -E takes a leading * for itself
 ls | grep -E '*.txt'
 ###
 # differs: alternatives match leftmost first, not longest
@@ -659,5 +645,4 @@ seq 1 100000 > s; set -o pipefail; cat s | head -1; echo $?
 # differs: rg reads the marks nib's commands leave in a pipe instead of their lines
 for f in a.txt b.txt; do cat $f; done | rg -n e
 ###
-# differs: rg reads the marks nib's commands leave in a pipe instead of their lines
 { echo x; grep foo re.txt; } | rg foo

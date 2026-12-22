@@ -42,6 +42,14 @@ type record struct {
 	input string
 }
 
+// bytes is the line as a program would have written it.
+func (r record) bytes() string {
+	if r.raw != "" {
+		return r.raw
+	}
+	return r.text
+}
+
 type origin struct {
 	source *engine.Source
 	line   int
@@ -62,6 +70,9 @@ type link struct {
 	once    sync.Once
 	// Written by the writer before it closes records; read by the renderer after the call.
 	stats linkStats
+	// written and read are whether a command took each end, and gone how many of the pipe's ends the shell closed; links' lock guards them.
+	written, read bool
+	gone          int
 }
 
 // linkStats is what a writer saw, also after its reader stopped, for facts like "20 of 312 matches".
@@ -84,7 +95,17 @@ type links struct {
 	byKey map[string]*link
 }
 
-func (l *links) get(file *os.File) *link {
+// writes is the link of the pipe file writes to, for the command that sends its records and closes them; nil for anything but a pipe.
+func (l *links) writes(file *os.File) *link {
+	return l.take(file, func(found *link) { found.written = true })
+}
+
+// reads is the link of the pipe file reads from, for the command that takes its records and finishes it.
+func (l *links) reads(file *os.File) *link {
+	return l.take(file, func(found *link) { found.read = true })
+}
+
+func (l *links) take(file *os.File, by func(*link)) *link {
 	key, ok := platform.PipeKey(file)
 	if !ok {
 		return nil
@@ -99,7 +120,63 @@ func (l *links) get(file *os.File) *link {
 		found = &link{records: make(chan record, linkCapacity), done: make(chan struct{})}
 		l.byKey[key] = found
 	}
+	by(found)
 	return found
+}
+
+// closing is told of an end of a pipe the shell closes as the stage that had it ended. A stage whose command never started, as one whose
+// redirect fails, ends its side of the link here, or the stage at the other end would wait for it for ever.
+func (l *links) closing(end *os.File, writes bool) {
+	found := l.take(end, func(found *link) {
+		switch {
+		case writes && !found.written:
+			found.written = true
+			close(found.records)
+		case !writes && !found.read:
+			found.read = true
+			(&input{link: found}).stop()
+		}
+		found.gone++
+	})
+	if found == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if key, ok := platform.PipeKey(end); ok && found.gone == 2 {
+		// The system may give the next pipe the same name.
+		delete(l.byKey, key)
+	}
+}
+
+// bytesOf is a pipe's reading end that gives a link's records as the bytes the stage before would have written, for a program that reads in
+// place of a nib command.
+func bytesOf(l *link) (*os.File, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		in := &input{link: l}
+		out := bufio.NewWriterSize(writer, pipeCapacity)
+		for {
+			r, ok := in.next()
+			if !ok {
+				break
+			}
+			_, err := out.WriteString(r.bytes() + "\n")
+			if err == nil && len(l.records) == 0 {
+				err = out.Flush()
+			}
+			if err != nil {
+				in.stop()
+				break
+			}
+		}
+		_ = out.Flush()
+		_ = writer.Close()
+	}()
+	return reader, nil
 }
 
 // output is where a nib command's lines go: the terminal sink, a link to the next nib stage, a pipe whose nib reader takes rows in band
@@ -320,6 +397,30 @@ func (in *input) next() (record, bool) {
 		r.text, r.raw = strings.ToValidUTF8(text, "�"), text
 	}
 	return r, true
+}
+
+// linkWriter is a pipe's writing end whose lines become the records of a link, for a program that writes in place of a nib command; ended
+// waits until the last is sent, once the program's end is closed.
+func linkWriter(ctx context.Context, l *link) (w *os.File, ended func(), err error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer reader.Close()
+		out := &output{ctx: ctx, link: l}
+		defer out.close()
+		in := &input{reader: bufio.NewReaderSize(reader, 1<<16)}
+		for {
+			r, ok := in.next()
+			if !ok || !out.emit(r) {
+				return
+			}
+		}
+	}()
+	return writer, func() { _ = writer.Close(); <-done }, nil
 }
 
 // rowBand carries records through a real pipe: a nib writer whose reader is a nib command that reads the pipe as bytes, because a compound

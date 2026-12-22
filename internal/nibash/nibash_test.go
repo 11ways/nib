@@ -315,14 +315,13 @@ func TestOtherFormsRunTheSystemProgram(t *testing.T) {
 	// A command that would be nib's own but for an option or pattern says why its output is plain, once and only when it printed.
 	system := "[head ran as the system program: nib's own does not implement this form of it, so its lines are plain output, not edit anchors]"
 	expect(t, f.run("head -q -n 1 a.txt; head -q -n 1 a.txt"), "one\none\n"+system)
-	expect(t, f.run("grep '\\<one' a.txt"), "one\n[grep ran as the system program: its pattern needs a feature nib's own cannot run exactly, so its lines are plain output, not edit anchors]")
+	expect(t, f.run("grep '\\`one' a.txt"), "one\n[grep ran as the system program: its pattern needs a feature nib's own cannot run exactly, so its lines are plain output, not edit anchors]")
 	expect(t, f.run("head -c 0 a.txt"), "(no output)")
 	expect(t, f.run("/usr/bin/head -1 a.txt"), "one")
-	// An option only an expansion supplies runs the system program, unless the command is joined to another nib command.
+	// An option only an expansion supplies runs the system program, joined to other nib commands too.
 	expect(t, f.run("F=-q; head $F -n 1 a.txt"), "one\n"+system)
-	if out := f.run("F=-q; head $F -n 1 a.txt | wc -l"); !strings.Contains(out, "head: an option nibash does not implement reached it through an expansion") {
-		t.Fatalf("got %s", out)
-	}
+	expect(t, f.run("F=-q; head $F -n 1 a.txt | wc -l"), "1")
+	expect(t, f.run("F=-z; cat a.txt | head $F -n 1 | grep -c ."), "5")
 	out := f.run("head -1 a.txt > first.txt; cat first.txt")
 	if !strings.Contains(out, "1:one") || !strings.Contains(out, "first.txt#") {
 		t.Fatalf("got %s", out)
@@ -556,6 +555,26 @@ func TestSandboxConfinesShellAndPrograms(t *testing.T) {
 	if out := f.run("/usr/bin/cat a.txt"); out != "inside" {
 		t.Fatalf("got %s", out)
 	}
+	// What a program could start another through outside the sandbox, or leave a file in, is not there; nib's own logs are, by their paths.
+	expect(t, f.run("/usr/bin/ls -A /run /dev/shm; /usr/bin/printenv DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR || echo unset"), "/dev/shm:\n\n/run:\nunset")
+	shared := fmt.Sprintf("/dev/shm/nib-test-%d", os.Getpid())
+	if out := f.run("echo x > " + shared); !strings.Contains(out, "outside the sandbox") {
+		t.Errorf("a file in /dev/shm: %s", out)
+	}
+	if _, err := os.Stat(shared); err == nil {
+		_ = os.Remove(shared)
+		t.Error("a write to /dev/shm left the sandbox")
+	}
+	expect(t, f.run("echo x > /dev/null; echo y > /dev/stdout"), "y")
+	log, err := f.shell.logs.file(outputKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte("logged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(log) })
+	expect(t, f.run("/usr/bin/cat "+log), "logged")
 }
 
 func TestClassifierDecidesFromTheCommandLine(t *testing.T) {
@@ -575,7 +594,9 @@ func TestClassifierDecidesFromTheCommandLine(t *testing.T) {
 		"cat a | tail -c 5":             {"B:tail"},
 		"{ echo x; cat a; } | tail -c5": {"B:tail"},
 		"sed -n 1,5p a":                 {"B:sed"},
-		"sed -i s/a/b/ a":               {"S:sed"},
+		"sed -i s/a/b/ a":               nil,
+		"sed s/a/b/ a":                  {"B:sed"},
+		"sed N a":                       {"S:sed"},
 		"cat a |& head":                 {"B+:cat", "W:head"},
 		"cat a 2>&1 | head":             {"B+:cat", "W:head"},
 		"cat a 2>&1 | tr a b":           nil,
