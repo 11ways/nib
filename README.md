@@ -259,8 +259,11 @@ REM
 - Diff-style `-` rows that match the replaced lines are accepted.
 - A patch that does not parse writes nothing. When its problems all lie in some files' sections, the refusal carries a
   token holding the other sections, so `REAPPLY TOKEN` followed by only the corrected sections applies the whole patch.
-- Every section is checked before anything is written. Each file is written atomically, keeping its BOM, line endings,
-  final newline, mode and owner. New rows end as most of the file's lines do. Hardlinked targets are refused.
+- Every section is checked before anything is written, and every file of a patch is written whole beside its place before
+  the first one gets its name, so a folder that cannot be written in or a cancelled call leaves all of them as they were.
+  Should one still fail after that, the error says what was written and gives its new tags.
+- Each file is replaced atomically, keeping its BOM, line endings, final newline, mode, owner and, on Linux, access
+  control list. New rows end as most of the file's lines do. Hardlinked targets are refused.
 - The response gives the new tag and one unchanged row on each side of every change; rows the agent sent print as
   `[lines 40-46 as you sent them]`.
 - The edit applies but warns when a range looks one line off, brackets stop balancing, the file stops parsing, a Java

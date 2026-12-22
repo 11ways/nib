@@ -10,6 +10,9 @@ const (
 
 // wrote notes that an edit or write of any session is writing canonical now.
 func (e *Engine) wrote(canonical string) {
+	if e.landing != nil {
+		e.landing(canonical)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := time.Now()

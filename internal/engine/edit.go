@@ -1383,9 +1383,18 @@ func (h *handle) release() {
 
 // locked takes locks in canonical order so concurrent multi-file patches cannot deadlock; handles stay open until run returns.
 // With failed, a request whose path cannot be resolved is reported there and left out instead of ending the call.
-func locked[T any](ctx *Context, requests []*request, runWith func(handles []*handle) (T, error), failed func(r *request, err error)) (T, error) {
+func locked[T any](ctx *Context, requests []*request, runWith func(handles []*handle) (T, error), failed func(r *request, err error)) (result T, err error) {
 	var zero T
 	var resolved []*handle
+	// The folders made for new files go again when the call fails, but for those that hold something by then.
+	var made []string
+	defer func() {
+		if err != nil {
+			for _, folder := range made {
+				_ = os.Remove(folder)
+			}
+		}
+	}()
 	// A moved file and its destination are claimed together, so a refused pair leaves neither behind.
 	claim := func(handles ...*handle) error {
 		for index, h := range handles {
@@ -1398,17 +1407,24 @@ func locked[T any](ctx *Context, requests []*request, runWith func(handles []*ha
 		resolved = append(resolved, handles...)
 		return nil
 	}
+	granted := map[string]bool{}
 	authorize := func(canonical, action string) error {
+		if granted[canonical] {
+			return nil
+		}
 		if err := authorizeWrite(ctx, canonical, action); err != nil {
 			return &denied{err}
 		}
+		granted[canonical] = true
 		return nil
 	}
-	// prepare creates the parents of a path the checks above passed, then authorizes the canonical path that symlinks may redirect to.
+	// prepare creates the parents of a path the checks below passed, then authorizes the canonical path when a link redirects it elsewhere.
 	prepare := func(filePath, action string, create bool) (*target, error) {
 		requested := ctx.resolve(filePath)
 		if create {
-			if err := os.MkdirAll(filepath.Dir(requested), 0o777); err != nil {
+			folders, err := makeFolders(filepath.Dir(requested))
+			made = append(folders, made...)
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -1430,7 +1446,8 @@ func locked[T any](ctx *Context, requests []*request, runWith func(handles []*ha
 		}
 		return paths
 	}
-	// Every path of the call is judged before a parent directory is created for any of them: by the sandbox first, then by the roots check.
+	// Every path of the call is judged, a new file's by where its folder's links lead, before a parent directory is created for any of
+	// them: by the sandbox first, then by the roots check, which may ask the user.
 	for _, r := range requests {
 		for _, p := range pathsOf(r) {
 			refused, err := outsideSandbox(ctx, p[0])
@@ -1444,8 +1461,15 @@ func locked[T any](ctx *Context, requests []*request, runWith func(handles []*ha
 	}
 	for _, r := range requests {
 		for _, p := range pathsOf(r) {
-			if err := authorizeWrite(ctx, ctx.resolve(p[0]), p[1]); err != nil {
-				return zero, err
+			judged := []string{ctx.resolve(p[0])}
+			if p[1] == "create" {
+				judged = append(judged, landing(judged[0]))
+			}
+			for _, canonical := range judged {
+				var d *denied
+				if err := authorize(canonical, p[1]); errors.As(err, &d) {
+					return zero, d.cause
+				}
 			}
 		}
 	}
@@ -1515,7 +1539,7 @@ func locked[T any](ctx *Context, requests []*request, runWith func(handles []*ha
 		}
 		h := ordered[index]
 		return serialized(h.target.canonical, ctx, func() (T, error) {
-			return inParent(h.target, func(p *parent) (T, error) {
+			return inParent(ctx, h.target, func(p *parent) (T, error) {
 				h.parent = p
 				if h.leads != nil {
 					file, err := os.OpenFile(h.leads.canonical, os.O_RDONLY|platform.NonBlock, 0)
@@ -1910,9 +1934,7 @@ func stageCreate(ctx *Context, store *snapshots.Store, h *handle) (*staged, erro
 	if err != nil {
 		return nil, err
 	}
-	if _, err := h.parent.root.Lstat(h.parent.name); err == nil {
-		return nil, fmt.Errorf("%s already exists; edit it with a [PATH#TAG] section, or write it with its tag to overwrite", h.target.display)
-	} else if !missing(err) {
+	if err := nameFree(h); err != nil {
 		return nil, err
 	}
 	return &staged{kind: stagedCreate, handle: h, bytes: data, created: viewOf(decoded), warnings: dataWarnings(ctx, store, h.target.canonical, nil, viewOf(decoded).Lines)}, nil
@@ -1921,6 +1943,16 @@ func stageCreate(ctx *Context, store *snapshots.Store, h *handle) (*staged, erro
 func destinationFree(h *handle) error {
 	if _, err := h.parent.root.Lstat(h.parent.name); err == nil {
 		return fmt.Errorf("Destination %s already exists; REM it in its own section first", h.target.display)
+	} else if !missing(err) {
+		return err
+	}
+	return nil
+}
+
+// nameFree fails when something has the name of the file h creates.
+func nameFree(h *handle) error {
+	if _, err := h.parent.root.Lstat(h.parent.name); err == nil {
+		return fmt.Errorf("%s already exists; edit it with a [PATH#TAG] section, or write it with its tag to overwrite", h.target.display)
 	} else if !missing(err) {
 		return err
 	}
@@ -1957,7 +1989,9 @@ type response struct {
 	record func()
 }
 
-// commit publishes every staged change in order; a failure after the first write names what already landed.
+// commit publishes the staged changes together: every file is written whole beside its place before the first gets its name, so what can
+// fail, a folder that cannot be written in, a full disk or a cancelled call, fails while nothing has changed. From the first on no cancel is
+// asked for, and what still fails, as a file another program changed at that moment, names what landed and gives its new tags.
 func commit(ctx *Context, store *snapshots.Store, can *trash.Can, wrote func(string), items []*staged, shownByPreview map[string]map[int]bool) ([]string, error) {
 	var changes []*staged
 	for _, item := range items {
@@ -1986,11 +2020,49 @@ func commit(ctx *Context, store *snapshots.Store, can *trash.Can, wrote func(str
 		ctx.worked(item.handle)
 	}
 	responses := make([]response, len(items))
+	of := map[*staged]response{}
 	for i, item := range items {
 		responses[i] = respond(ctx, store, item, shownByPreview)
+		of[item] = responses[i]
 	}
-	var written []string
+	stages := map[*staged]*stagedFile{}
+	defer func() {
+		for _, s := range stages {
+			_ = s.drop()
+		}
+	}()
+	// nothing is a failure before the first change; a patch of several files says none was written, since its error names one.
+	nothing := func(item *staged, err error) error {
+		if ctx.aborted() != nil || len(changes) == 1 {
+			return err
+		}
+		return &wrapped{fmt.Sprintf("Nothing was written; %s failed: %v", item.handle.target.display, err), err}
+	}
 	for _, item := range changes {
+		s, err := stage(ctx, item)
+		if err != nil {
+			return nil, nothing(item, err)
+		}
+		if s != nil {
+			stages[item] = s
+		}
+	}
+	// One change is checked as it lands; of several, all are first, so a file that changed meanwhile keeps the others from landing.
+	if len(changes) > 1 {
+		for _, item := range changes {
+			if err := item.ready(); err != nil {
+				return nil, nothing(item, err)
+			}
+		}
+	}
+	if err := ctx.checkAbort(); err != nil {
+		return nil, err
+	}
+	// Deletions go first: the trash can refuse a file in more ways than a rename in a folder just written in.
+	ordered := slices.Clone(changes)
+	slices.SortStableFunc(ordered, func(a, b *staged) int { return landingOrder(a) - landingOrder(b) })
+	var landed []*staged
+	for index, item := range ordered {
 		// Marked before and after, so a command's end that checks between them still finds the write.
 		marked := []string{item.handle.target.canonical}
 		if d := item.handle.destination; d != nil {
@@ -1999,61 +2071,20 @@ func commit(ctx *Context, store *snapshots.Store, can *trash.Can, wrote func(str
 		for _, path := range marked {
 			wrote(path)
 		}
-		err := func() error {
-			h := item.handle
-			switch item.kind {
-			case stagedCreate:
-				options := publishOptions{}
-				if item.replace != nil {
-					options.replace = item.replace.info
-					options.validate = func() error { return unchanged(h, item.replace) }
-					options.release = h.release
-				}
-				return publish(h.parent, h.target.canonical, item.bytes, ctx, options)
-			case stagedRemove:
-				if h.leads != nil {
-					if link, err := os.Readlink(h.target.canonical); err != nil || link != item.link {
-						return errors.New("Link changed before it was removed; read again")
-					}
-				} else if err := unchanged(h, item.current); err != nil {
-					return err
-				}
-				if err := h.parent.check(); err != nil {
-					return err
-				}
-				_, err := can.PutBy(h.target.canonical, h.parent.moveOut, h.parent.removeOut, h.target.canonical, ctx.Sandbox)
-				return err
-			}
-			if d := h.destination; d != nil {
-				if err := unchanged(h, item.current); err != nil {
-					return err
-				}
-				if err := publish(d.parent, d.target.canonical, item.applied.bytes, ctx, publishOptions{mode: rawMode(item.current.info), hasMode: true}); err != nil {
-					return err
-				}
-				if h.request.move != "" {
-					if err := unchanged(h, item.current); err != nil {
-						return err
-					}
-					if err := h.parent.check(); err != nil {
-						return err
-					}
-					return h.parent.root.Remove(h.parent.name)
-				}
-				return nil
-			}
-			return publish(h.parent, h.target.canonical, item.applied.bytes, ctx, publishOptions{replace: item.current.info, validate: func() error { return unchanged(h, item.current) }, release: h.release})
-		}()
+		changed, err := land(ctx, can, item, stages[item])
 		for _, path := range marked {
 			wrote(path)
 		}
-		if err != nil {
-			if len(written) == 0 {
-				return nil, err
-			}
-			return nil, &wrapped{fmt.Sprintf("Patch partially applied: %s already written; %s failed: %s", strings.Join(written, ", "), item.handle.target.display, err.Error()), err}
+		if changed {
+			landed = append(landed, item)
 		}
-		written = append(written, item.handle.target.display)
+		if err == nil {
+			continue
+		}
+		if len(landed) == 0 {
+			return nil, nothing(item, err)
+		}
+		return nil, partly(items, landed, ordered[index:], of, item, err)
 	}
 	texts := make([]string, len(responses))
 	for i, r := range responses {
@@ -2061,6 +2092,115 @@ func commit(ctx *Context, store *snapshots.Store, can *trash.Can, wrote func(str
 		texts[i] = r.text
 	}
 	return texts, nil
+}
+
+// landingOrder puts deletions before the changes that only need a name.
+func landingOrder(item *staged) int {
+	if item.kind == stagedRemove {
+		return 0
+	}
+	return 1
+}
+
+// stage writes what item will publish beside its place, or for a removal checks that its folder can change; nil for a removal.
+func stage(ctx *Context, item *staged) (*stagedFile, error) {
+	h := item.handle
+	switch {
+	case item.kind == stagedCreate && item.replace != nil:
+		return stageFile(h.parent, h.target.canonical, item.bytes, ctx, publishOptions{replace: item.replace.info, like: h.file, validate: item.ready, release: h.release})
+	case item.kind == stagedCreate:
+		return stageFile(h.parent, h.target.canonical, item.bytes, ctx, publishOptions{})
+	case item.kind == stagedRemove:
+		return nil, h.parent.writable()
+	case h.destination == nil:
+		return stageFile(h.parent, h.target.canonical, item.applied.bytes, ctx, publishOptions{replace: item.current.info, like: h.file, validate: item.ready, release: h.release})
+	}
+	if h.request.move != "" {
+		if err := h.parent.writable(); err != nil {
+			return nil, err
+		}
+	}
+	d := h.destination
+	return stageFile(d.parent, d.target.canonical, item.applied.bytes, ctx, publishOptions{mode: rawMode(item.current.info), hasMode: true, like: h.file, validate: item.ready})
+}
+
+// ready fails unless the file item changes is still as it was staged, and a new file's name still free.
+func (item *staged) ready() error {
+	h := item.handle
+	switch {
+	case h.leads != nil:
+		if link, err := os.Readlink(h.target.canonical); err != nil || link != item.link {
+			return errors.New("Link changed before it was removed; read again")
+		}
+		return nil
+	case item.kind == stagedCreate && item.replace == nil:
+		return nameFree(h)
+	case item.kind == stagedCreate:
+		return unchanged(h, item.replace)
+	}
+	return unchanged(h, item.current)
+}
+
+// land makes item's change, its stage's file getting its name, and says whether the workspace changed, which it can have with an error too.
+func land(ctx *Context, can *trash.Can, item *staged, staged *stagedFile) (changed bool, err error) {
+	h := item.handle
+	if item.kind == stagedRemove {
+		if err := item.ready(); err != nil {
+			return false, err
+		}
+		if err := h.parent.still(); err != nil {
+			return false, err
+		}
+		_, err := can.PutBy(h.target.canonical, h.parent.moveOut, h.parent.removeOut, h.target.canonical, ctx.Sandbox)
+		return err == nil, err
+	}
+	err = staged.put()
+	if err != nil || h.destination == nil || h.request.move == "" {
+		return staged.landed, err
+	}
+	// A move's file goes once its copy is there; when it cannot, the copy goes instead, so the file is never in both places.
+	if err = unchanged(h, item.current); err == nil {
+		if err = h.parent.still(); err == nil {
+			err = h.parent.root.Remove(h.parent.name)
+		}
+	}
+	if err == nil {
+		return true, nil
+	}
+	d := h.destination.parent
+	if uerr := d.root.Remove(d.name); uerr != nil {
+		return true, &wrapped{fmt.Sprintf("%v; it was copied to %s and stayed", err, h.destination.target.display), err}
+	}
+	return false, err
+}
+
+// partly is the error for a patch some of whose changes landed before failed's err: what did and did not, then each landed change's
+// response, recorded as any is, so its new tag and rows are the agent's to go on from.
+func partly(items, landed, rest []*staged, of map[*staged]response, failed *staged, err error) error {
+	name := func(item *staged) string { return item.handle.target.display }
+	var written, not, texts []string
+	for _, item := range items {
+		switch {
+		case slices.Contains(landed, item):
+			written = append(written, name(item))
+			r := of[item]
+			r.record()
+			texts = append(texts, r.text)
+		case slices.Contains(rest, item):
+			not = append(not, name(item))
+		}
+	}
+	were := func(names []string) string {
+		if len(names) == 1 {
+			return names[0] + " was"
+		}
+		return listNames(names) + " were"
+	}
+	message := fmt.Sprintf("Patch partly applied: %s failed: %v. %s written", name(failed), err, were(written))
+	if len(not) > 0 {
+		message += fmt.Sprintf("; %s not", were(not))
+	}
+	return &wrapped{message + ". Send only what is missing, with the new tags of what was written:\n\n" + strings.Join(texts, "\n\n"), err}
 }
 
 func allLines(n int) []int {
@@ -2260,6 +2400,8 @@ type Engine struct {
 	tokens map[string]storedPatch
 	order  []string
 	writes map[string]time.Time
+	// landing, which only tests set, is told each file a call is about to change.
+	landing func(canonical string)
 }
 
 type storedPatch struct {

@@ -958,7 +958,7 @@ func (e *Engine) Read(ctx *Context, args ReadArgs) (result Result, err error) {
 // entryBlock is read's block for one resolved path: a listing, facts, plain lines, an image note, changes since a tag, or rows.
 func (e *Engine) entryBlock(ctx *Context, t *target, sel selection, since string, args ReadArgs, maxLineLength int, images *[]Image) (*block, error) {
 	return serialized(t.canonical, ctx, func() (*block, error) {
-		return inParent(t, func(p *parent) (*block, error) {
+		return inParent(ctx, t, func(p *parent) (*block, error) {
 			file, err := p.open()
 			if err != nil {
 				return nil, err

@@ -52,18 +52,7 @@ func outsideSandbox(ctx *Context, input string) (string, error) {
 	if !ctx.Sandbox {
 		return "", nil
 	}
-	existing := ctx.resolve(input)
-	var rest []string
-	real, err := realpath(existing)
-	for err != nil && filepath.Dir(existing) != existing {
-		rest = append([]string{filepath.Base(existing)}, rest...)
-		existing = filepath.Dir(existing)
-		real, err = realpath(existing)
-	}
-	if err != nil {
-		real = existing
-	}
-	canonical := filepath.Join(append([]string{real}, rest...)...)
+	canonical := nearest(ctx.resolve(input))
 	roots, err := workspaceRoots(ctx)
 	if err != nil {
 		return "", err
@@ -113,10 +102,11 @@ func missingPath(entry string, ctx *Context) string {
 	return fmt.Sprintf("%s does not exist; for line %s, write %s:%[2]s, and for %[4]s lines from it, %[3]s:%[2]s+%[4]s", entry, pair[2], pair[1], pair[3])
 }
 
-// target is a canonicalized path; check fails when it no longer resolves the same way.
+// target is a canonicalized path; still fails when it no longer resolves the same way, and check then or when the call was cancelled.
 type target struct {
 	canonical string
 	display   string
+	still     func() error
 	check     func() error
 	// rev is "@REV" for a file or commit as of a revision, whose rows are never anchors, else ""; commit is whether it is the commit.
 	rev    string
@@ -214,21 +204,53 @@ func resolveTarget(input string, ctx *Context, create bool) (*target, error) {
 		roots, _ := workspaceRoots(ctx)
 		return nil, &Outside{fmt.Sprintf("%s resolves outside the sandbox, which allows only %s", input, strings.Join(roots, ", "))}
 	}
-	return &target{
-		canonical: canonical,
-		display:   ctx.display(canonical),
-		check: func() error {
-			if err := ctx.checkAbort(); err != nil {
-				return err
-			}
-			again, err := locate()
-			parent, perr := realpath(filepath.Dir(canonical))
-			if err != nil || perr != nil || again != canonical || parent != filepath.Dir(canonical) {
-				return errors.New("Path changed during operation; read again")
-			}
-			return nil
-		},
-	}, nil
+	still := func() error {
+		again, err := locate()
+		parent, perr := realpath(filepath.Dir(canonical))
+		if err != nil || perr != nil || again != canonical || parent != filepath.Dir(canonical) {
+			return errors.New("Path changed during operation; read again")
+		}
+		return nil
+	}
+	return &target{canonical: canonical, display: ctx.display(canonical), still: still, check: func() error {
+		if err := ctx.checkAbort(); err != nil {
+			return err
+		}
+		return still()
+	}}, nil
+}
+
+// landing is where the file at the absolute path requested would be made: its folder with every link resolved, by its nearest existing
+// parent, so it is known before any folder is created. A final link is the file's own name, as in resolveTarget's create.
+func landing(requested string) string {
+	return filepath.Join(nearest(filepath.Dir(requested)), filepath.Base(requested))
+}
+
+// nearest is path with the links of its nearest existing parent resolved.
+func nearest(path string) string {
+	var rest []string
+	existing := path
+	real, err := realpath(existing)
+	for err != nil && filepath.Dir(existing) != existing {
+		rest = append([]string{filepath.Base(existing)}, rest...)
+		existing = filepath.Dir(existing)
+		real, err = realpath(existing)
+	}
+	if err != nil {
+		real = existing
+	}
+	return filepath.Join(append([]string{real}, rest...)...)
+}
+
+// makeFolders creates directory and the parents it lacks, and gives those it made, the deepest first.
+func makeFolders(directory string) (made []string, err error) {
+	for path := directory; ; path = filepath.Dir(path) {
+		if _, err := os.Stat(path); !missing(err) || filepath.Dir(path) == path {
+			break
+		}
+		made = append(made, path)
+	}
+	return made, os.MkdirAll(directory, 0o777)
 }
 
 // authorizeWrite lets writes inside a workspace root proceed; anything else needs ctx.Authorize, and is refused without it.
@@ -249,16 +271,17 @@ func authorizeWrite(ctx *Context, canonical, action string) error {
 }
 
 // parent is a target's directory pinned as an open root, so every operation on its entry, name ("." for the directory itself), happens in
-// that directory even if the path to it changes; check fails once the path no longer names it.
+// that directory even if the path to it changes; still fails once the path no longer names it, and check then or when the call was cancelled.
 type parent struct {
 	directory string
 	root      *os.Root
 	self      *os.File
 	name      string
+	still     func() error
 	check     func() error
 }
 
-func inParent[T any](t *target, run func(p *parent) (T, error)) (T, error) {
+func inParent[T any](ctx *Context, t *target, run func(p *parent) (T, error)) (T, error) {
 	var zero T
 	directory := filepath.Dir(t.canonical)
 	root, err := os.OpenRoot(directory)
@@ -279,25 +302,25 @@ func inParent[T any](t *target, run func(p *parent) (T, error)) (T, error) {
 	if t.canonical == directory {
 		name = "."
 	}
-	p := &parent{
-		directory: directory,
-		root:      root,
-		self:      self,
-		name:      name,
-		check: func() error {
-			if err := t.check(); err != nil {
-				return err
-			}
-			current, err := os.Lstat(directory)
-			if err != nil {
-				return err
-			}
-			if !os.SameFile(current, info) {
-				return errors.New("Parent directory changed; read again")
-			}
-			return nil
-		},
+	still := func() error {
+		if err := t.still(); err != nil {
+			return err
+		}
+		current, err := os.Lstat(directory)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(current, info) {
+			return errors.New("Parent directory changed; read again")
+		}
+		return nil
 	}
+	p := &parent{directory: directory, root: root, self: self, name: name, still: still, check: func() error {
+		if err := ctx.checkAbort(); err != nil {
+			return err
+		}
+		return still()
+	}}
 	if err := p.check(); err != nil {
 		return zero, err
 	}
@@ -337,6 +360,9 @@ type publishOptions struct {
 	mode     uint32
 	hasMode  bool
 	validate func() error
+	// like is the open file whose access control list the new one gets, with a replacement's or mode's bits; a file made anew has none, and
+	// gets the access any program's would.
+	like *os.File
 	// release closes the caller's own handle on the file a replacement goes over, where an open file cannot be replaced (Windows).
 	release func()
 }
@@ -347,134 +373,181 @@ func randomName() string {
 	return hex.EncodeToString(b)
 }
 
-// processUmask is the file creation mask new files are made with.
-var processUmask = platform.Umask
+// stagedFile is a file written whole beside the one it becomes, under a name of nib's own: put gives it its name, drop removes it.
+type stagedFile struct {
+	parent    *parent
+	canonical string
+	name      string
+	file      *os.File
+	options   publishOptions
+	// landed is whether the file has its name.
+	landed bool
+}
 
-// publish stages bytes beside canonical and renames them over it (replace) or links them into place exclusively, all inside the pinned
-// parent; neither is a sandbox or external CAS.
-func publish(p *parent, canonical string, data []byte, ctx *Context, options publishOptions) (err error) {
+// stageName is a new stage's name. Stages are never swept by their pattern: only the name a call made itself is ever removed.
+func stageName() string { return ".nib-" + randomName() + ".tmp" }
+
+// stageFile writes data beside canonical, inside the pinned parent, with the owner, mode and access the file will have, synced to disk.
+func stageFile(p *parent, canonical string, data []byte, ctx *Context, options publishOptions) (staged *stagedFile, err error) {
 	if err := p.check(); err != nil {
-		return err
+		return nil, err
 	}
-	if err := ctx.checkAbort(); err != nil {
-		return err
+	// The final access is given once the bytes are there; a file made anew keeps what the umask or the folder's default list make of 0666.
+	fresh := options.replace == nil && !options.hasMode
+	create := os.FileMode(0o600)
+	if fresh {
+		create = 0o666
 	}
-	name := ".nib-" + randomName() + ".tmp"
-	file, err := p.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	name := stageName()
+	file, err := p.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, create)
 	if err != nil {
-		return err
+		return nil, unwritable(p, err)
 	}
-	published := false
+	s := &stagedFile{parent: p, canonical: canonical, name: name, file: file, options: options}
 	defer func() {
-		// Never sweep temp-name patterns or remove a replacement someone else put at our unique name.
-		cleanup := func() error {
-			current, lerr := p.root.Lstat(name)
-			if lerr != nil {
-				if missing(lerr) {
-					return nil
+		if err != nil {
+			if derr := s.drop(); derr != nil {
+				err = &wrapped{fmt.Sprintf("%v; and its stage %s stayed: %v", err, name, derr), err}
+			}
+		}
+	}()
+	if err := s.own(); err != nil {
+		return nil, err
+	}
+	for written := 0; written < len(data); {
+		if err := ctx.checkAbort(); err != nil {
+			return nil, err
+		}
+		n, err := file.WriteAt(data[written:min(len(data), written+64*1024)], int64(written))
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, errors.New("Staged write made no progress")
+		}
+		written += n
+	}
+	if options.replace != nil {
+		info, err := file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if uid, gid, ok := platform.Owner(options.replace); ok {
+			if have, haveGid, _ := platform.Owner(info); have != uid || haveGid != gid {
+				if err := file.Chown(uid, gid); err != nil {
+					return nil, err
 				}
-				return lerr
 			}
-			owned, serr := file.Stat()
-			if serr != nil {
-				return serr
-			}
-			if os.SameFile(current, owned) {
-				// Closed first, as Windows removes an open file only once its last handle is gone.
-				file.Close()
-				return p.root.Remove(name)
-			}
-			return nil
 		}
-		cerr := cleanup()
-		file.Close()
-		if cerr != nil {
-			if published {
-				err = &wrapped{"File was published, but stage cleanup failed", cerr}
-			} else if err == nil {
-				err = cerr
-			}
-			return
+	}
+	if options.like != nil {
+		if err := platform.CopyAccess(options.like, file); err != nil {
+			return nil, fmt.Errorf("its access control list could not be kept: %w", err)
 		}
-		if published && err == nil {
-			if serr := p.sync(); serr != nil {
+	}
+	if !fresh {
+		mode := options.mode
+		if options.replace != nil {
+			mode = rawMode(options.replace)
+		}
+		if err := file.Chmod(fileMode(mode)); err != nil {
+			return nil, err
+		}
+	}
+	if err := file.Sync(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// own fails unless the stage's name still names the file nib made.
+func (s *stagedFile) own() error {
+	return checkDescriptor(s.file, s.parent, s.name, filepath.Join(filepath.Dir(s.canonical), s.name))
+}
+
+// put renames the staged file over the one it replaces or links it into place exclusively; neither is a sandbox or external CAS. It asks no
+// cancelled context, so the files of one patch land together; the caller asks before the first.
+func (s *stagedFile) put() (err error) {
+	defer func() {
+		derr := s.drop()
+		switch {
+		case !s.landed || err != nil:
+		case derr != nil:
+			err = &wrapped{"File was published, but stage cleanup failed", derr}
+		default:
+			if serr := s.parent.sync(); serr != nil {
 				err = &wrapped{"File was published, but parent directory fsync failed", serr}
 			}
 		}
 	}()
-	if err = p.check(); err != nil {
-		return err
-	}
-	stagedCanonical := filepath.Join(filepath.Dir(canonical), name)
-	if err = checkDescriptor(file, p, name, stagedCanonical); err != nil {
-		return err
-	}
-	for written := 0; written < len(data); {
-		if err = ctx.checkAbort(); err != nil {
-			return err
-		}
-		n, werr := file.WriteAt(data[written:min(len(data), written+64*1024)], int64(written))
-		if werr != nil {
-			return werr
-		}
-		if n == 0 {
-			return errors.New("Staged write made no progress")
-		}
-		written += n
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if options.replace != nil {
-		if uid, gid, ok := platform.Owner(options.replace); ok {
-			if have, haveGid, _ := platform.Owner(info); have != uid || haveGid != gid {
-				if err = file.Chown(uid, gid); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	// Replacement preserves POSIX ownership and mode, not ACLs or extended attributes.
-	mode := uint32(0o666 &^ processUmask)
-	if options.replace != nil {
-		mode = rawMode(options.replace)
-	} else if options.hasMode {
-		mode = options.mode
-	}
-	if err = file.Chmod(fileMode(mode)); err != nil {
-		return err
-	}
-	if err = file.Sync(); err != nil {
-		return err
-	}
-	if options.validate != nil {
-		if err = options.validate(); err != nil {
+	if s.options.validate != nil {
+		if err := s.options.validate(); err != nil {
 			return err
 		}
 	}
-	if err = p.check(); err != nil {
+	if err := s.parent.still(); err != nil {
 		return err
 	}
-	if err = checkDescriptor(file, p, name, stagedCanonical); err != nil {
+	if err := s.own(); err != nil {
 		return err
 	}
-	if err = ctx.checkAbort(); err != nil {
-		return err
-	}
-	if options.replace != nil {
-		if options.release != nil && platform.OpenFilesBlockReplace {
-			options.release()
+	if s.options.replace != nil {
+		if s.options.release != nil && platform.OpenFilesBlockReplace {
+			s.options.release()
 		}
-		err = p.root.Rename(name, p.name)
+		err = s.parent.root.Rename(s.name, s.parent.name)
 	} else {
-		err = p.root.Link(name, p.name)
+		err = s.parent.root.Link(s.name, s.parent.name)
 	}
+	s.landed = err == nil
+	return err
+}
+
+// drop removes the stage, unless its name went to the file or to something someone else put there; once dropped, again does nothing.
+func (s *stagedFile) drop() error {
+	if s.file == nil {
+		return nil
+	}
+	file := s.file
+	s.file = nil
+	defer file.Close()
+	current, err := s.parent.root.Lstat(s.name)
+	if err != nil {
+		if missing(err) {
+			return nil
+		}
+		return err
+	}
+	owned, err := file.Stat()
 	if err != nil {
 		return err
 	}
-	published = true
-	return nil
+	if !os.SameFile(current, owned) {
+		return nil
+	}
+	// Closed first, as Windows removes an open file only once its last handle is gone.
+	file.Close()
+	return s.parent.root.Remove(s.name)
+}
+
+// writable fails unless entries of the pinned directory can change, which removing one needs: it makes a file there and removes it.
+func (p *parent) writable() error {
+	name := stageName()
+	file, err := p.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return unwritable(p, err)
+	}
+	file.Close()
+	return p.root.Remove(name)
+}
+
+// unwritable is a failure to make a file in the pinned directory, naming the directory rather than the stage's name.
+func unwritable(p *parent, err error) error {
+	var path *os.PathError
+	if errors.As(err, &path) {
+		return &wrapped{fmt.Sprintf("cannot write in %s: %v", p.directory, path.Err), err}
+	}
+	return err
 }
 
 // fileMode turns raw permission bits, setuid, setgid and sticky included, into an os.FileMode.
