@@ -25,10 +25,11 @@ type kept struct {
 // keptFile is one agent's saved names, the latest moment its context was dropped, which the harness reports only once, and the directory
 // it pinned its calls to.
 type keptFile struct {
-	Names   []keptName `json:"names"`
-	Dropped int64      `json:"dropped,omitempty"`
-	Work    string     `json:"work,omitempty"`
-	WorkAt  int64      `json:"workAt,omitempty"`
+	Names    []keptName `json:"names"`
+	Dropped  int64      `json:"dropped,omitempty"`
+	Work     string     `json:"work,omitempty"`
+	WorkAt   int64      `json:"workAt,omitempty"`
+	WorkTold int64      `json:"workTold,omitempty"`
 }
 
 type keptName struct {
@@ -86,7 +87,7 @@ func (d *Defined) Persist(agent, key string) {
 		}
 	}
 	if filepath.IsAbs(file.Work) {
-		restored.work, restored.workAt = file.Work, file.WorkAt
+		restored.work, restored.workAt, restored.workTold = file.Work, file.WorkAt, max(file.WorkTold, file.WorkAt)
 	}
 	if len(restored.list) > 0 || restored.work != "" {
 		if file.Dropped > 0 {
@@ -107,7 +108,7 @@ func (d *Defined) saveLocked(agent string) {
 	if !ok || names == nil {
 		return
 	}
-	file := keptFile{Dropped: names.dropped, Work: names.work, WorkAt: names.workAt}
+	file := keptFile{Dropped: names.dropped, Work: names.work, WorkAt: names.workAt, WorkTold: names.workTold}
 	for _, entry := range names.list {
 		file.Names = append(file.Names, keptName{entry.Name, entry.Directory, entry.at, entry.told, entry.kind})
 	}

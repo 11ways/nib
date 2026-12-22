@@ -816,6 +816,14 @@ Where the implementation departed from the text above, deliberately:
   not moved into the kept directory as they are into a worktree, since it need not be a checkout of the project. The
   directory the agent works in without a pin (its worktree, else the server's) takes the pin away, and from the
   `cd --keep` on the call's own `Directory` is the new one, so its closing notes name paths as later calls read them.
+  - **Its directory gone**, no interpreter could start there, not even for the `cd --keep` that would move the pin, so
+    the server looks before and after each call (`View.Settle`), drops the pin and tells the agent. A call that would
+    act (`edit`, `write`, `nibash`) is refused then, once: its relative paths were meant for the lost directory, and
+    running it from the main checkout is what the pin guards against. The call that deleted the directory tells of it
+    itself, so the next one runs.
+  - **The agent's context dropped**, the pin stays, as its names do, and the next call tells it again; when the agent was
+    last told is saved with the pin.
+  - **The hook** knows no pins, so the read it names in place of the built-in `Read` has an absolute path.
 - **Roots.** A failed `roots/list` keeps the last list that worked; with none yet, the sandbox allows nothing instead of
   the server's directory (the second review's finding 2).
 - **Asking the client (MCP 2026-07-28).** That protocol forbids a server's own requests (SEP-2322), so for clients on it

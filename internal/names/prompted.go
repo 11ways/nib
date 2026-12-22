@@ -49,6 +49,10 @@ func (v *View) Prompted(mentioned []string) []string {
 	if v.static != nil {
 		static, base = v.static.Entries, v.static.Base
 	}
+	// The agent reads a relative path from where its calls start.
+	if work := v.Workdir(); work != "" {
+		base = work
+	}
 	var lines []string
 	for _, entry := range v.defined.prompted(v.agent, static, mentioned) {
 		line := fmt.Sprintf("~%s = %s", entry.Name, filepath.ToSlash(plain(base, entry.Directory)))

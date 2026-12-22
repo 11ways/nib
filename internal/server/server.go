@@ -181,6 +181,7 @@ type paused struct {
 	worktree string
 	markers  bool
 	hooked   bool
+	told     []string
 }
 
 // pausedLimit bounds the paused calls a session remembers; a client that never sends one again leaves it to be dropped.
@@ -425,6 +426,8 @@ type call struct {
 	markers  bool
 	hooked   bool
 	answers  mcp.InputResponseMap
+	// told is what the call tells the agent once, which an earlier round of it had for its answer.
+	told []string
 }
 
 // question is what a paused call asks the client, under an id its answer comes back with.
@@ -443,7 +446,7 @@ func (s *Server) open(request *mcp.CallToolRequest) *call {
 		state.mu.Lock()
 		if earlier, ok := state.paused[token]; ok {
 			maps.Copy(c.answers, earlier.answers)
-			c.agent, c.worktree, c.markers, c.hooked, resumed = earlier.agent, earlier.worktree, earlier.markers, earlier.hooked, true
+			c.agent, c.worktree, c.markers, c.hooked, c.told, resumed = earlier.agent, earlier.worktree, earlier.markers, earlier.hooked, earlier.told, true
 			delete(state.paused, token)
 			state.order = slices.DeleteFunc(state.order, func(t string) bool { return t == token })
 		}
@@ -513,6 +516,26 @@ func (s *Server) directory(c *call) string {
 		return c.worktree
 	}
 	return s.options.Directory
+}
+
+// settle tells the agent, as a call of tool starts and again as it ends (tool ""), what became of the directory it keeps its calls in: that
+// its context was dropped since it heard of it, or that it is gone and calls start where they do without it. A call that acts is then
+// refused, once, as its relative paths and its command would mean another place than the agent wrote them for.
+func (s *Server) settle(c *call, tool string, notes *[]string) error {
+	// The mod polls this one, and no agent reads what it is told there.
+	if tool == "nibash_status" {
+		return nil
+	}
+	gone, untold := s.options.Names.For(s.defined, s.engineSession(c.agent)).Settle()
+	switch {
+	case gone != "" && acts[tool] != "" && tool != timerTool:
+		return fmt.Errorf("%s, where cd --keep kept your calls and relative paths, is gone, so %s. Both start in %s from now on: send the call again if it means that, or first cd --keep another directory", gone, acts[tool], s.directory(c))
+	case gone != "":
+		*notes = append(*notes, fmt.Sprintf("[%s, where cd --keep kept your calls and relative paths, is gone; both start in %s from now on]", gone, s.directory(c)))
+	case untold != "" && !c.first:
+		*notes = append(*notes, fmt.Sprintf("[your nibash calls start in %s and relative paths in every nib tool mean it, since a cd --keep from before your context was compacted or cleared; cd --keep DIR moves both]", untold))
+	}
+	return nil
 }
 
 // identify names the agent making a first round: an OpenCode session by the id OpenCode sends in the call's _meta, a Claude Code subagent by
@@ -630,7 +653,7 @@ func (s *Server) pause(c *call, q question) *mcp.CallToolResult {
 	state := s.state(c.key)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	state.paused[token] = paused{c.answers, c.agent, c.worktree, c.markers, c.hooked}
+	state.paused[token] = paused{c.answers, c.agent, c.worktree, c.markers, c.hooked, c.told}
 	state.order = append(state.order, token)
 	for len(state.order) > pausedLimit {
 		delete(state.paused, state.order[0])
@@ -817,13 +840,18 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 				end(nil)
 			}
 		}()
+		settled := s.settle(c, request.Params.Name, &c.told)
 		if c.first {
 			if greeting := s.greeting(c); greeting != "" {
-				notes = append(notes, greeting)
+				c.told = append(c.told, greeting)
 			}
 		}
+		notes = append(notes, c.told...)
 		var roots []string
 		result, err := protect(func() (engine.Result, error) {
+			if settled != nil {
+				return engine.Result{}, settled
+			}
 			if takes := s.takes[request.Params.Name]; takes != nil {
 				if err := fit(request.Params.Name, takes, args, &notes); err != nil {
 					return engine.Result{}, err
@@ -845,8 +873,12 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 				return s.pause(c, q), nil
 			}
 		}
-		// The names this call made print before the response, whose paths already use them.
-		notes = append(notes, s.defined.Announced(s.engineSession(c.agent))...)
+		// What this call has to tell prints before the response, whose paths already use the names it made; an answer for a program, which
+		// carries no notes, leaves both to the agent's next call.
+		if !result.Verbatim {
+			s.settle(c, "", &notes)
+			notes = append(notes, s.defined.Announced(s.engineSession(c.agent))...)
+		}
 		if err != nil {
 			return failure(notes, err), nil
 		}

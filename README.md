@@ -315,7 +315,9 @@ pattern RE2 cannot run exactly as sed would, or any other command, runs the syst
   (each is told on its first call), across a restart of nib too. A builder working in another checkout than the
   project's sends it once and can no longer write to the main checkout by a short path. Keeping the directory it works in
   without a pin, the project's or its Claude Code worktree, takes it away; the rest of that call prints paths as later
-  calls read them. `~name/` paths mean what they did.
+  calls read them. `~name/` paths mean what they did. After the agent's context is compacted or cleared, its next call
+  tells it of the pin again. When `DIR` is gone the pin goes with it: the agent is told where calls start instead, and
+  its first call that would run or write something is refused, once, unless its own call deleted `DIR` and told it.
 - **Jobs.** `background: true` or `cmd &` start a job, wherever the `&` stands; `jobs`, `wait`, `kill` and `disown` work on
   them as bash's do, and `$!` and `jobs -p` give a job spec (`%3`). A job is a shell of its own, which knows the jobs it
   started. A job's output goes to its log, and while its call runs also into the call's output, so `cmd & wait` shows it
@@ -435,8 +437,8 @@ subagents are told apart by nib's hook, OpenCode sessions by their session id; a
 parent had seen. When an agent's context is compacted or cleared, what it saw before stops counting. What agents saw is
 kept across restarts in `~/.local/state/nib/seen/` as hashes and line numbers, never text.
 
-The hook also refuses the built-in `Read` for files nib can read, naming the equivalent nib call; sending the same call
-again lets it through.
+The hook also refuses the built-in `Read` for files nib can read, naming the equivalent nib call with the file's absolute
+path; sending the same call again lets it through.
 
 ## Sandboxing
 

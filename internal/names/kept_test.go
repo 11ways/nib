@@ -161,3 +161,47 @@ func TestAPinnedDirectoryIsInheritedAndOutlivesTheServer(t *testing.T) {
 		t.Fatal("a relative path must be refused")
 	}
 }
+
+func TestAPinIsSettledWhenItsDirectoryGoesOrTheContextDrops(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	lane := deep(t, root, "lane")
+	dir := filepath.Join(t.TempDir(), "agents")
+	serve := func() (*Defined, *View) {
+		d := NewDefined()
+		d.Keep(dir)
+		d.Persist("builder", "key")
+		return d, (&Table{Base: root}).For(d, "builder")
+	}
+	settles := func(when string, view *View, wantGone, wantUntold string) {
+		t.Helper()
+		if gone, untold := view.Settle(); gone != wantGone || untold != wantUntold {
+			t.Fatalf("%s: gone %q untold %q, want %q and %q", when, gone, untold, wantGone, wantUntold)
+		}
+	}
+	d, view := serve()
+	settles("no pin", view, "", "")
+	if _, _, err := view.Work(lane); err != nil {
+		t.Fatal(err)
+	}
+	settles("just pinned", view, "", "")
+	_, view = serve()
+	settles("after a restart, the agent still knowing", view, "", "")
+	d, view = serve()
+	d.Forget("builder", time.Now().Add(time.Minute))
+	// The drop is saved, so a server that ends before it told the agent leaves that to the next.
+	d, view = serve()
+	d.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+	settles("after a drop and a restart", view, "", lane)
+	settles("once told", view, "", "")
+	_, view = serve()
+	settles("told before the restart", view, "", "")
+	if err := os.RemoveAll(lane); err != nil {
+		t.Fatal(err)
+	}
+	settles("the directory gone", view, lane, "")
+	if got := view.Workdir(); got != "" {
+		t.Fatalf("still pinned to %q", got)
+	}
+	_, view = serve()
+	settles("the pin gone, after a restart", view, "", "")
+}

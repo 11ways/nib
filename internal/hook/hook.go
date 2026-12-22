@@ -232,20 +232,6 @@ func lookOnly(path string) bool {
 	return err == nil && info.Size() > engine.TextLimit
 }
 
-// shown is a path as the agent should pass it to nib: relative to the session's folder when inside it, with slashes as nib prints paths.
-func shown(path, session string) string {
-	relative, err := filepath.Rel(session, path)
-	switch {
-	case err != nil:
-		return filepath.ToSlash(path)
-	case relative == ".":
-		return "."
-	case relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)):
-		return filepath.ToSlash(path)
-	}
-	return filepath.ToSlash(relative)
-}
-
 func whole(value any) (int, bool) {
 	n, ok := value.(float64)
 	return int(n), ok && n >= 0 && n == float64(int(n))
@@ -268,7 +254,8 @@ func Decide(input Input) string {
 	if !filepath.IsAbs(full) {
 		full = filepath.Join(session, file)
 	}
-	where := shown(full, session)
+	// Absolute, as a relative path means another file to nib where the agent keeps its calls elsewhere (cd --keep), or nib runs elsewhere.
+	where := filepath.ToSlash(full)
 	offset, hasOffset := whole(input.ToolInput["offset"])
 	limit, hasLimit := whole(input.ToolInput["limit"])
 	hasOffset = hasOffset && offset > 0

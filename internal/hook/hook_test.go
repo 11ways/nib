@@ -26,19 +26,24 @@ func TestReadBecomesNibReadAndOtherToolsPass(t *testing.T) {
 	readme := filepath.Join(directory, "README.md")
 	// A file outside the session's folder, as /etc/hosts is on Unix.
 	outside := filepath.Join(filepath.VolumeName(directory)+string(filepath.Separator), "etc", "hosts")
+	// The path is absolute, as nib may read a relative one from another folder than the session's (cd --keep).
+	want := func(name, selector, rest string) string {
+		return `mcp__nib__read {"paths":["` + filepath.ToSlash(filepath.Join(directory, name)) + selector + `"]` + rest + `}`
+	}
 	cases := [][2]string{
-		{call(directory, "Read", map[string]any{"file_path": readme, "offset": 10.0, "limit": 20.0}), `mcp__nib__read {"paths":["README.md:10+20"]}`},
-		{call(directory, "Read", map[string]any{"file_path": readme, "limit": 5.0}), `mcp__nib__read {"paths":["README.md:1-5"]}`},
-		{call(directory, "Read", map[string]any{"file_path": readme}), `mcp__nib__read {"paths":["README.md"]}`},
-		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "app.log"), "offset": 100.0, "limit": 50.0}), `mcp__nib__read {"paths":["app.log:100+50"],"plain":true}`},
-		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "logs/run.txt")}), `mcp__nib__read {"paths":["logs/run.txt"],"plain":true}`},
+		{call(directory, "Read", map[string]any{"file_path": readme, "offset": 10.0, "limit": 20.0}), want("README.md", ":10+20", "")},
+		{call(directory, "Read", map[string]any{"file_path": readme, "limit": 5.0}), want("README.md", ":1-5", "")},
+		{call(directory, "Read", map[string]any{"file_path": readme}), want("README.md", "", "")},
+		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "app.log"), "offset": 100.0, "limit": 50.0}), want("app.log", ":100+50", `,"plain":true`)},
+		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "logs/run.txt")}), want("logs/run.txt", "", `,"plain":true`)},
 		// A Go package named log holds code, which keeps its numbers.
-		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "src/log/logger.go")}), `mcp__nib__read {"paths":["src/log/logger.go"]}`},
+		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "src/log/logger.go")}), want("src/log/logger.go", "", "")},
+		{call(directory, "Read", map[string]any{"file_path": "README.md"}), want("README.md", "", "")},
 		{call(directory, "Read", map[string]any{"file_path": outside}), `mcp__nib__read {"paths":["` + filepath.ToSlash(outside) + `"]}`},
 		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "a.pdf")}), ""},
 		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "a.ipynb")}), ""},
 		// nib's read scales an image to what the model sees, so the built-in Read of one is refused too.
-		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "shot.PNG")}), `mcp__nib__read {"paths":["shot.PNG"]}`},
+		{call(directory, "Read", map[string]any{"file_path": filepath.Join(directory, "shot.PNG")}), want("shot.PNG", "", "")},
 		// Older setups registered the hook for these too; with nibash and deny rules they are not the hook's to refuse.
 		{call(directory, "Bash", map[string]any{"command": "cat README.md"}), ""},
 		{call(directory, "Grep", map[string]any{"pattern": "x"}), ""},

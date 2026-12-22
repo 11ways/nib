@@ -65,6 +65,8 @@ type defined struct {
 	// work is the directory the agent pinned its calls to (View.Work), "" for none, and workAt when; its subagents start with it.
 	work   string
 	workAt int64
+	// workTold is when the agent was last told of its pin, which a later drop of its context takes.
+	workTold int64
 }
 
 // made is a name nib made and has not told of yet, with the shown paths that ran through its directory.
@@ -107,7 +109,8 @@ func (d *Defined) Inherit(agent, parent string, asOf time.Time) {
 		}
 	}
 	if from.workAt < moment {
-		to.work, to.workAt = from.work, from.workAt
+		// Its first call's greeting tells it.
+		to.work, to.workAt, to.workTold = from.work, from.workAt, d.Now().UnixNano()
 	}
 	d.agents[agent] = to
 	d.saveLocked(agent)
@@ -325,6 +328,7 @@ func (v *View) Work(directory string) (now string, pinned bool, err error) {
 		d.agents[v.agent] = names
 	}
 	names.work, names.workAt = kept, d.Now().UnixNano()
+	names.workTold = names.workAt
 	d.saveLocked(v.agent)
 	return now, kept != "", nil
 }
@@ -340,4 +344,30 @@ func (v *View) Workdir() string {
 		return names.work
 	}
 	return ""
+}
+
+// Settle looks at the agent's pin as a call starts or ends: gone is one whose directory is one no more, where no call could start, so the pin
+// is dropped, and untold one the agent has not been told of since its context was dropped, which counts as told from now on.
+func (v *View) Settle() (gone, untold string) {
+	pin := v.Workdir()
+	if pin == "" {
+		return "", ""
+	}
+	info, err := os.Stat(pin)
+	d := v.defined
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	names := d.agents[v.agent]
+	switch {
+	case names == nil || names.work != pin:
+		return "", ""
+	case err != nil || !info.IsDir():
+		names.work, names.workAt, gone = "", d.Now().UnixNano(), pin
+	case names.workTold < names.dropped:
+		names.workTold, untold = d.Now().UnixNano(), pin
+	default:
+		return "", ""
+	}
+	d.saveLocked(v.agent)
+	return gone, untold
 }
