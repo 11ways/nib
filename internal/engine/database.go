@@ -67,6 +67,9 @@ func databaseAt(ctx *Context, path string) *target {
 	if err != nil {
 		return nil
 	}
+	if readable(t.canonical) != nil {
+		return nil
+	}
 	file, err := os.Open(t.canonical)
 	if err != nil {
 		return nil

@@ -1608,6 +1608,9 @@ func locked[T any](ctx *Context, requests []*request, runWith func(handles []*ha
 			return inParent(ctx, h.target, func(p *parent) (T, error) {
 				h.parent = p
 				if h.leads != nil {
+					if err := readable(h.leads.canonical); err != nil {
+						return zero, err
+					}
 					file, err := os.OpenFile(h.leads.canonical, os.O_RDONLY|platform.NonBlock, 0)
 					if err != nil {
 						return zero, err

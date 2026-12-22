@@ -24,18 +24,25 @@ type Source struct {
 	// BOM is set when the file starts with a byte order mark, which View's first line leaves out but a program reading the file sees.
 	BOM  bool
 	path string
+	// stream is what a Source of OpenStream reads, once; nil once spent, when spent says so.
+	stream io.ReadCloser
+	spent  bool
 }
 
 // ErrDirectory is returned by OpenSource for a directory, which the shell commands report the way GNU tools do.
 var ErrDirectory = errors.New("Is a directory")
 
-// OpenSource opens an absolute path the way read does (sandbox, links, named directories) and records its version, with no line seen yet.
+// OpenSource opens an absolute path the way read does (sandbox, links, named directories) and records its version, with no line seen yet. A
+// pipe or device is refused with ErrNotRegular, unopened, for OpenStream.
 func (e *Engine) OpenSource(ctx *Context, path string) (*Source, error) {
 	t, err := resolveTarget(path, ctx, false)
 	if err != nil {
 		return nil, err
 	}
 	return serialized(t.canonical, ctx, func() (*Source, error) {
+		if err := readable(t.canonical); err != nil {
+			return nil, err
+		}
 		file, err := os.OpenFile(t.canonical, os.O_RDONLY|nonblock, 0)
 		if err != nil {
 			return nil, err
@@ -87,8 +94,29 @@ func (s *Source) Raw(each func(line int, text string) bool) error {
 	return s.lines(false, each)
 }
 
-// Open opens the file the source was opened from, for a command that needs its bytes as they are.
-func (s *Source) Open() (*os.File, error) { return os.Open(s.path) }
+// Open opens the file the source was opened from, for a command that needs its bytes as they are; a stream has no file to open again.
+func (s *Source) Open() (*os.File, error) {
+	if s.Streamed() {
+		return nil, errSpent
+	}
+	return os.Open(s.path)
+}
+
+// Streamed says whether the source is one of OpenStream's, which has no size and is read once.
+func (s *Source) Streamed() bool { return s.stream != nil || s.spent }
+
+// Reader is the source's bytes as they are, which the caller closes; a stream's are given once.
+func (s *Source) Reader() (io.ReadCloser, error) {
+	if s.Streamed() {
+		stream := s.stream
+		s.stream, s.spent = nil, true
+		if stream == nil {
+			return nil, errSpent
+		}
+		return stream, nil
+	}
+	return os.Open(s.path)
+}
 
 func (s *Source) lines(valid bool, each func(line int, text string) bool) error {
 	if s.View != nil {
@@ -103,7 +131,7 @@ func (s *Source) lines(valid bool, each func(line int, text string) bool) error 
 		}
 		return nil
 	}
-	file, err := os.Open(s.path)
+	file, err := s.Reader()
 	if err != nil {
 		return err
 	}

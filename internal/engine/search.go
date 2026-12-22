@@ -1171,6 +1171,11 @@ func (e *Engine) Grep(ctx *Context, args GrepArgs) (result Result, err error) {
 			skipped = append(skipped, entry+": line selectors need a file, not a directory")
 			continue
 		}
+		// ripgrep would wait on a pipe for its writer.
+		if !found.IsDir() && !found.Mode().IsRegular() {
+			skipped = append(skipped, entry+": "+ErrNotRegular.Error())
+			continue
+		}
 		kept = append(kept, entry)
 		earlier, had := selections[root]
 		if _, seen := selectionSet[root]; !seen {

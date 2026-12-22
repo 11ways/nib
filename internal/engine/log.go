@@ -63,6 +63,9 @@ func (e *Engine) ReadLog(ctx *Context, entry string, limit int, from func(*LogFi
 		return revisionLog(ctx, rev, limit, from)
 	}
 	return serialized(t.canonical, ctx, func() (*LogFile, error) {
+		if err := readable(t.canonical); err != nil {
+			return nil, fmt.Errorf("%s: %w", entry, err)
+		}
 		file, err := os.OpenFile(t.canonical, os.O_RDONLY|nonblock, 0)
 		if err != nil {
 			return nil, err

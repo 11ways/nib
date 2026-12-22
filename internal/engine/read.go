@@ -972,7 +972,8 @@ func entryProblem(entry string, err error) string {
 	}
 	var none *noCommit
 	var out *Outside
-	if errors.As(err, &none) || errors.As(err, &out) || strings.Contains(err.Error(), entry) {
+	named := regexp.MustCompile(`(^|\s)` + regexp.QuoteMeta(entry) + `($|[\s:;,])`)
+	if errors.As(err, &none) || errors.As(err, &out) || named.MatchString(err.Error()) {
 		return err.Error()
 	}
 	return fmt.Sprintf("%s: %v", entry, err)

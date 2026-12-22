@@ -327,8 +327,19 @@ func inParent[T any](ctx *Context, t *target, run func(p *parent) (T, error)) (T
 	return run(p)
 }
 
-// open opens the pinned entry for reading, without waiting on a FIFO.
+// readable fails with ErrNotRegular when the file at path is a pipe, a device or a socket.
+func readable(path string) error {
+	if info, err := os.Stat(path); err == nil && !info.IsDir() && !info.Mode().IsRegular() {
+		return ErrNotRegular
+	}
+	return nil
+}
+
+// open opens the pinned entry for reading, unless it is a pipe or device, and without waiting on one that took its place since.
 func (p *parent) open() (*os.File, error) {
+	if info, err := p.root.Lstat(p.name); err == nil && !info.IsDir() && !info.Mode().IsRegular() {
+		return nil, ErrNotRegular
+	}
 	return p.root.OpenFile(p.name, os.O_RDONLY|platform.NonBlock, 0)
 }
 
@@ -570,7 +581,7 @@ func snapshot(file *os.File, limit int) (*held, error) {
 		return nil, err
 	}
 	if !before.Mode().IsRegular() {
-		return nil, errors.New("Only regular files are supported")
+		return nil, ErrNotRegular
 	}
 	if before.Size() > int64(limit) {
 		return nil, fmt.Errorf("File exceeds %d byte size limit", limit)
