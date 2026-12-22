@@ -45,6 +45,9 @@ var (
 	move         = regexp.MustCompile(`^MV (.+)$`)
 	copyLine     = regexp.MustCompile(`^CP (.+)$`)
 	importLine   = regexp.MustCompile(`^IMPORT (.+)$`)
+	fromPut      = regexp.MustCompile(`^(PUT \S+:) *FROM\b *(.*)$`)
+	fromLines    = regexp.MustCompile(`^(?:(.+)#([0-9A-Fa-f]{4})\]? *[ :] *)?([1-9][0-9.=*, ]*)$`)
+	fromRange    = regexp.MustCompile(`^([1-9][0-9]*)(?:\.=([1-9][0-9]*)|(\*))?$`)
 	tagLike      = regexp.MustCompile(`#[0-9A-Za-z]*$`)
 	contaminated = []struct {
 		pattern *regexp.Regexp
@@ -343,6 +346,36 @@ func parseLine(line string, at int, current **Section, sections *[]*Section, row
 	checks := 1
 	body := true
 	quotes := false
+	// A PUT that copies its lines says which after its colon, where it otherwise ends.
+	var from *snapshots.Copied
+	if copied := fromPut.FindStringSubmatch(line); copied != nil {
+		from = &snapshots.Copied{}
+		const form = "FROM names a file with its tag and lines of it, as in PUT >40: FROM src/a.ts#3C4D 10.=60 (or 10.=20,30.=35, or 10* for a block)"
+		named := fromLines.FindStringSubmatch(copied[2])
+		if named == nil {
+			fail(at, form)
+		}
+		if named[1] != "" {
+			from.Path, from.Tag = unquote(strings.TrimPrefix(named[1], "[")), strings.ToUpper(named[2])
+		} else if section.Tag == nil {
+			fail(at, "FROM without a file copies from this section's own, whose lines need its tag in the header")
+		}
+		for _, part := range strings.Split(named[3], ",") {
+			span := fromRange.FindStringSubmatch(js.Trim(part))
+			if span == nil {
+				fail(at, form)
+			}
+			lines := snapshots.Range{Start: atoi(span[1]), End: atoi(span[1]), Block: span[3] != ""}
+			if span[2] != "" {
+				lines.End = atoi(span[2])
+			}
+			if lines.End < lines.Start {
+				fail(at, fmt.Sprintf("range %d.=%d is reversed", lines.Start, lines.End))
+			}
+			from.Ranges = append(from.Ranges, lines)
+		}
+		line = copied[1]
+	}
 	r := rangePut.FindStringSubmatch(line)
 	s := singlePut.FindStringSubmatch(line)
 	c := colonPut.FindStringSubmatch(line)
@@ -434,7 +467,12 @@ func parseLine(line string, at int, current **Section, sections *[]*Section, row
 	if len(old) > 0 && !quotes {
 		fail(at, "- rows only go under PUT N.=M:, PUT N:, CUT N.=M or CUT N, where they must match the lines being replaced")
 	}
-	if body && len(content) == 0 {
+	if from != nil {
+		if len(content) > 0 {
+			fail(at, "a PUT with FROM takes no + rows, since it writes the lines it copies; put other rows in a hunk of their own, or edit the copy afterwards")
+		}
+		edit.From = from
+	} else if body && len(content) == 0 {
 		if isSub {
 			fail(at, "SUB needs + rows with the new text (a lone + deletes the old text)")
 		}

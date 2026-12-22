@@ -241,6 +241,7 @@ REM
 | `CUT N.=M` / `CUT N` | Delete lines. |
 | `PUT N*:` / `CUT N*` | Replace / delete the block starting at line `N`. |
 | `PUT >N*:` | Insert after the block starting at line `N`. |
+| `PUT >N: FROM PATH#TAG A.=B` | With any `PUT`: copy lines `A..B` of the file at `PATH` in place of `+` rows. |
 | `SUB N: OLD` | Replace text `OLD`, which occurs once on line `N`, with the `+` rows; a lone `+` deletes it. |
 | `~TEXT` | Under a `PUT` or `CUT`: check that line `N` starts with `TEXT`; a second `~` checks line `M`. |
 | `REM` | Delete the file (to the trash); of a symlink, the link alone. |
@@ -254,6 +255,10 @@ REM
 - A hunk may only anchor on lines the agent has seen whole (in a read, grep, nibash rows or an edit response) or
   confirmed with a `~` check. Otherwise the edit is refused, showing those lines, with a token that applies it
   unchanged.
+- `FROM` copies lines as they are before the patch, from another file or the same one (then `PATH#TAG` may be left out);
+  `10.=20,30.=35` copies several ranges and `10*` a block. The lines are anchors as any others are: seen whole, under a
+  tag that holds or can be rebased. With a `CUT` of them in their own file's section, they move without being sent again;
+  the response says `[lines 41-91 copied from other.go:10-60]`.
 - A stale tag is rebased when every anchored line maps to an unchanged current line; otherwise the edit is refused with
   the current content.
 - A `SUB` whose old text is not on its line but once in the file applies on that line, with a note, when it is at most

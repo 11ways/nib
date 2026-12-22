@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/11ways/nib/internal/snapshots"
 )
 
 // shape renders sections the way the TypeScript parser's JSON did, tail edges at -1.
@@ -143,5 +145,42 @@ func TestALineNumberNoFileHasIsRefused(t *testing.T) {
 		if len(sections) != 2 || sections[0].Broken == "" || sections[1].Broken != "" {
 			t.Errorf("%s: the other section must stay sound", line)
 		}
+	}
+}
+
+func TestAPutNamesTheLinesItCopies(t *testing.T) {
+	sections, err := Parse("[a.go#ABCD]\nPUT >4: FROM src/my file.go#3c4d 10.=60\n~four\nPUT 7.=8: FROM 1,3.=5,9*\n[b.go]\nPUT >$: FROM \"a.go#x\"#0123 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []snapshots.Copied{
+		{Path: "src/my file.go", Tag: "3C4D", Ranges: []snapshots.Range{{Start: 10, End: 60}}},
+		{Ranges: []snapshots.Range{{Start: 1, End: 1}, {Start: 3, End: 5}, {Start: 9, End: 9, Block: true}}},
+		{Path: "a.go#x", Tag: "0123", Ranges: []snapshots.Range{{Start: 2, End: 2}}},
+	}
+	edits := append(sections[0].Edits, sections[1].Edits...)
+	for i, e := range edits {
+		if e.From == nil || !reflect.DeepEqual(*e.From, want[i]) || len(e.Content) != 0 {
+			t.Errorf("hunk %d: %+v", i+1, e.From)
+		}
+	}
+	if e := edits[0]; e.Start != 4 || e.Operation != snapshots.After || !e.HasChecks {
+		t.Errorf("%+v", e)
+	}
+	for hunk, message := range map[string]string{
+		"PUT >4: FROM":                      "FROM names a file with its tag and lines of it",
+		"PUT >4: FROM b.go 1.=2":            "FROM names a file with its tag and lines of it",
+		"PUT >4: FROM b.go#ABCD":            "FROM names a file with its tag and lines of it",
+		"PUT >4: FROM b.go#ABCD 1-2":        "FROM names a file with its tag and lines of it",
+		"PUT >4: FROM b.go#ABCD 5.=2":       "range 5.=2 is reversed",
+		"PUT >4: FROM b.go#ABCD 1.=2\n+row": "a PUT with FROM takes no + rows",
+		"CUT 4: FROM b.go#ABCD 1":           "expected PUT N.=M:",
+	} {
+		if _, err := Parse("[a.go#ABCD]\n" + hunk); err == nil || !strings.Contains(err.Error(), message) {
+			t.Errorf("%q: %v", hunk, err)
+		}
+	}
+	if _, err := Parse("[a.go]\nPUT >$: FROM 1.=2"); err == nil || !strings.Contains(err.Error(), "FROM without a file copies from this section's own") {
+		t.Error(err)
 	}
 }

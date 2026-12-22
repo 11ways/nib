@@ -493,7 +493,7 @@ func writtenLessons(edits []snapshots.LineEdit) []string {
 
 // oldRowsLesson is the note for a patch whose - rows matched: the edit went through, but those rows cost tokens nib never needs.
 func oldRowsLesson(edits []snapshots.LineEdit) []string {
-	index := slices.IndexFunc(edits, func(e snapshots.LineEdit) bool { return len(e.Old) > 0 })
+	index := slices.IndexFunc(edits, func(e snapshots.LineEdit) bool { return len(e.Old) > 0 && e.From == nil })
 	if index < 0 {
 		return nil
 	}
@@ -536,7 +536,11 @@ type changeRow struct {
 	was     *string
 }
 
-type run struct{ at, length int }
+// run is length new rows from row at on; from names the lines they were copied from, "" for rows the agent sent.
+type run struct {
+	at, length int
+	from       string
+}
 
 type applied struct {
 	rows       []changeRow
@@ -568,11 +572,15 @@ func applyChanges(source *text, changes []rawEdit) applied {
 			at = change.End
 		}
 		keep(cursor, at)
-		runs = append(runs, run{len(rows), len(change.raw)})
+		from := ""
+		if change.From != nil {
+			from = copiedFrom(change.From)
+		}
+		runs = append(runs, run{len(rows), len(change.raw), from})
 		// A replacement with as many rows as lines it replaces pairs them up, so each new row knows the line it overwrote.
 		paired := change.Operation == snapshots.Replace && len(change.raw) == change.End-change.Start+1
 		for offset, raw := range change.raw {
-			r := changeRow{raw: raw, origin: -1, opaque: change.Opaque, written: !change.Composed}
+			r := changeRow{raw: raw, origin: -1, opaque: change.Opaque || change.Unheld[offset], written: !change.Composed}
 			if paired {
 				was := lineContent(source.lines[change.Start-1+offset])
 				r.was = &was
@@ -710,7 +718,7 @@ func offByOne(path string, source *text, edits []snapshots.LineEdit, result appl
 	}
 	var warnings []string
 	for index, edit := range edits {
-		if edit.Operation != snapshots.Replace || len(edit.Content) == 0 || edit.Quoted {
+		if edit.Operation != snapshots.Replace || len(edit.Content) == 0 || edit.Quoted || edit.From != nil {
 			continue
 		}
 		written := map[string]bool{}
@@ -807,7 +815,7 @@ func swallowed(source *text, edits []snapshots.LineEdit, result applied) []strin
 	resembled := found.resembled
 	var warnings []string
 	for index, edit := range edits {
-		if edit.Operation != snapshots.Replace || len(edit.Content) == 0 || edit.Quoted || edit.Opaque {
+		if edit.Operation != snapshots.Replace || len(edit.Content) == 0 || edit.Quoted || edit.Opaque || edit.From != nil {
 			continue
 		}
 		grows := len(edit.Content) >= edit.End-edit.Start+1
@@ -1040,7 +1048,7 @@ func extendSlips(file string, source *text, edits []snapshots.LineEdit) ([]snaps
 	}
 	var found []slip
 	for i, e := range edits {
-		if e.Operation != snapshots.Replace || e.Quoted || len(e.Content) == 0 {
+		if e.Operation != snapshots.Replace || e.Quoted || len(e.Content) == 0 || e.From != nil {
 			continue
 		}
 		span := fmt.Sprintf("lines %d-%d", e.Start, e.End)
@@ -1147,6 +1155,9 @@ func preview(rows []changeRow, runs []run, prior *snapshots.Version, limit, kept
 			continue
 		case sent && rows[r.at].written:
 			markers[r.at] = sentMarker(r.at+1, r.at+r.length)
+			if r.from != "" {
+				markers[r.at] = copiedMarker(r.at+1, r.at+r.length, r.from)
+			}
 			if r.length <= writtenRows {
 				continue
 			}
@@ -1297,6 +1308,14 @@ func sentMarker(first, last int) string {
 		return fmt.Sprintf("[line %d as you sent it]", first)
 	}
 	return fmt.Sprintf("[lines %d-%d as you sent them]", first, last)
+}
+
+// copiedMarker is the row that stands for lines first to last, which an edit copied from the lines from names.
+func copiedMarker(first, last int, from string) string {
+	if first == last {
+		return fmt.Sprintf("[line %d copied from %s]", first, from)
+	}
+	return fmt.Sprintf("[lines %d-%d copied from %s]", first, last, from)
 }
 
 func abs(n int) int {
@@ -1737,6 +1756,10 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 	r, t := h.request, h.target
 	// IMPORT edits are placed among the file's imports as it is, so they depend on no line the agent saw, and on no tag.
 	requestedEdits, imports := splitImports(r.edits)
+	requestedEdits, copied, problems, err := copyLines(ctx, store, r, requestedEdits)
+	if err != nil {
+		return nil, err
+	}
 	if h.destination != nil {
 		if err := destinationFree(h.destination); err != nil {
 			return nil, err
@@ -1783,8 +1806,11 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 				dataWarnings(ctx, store, h.target.canonical, sourceLines(source), appliedLines(result)), codeWarnings(ctx, store, t, source, result, len(brackets) > 0))}, nil
 	}
 	// A tagless section only appends, which depends on nothing but where the file ends, and IMPORTs alone on nothing at all.
-	if r.tag == nil || len(requestedEdits) == 0 && len(imports) > 0 && !r.remove && r.move == "" && r.copy == "" {
-		return finish(snapshots.ResolveEdges(requestedEdits, len(live.Lines)), nil)
+	if r.tag == nil || len(requestedEdits) == 0 && len(problems) == 0 && len(imports) > 0 && !r.remove && r.move == "" && r.copy == "" {
+		if len(problems) > 0 {
+			return nil, together(problems)
+		}
+		return finish(snapshots.ResolveEdges(requestedEdits, len(live.Lines)), copied)
 	}
 	tagValue := *r.tag
 	var tagged []*snapshots.Version
@@ -1853,7 +1879,6 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 			within = append(within, e)
 		}
 	}
-	var problems []*Refusal
 	if len(beyond) > 0 {
 		numbers := make([]string, len(beyond))
 		for i, e := range beyond {
@@ -1890,7 +1915,7 @@ func stageEdit(ctx *Context, store *snapshots.Store, h *handle) (*staged, error)
 			problems = append(problems, refusal)
 		}
 	}
-	lessons := append(append(writtenLessons(r.edits), oldRowsLesson(r.edits)...), subs.lessons...)
+	lessons := slices.Concat(writtenLessons(r.edits), oldRowsLesson(r.edits), subs.lessons, copied)
 	requested, err := resolveBlocks(ctx.Ctx, t.canonical, quotes.edits, basis.Lines)
 	if ctx.aborted() != nil {
 		return nil, ctx.aborted()

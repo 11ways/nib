@@ -69,6 +69,21 @@ type LineEdit struct {
 	Old      []string
 	Written  string
 	Import   string
+	// From names the lines the edit copies, which the engine puts in Content; Unheld are the offsets there of lines the agent never saw whole.
+	From   *Copied
+	Unheld map[int]bool
+}
+
+// Copied is the lines a FROM names: ranges of the file at Path as of Tag, or of the edit's own file and tag when Path is empty.
+type Copied struct {
+	Path, Tag string
+	Ranges    []Range
+}
+
+// Range is lines Start to End, or with Block the block that starts at Start.
+type Range struct {
+	Start, End int
+	Block      bool
 }
 
 const (

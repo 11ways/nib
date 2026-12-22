@@ -2972,3 +2972,20 @@ describe("forgiving the forms models borrow", () => {
     expect(read).toStartWith("[maxLineLength 3000000 is over its limit of 2097152, so 2097152 was used]\n\n[file.txt#")
   })
 })
+
+describe("copying lines with FROM", () => {
+  test("a hunk copies lines of another file by its tag, a CUT there moves them, and the copies can be edited at once", async () => {
+    const f = await fixture("one\ntwo\nthree\nfour\n")
+    const other = path.join(f.directory, "other.txt")
+    await writeFile(other, "first\nlast\n")
+    const from = await f.read()
+    const to = /#([0-9A-F]{4})\]/.exec((await f.read("", { file: other })).text)![1]
+    const result = await f.patch(`[other.txt#${to}]\nPUT >1: FROM file.txt#${from.tag} 2.=3\n[file.txt#${from.tag}]\nCUT 2.=3`)
+    expect(await readFile(other, "utf8")).toBe("first\ntwo\nthree\nlast\n")
+    expect(await readFile(f.filePath, "utf8")).toBe("one\nfour\n")
+    expect(result.text).toContain("1:first\n[lines 2-3 copied from file.txt:2-3]\n4:last")
+    const next = /#([0-9A-F]{4})\]/.exec(result.text)![1]
+    await f.patch(`[other.txt#${next}]\nPUT 3:\n+THREE`)
+    expect(await readFile(other, "utf8")).toBe("first\ntwo\nTHREE\nlast\n")
+  })
+})
