@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/11ways/nib/internal/contact"
 	"github.com/11ways/nib/internal/hookstate"
 )
 
@@ -19,7 +19,7 @@ func TestStatusTellsWhatIsWrongWithNib(t *testing.T) {
 	directory := t.TempDir()
 	log := filepath.Join(directory, "a.txt")
 	file(t, log, "a\n")
-	provider, model := Alert{"provider:zemble", "the provider zemble: gone"}, Alert{AlertModel + "x", "Key limit exceeded"}
+	provider, model := Alert{ID: "provider:zemble", Text: "the provider zemble: gone"}, Alert{ID: AlertModel + "x", Text: "Key limit exceeded"}
 	c := connect(t, Options{Directory: directory, Shell: &fakeShell{alerts: []Alert{model}}, Alerts: []Alert{provider}, Hooked: true}, nil, nil, false)
 	ids := func() (ids []string) {
 		listed, _ := c.status(t, &mcp.CallToolParams{Name: "nibash_status"})["alerts"].([]any)
@@ -53,7 +53,7 @@ func TestDoctorAsksEachRunningServerOnceWhatItIs(t *testing.T) {
 		t.Fatalf("with no folder of sockets nothing runs: %v %d %d", servers, older, silent)
 	}
 	directory := t.TempDir()
-	s := New(Options{Directory: directory, Version: "v9", Shell: &fakeShell{alerts: []Alert{{"model:x", "refused"}}}, Alerts: []Alert{{"provider:z", "gone"}}})
+	s := New(Options{Directory: directory, Version: "v9", Shell: &fakeShell{alerts: []Alert{{ID: "model:x", Text: "refused"}}}, Alerts: []Alert{{ID: "provider:z", Text: "gone"}}})
 	// Under Claude Code a server listens by session and by process.
 	serving(t, s, "claude-s1")
 	serving(t, s, "claude-pid-1")
@@ -75,16 +75,16 @@ func TestDoctorAsksEachRunningServerOnceWhatItIs(t *testing.T) {
 		}()
 	}
 	old := func(conn net.Conn) {
-		_ = json.NewDecoder(conn).Decode(&ShapeRequest{})
-		_ = json.NewEncoder(conn).Encode(ShapeAnswer{Status: 2, Error: `the log "" is not an absolute path`})
+		_ = json.NewDecoder(conn).Decode(&contact.Request{})
+		_ = json.NewEncoder(conn).Encode(contact.Answer{Status: 2, Error: `the log "" is not an absolute path`})
 		conn.Close()
 	}
 	answering("claude-s2", old)
 	answering("claude-pid-2", old)
 	answering("nib-3", func(conn net.Conn) { conn.Close() })
-	file(t, SocketPath("dead"), "")
+	file(t, contact.SocketPath("dead"), "")
 	servers, older, silent := Running(context.Background())
-	want := []About{{Pid: os.Getpid(), Version: "v9", Directory: directory, Alerts: []Alert{{"model:x", "refused"}, {"provider:z", "gone"}}}}
+	want := []contact.About{{Pid: os.Getpid(), Version: "v9", Directory: directory, Alerts: []Alert{{ID: "model:x", Text: "refused"}, {ID: "provider:z", Text: "gone"}}}}
 	if !reflect.DeepEqual(servers, want) || older != 1 || silent != 1 {
 		t.Fatalf("got %+v, %d older, %d silent", servers, older, silent)
 	}
@@ -118,17 +118,5 @@ func TestAServerKnowsItsProgramWasReplaced(t *testing.T) {
 	}
 	if (executable{}).replaced() {
 		t.Fatal("a program never known is not called replaced")
-	}
-}
-
-func TestAnExchangeEndsWithItsContext(t *testing.T) {
-	here, there := net.Pipe()
-	defer there.Close()
-	go func() { _ = json.NewDecoder(there).Decode(&ShapeRequest{}) }()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	if _, ok := exchange(ctx, here, ShapeRequest{About: true}); ok || time.Since(started) > 5*time.Second {
-		t.Fatalf("ok %v after %s", ok, time.Since(started))
 	}
 }

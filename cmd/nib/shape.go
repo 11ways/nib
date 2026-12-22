@@ -10,12 +10,12 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/11ways/nib/internal/contact"
 	"github.com/11ways/nib/internal/nibash"
-	"github.com/11ways/nib/internal/server"
 )
 
 // shapeSockets are the sockets of the nib servers nib shape may run under, the session's first; tests replace it.
-var shapeSockets = func() []string { return server.ShapeSockets(os.Getenv) }
+var shapeSockets = func() []string { return contact.Sockets(os.Getenv) }
 
 // shapeRequest is what nib shape is asked: the log, the run's description, its exit status and the command that wrote it.
 type shapeRequest struct {
@@ -85,7 +85,7 @@ func runShape(args []string) int {
 	defer stop()
 	// The nib server of the session nib shape runs in shapes the log with its own state; without one, or when it cannot be asked, nib
 	// shape shapes it here the same way.
-	if answer, ok := server.AskShape(ctx, shapeSockets(), server.ShapeRequest{Log: path, Purpose: r.purpose, Command: r.command, Exit: r.exit}); ok {
+	if answer, ok := contact.Ask(ctx, shapeSockets(), contact.Request{Log: path, Purpose: r.purpose, Command: r.command, Exit: r.exit}); ok {
 		if answer.Status != 0 {
 			fmt.Fprintln(os.Stderr, "nib shape:", answer.Error)
 			return answer.Status

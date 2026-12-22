@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/11ways/nib/internal/contact"
 	"github.com/11ways/nib/internal/decider"
 	"github.com/11ways/nib/internal/hookstate"
 	"github.com/11ways/nib/internal/names"
@@ -233,7 +234,7 @@ func (d *doctor) models(ctx context.Context) {
 	if problem != nil {
 		d.warn("", "the decider choice nib setup remembered is not used: %v", problem)
 	}
-	if errors.Is(err, decider.ErrNoKey) && os.Getenv(server.ShapeSocketEnv) != "" {
+	if errors.Is(err, decider.ErrNoKey) && os.Getenv(contact.SocketEnv) != "" {
 		// Not what sessions get: this doctor's own environment lacks the key.
 		d.warn("run nib doctor in a terminal", "nib doctor runs inside nibash, which keeps nib's key from programs, and found none elsewhere, so the models were not checked")
 		return
@@ -339,7 +340,7 @@ func (d *doctor) providers(ctx context.Context, hosts []providers.Spec) {
 func (d *doctor) folders() {
 	private := true
 	for _, folder := range []struct{ path, without string }{
-		{server.RuntimeDirectory(), "nib shape and the hook cannot reach the session's nib"},
+		{contact.RuntimeDirectory(), "nib shape and the hook cannot reach the session's nib"},
 		{hookstate.Directory(), "nib cannot tell subagents apart or see compactions"},
 	} {
 		if _, err := os.Lstat(folder.path); errors.Is(err, fs.ErrNotExist) {
@@ -384,7 +385,7 @@ func (d *doctor) servers(ctx context.Context) {
 	const restart = "restart those sessions, or reconnect nib in each with /mcp"
 	var outdated []string
 	alerts := map[string]int{}
-	var order []server.Alert
+	var order []contact.Alert
 	for _, s := range running {
 		if s.Replaced || s.Version != version() {
 			outdated = append(outdated, d.short(s.Directory))
@@ -395,7 +396,7 @@ func (d *doctor) servers(ctx context.Context) {
 				continue
 			}
 			if alerts[a.ID] == 0 {
-				order = append(order, server.Alert{ID: a.ID, Text: d.short(s.Directory) + ": " + a.Text})
+				order = append(order, contact.Alert{ID: a.ID, Text: d.short(s.Directory) + ": " + a.Text})
 			}
 			alerts[a.ID]++
 		}

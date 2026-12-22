@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -53,11 +52,16 @@ func Private(directory string, create bool) bool {
 	return platform.PrivateDirectory(directory)
 }
 
-// identifier is the shape of Claude Code's tool_use and agent ids; anything else could name a path, and is never filed or looked up.
-var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
-// IsID is true for a string of the shape of Claude Code's tool_use and agent ids, which can never name a path.
-func IsID(s string) bool { return identifier.MatchString(s) }
+// IsID is true for a string of the shape of Claude Code's tool_use and agent ids, 1 to 128 letters, digits, dashes and underscores; anything
+// else could name a path, and is never filed or looked up.
+func IsID(s string) bool {
+	for i := range len(s) {
+		if c := s[i]; (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return len(s) >= 1 && len(s) <= 128
+}
 
 // folder is one kind of record: a file per Claude Code id in a private folder under the state folder, each written whole before it appears,
 // and dropped once it was not written or used for age.
@@ -68,7 +72,7 @@ type folder struct {
 
 // put files text under name.
 func (f folder) put(name, text string, now time.Time) error {
-	if !identifier.MatchString(name) {
+	if !IsID(name) {
 		return errors.New("not a Claude Code id")
 	}
 	if !Private(filepath.Dir(f.directory), true) || !Private(f.directory, true) {
@@ -94,7 +98,7 @@ func (f folder) put(name, text string, now time.Time) error {
 
 // get is the text filed under name, ok false when there is none, it is a link or longer than limit; take removes it, and else its use counts.
 func (f folder) get(name string, limit int, take bool) (text string, ok bool) {
-	if !identifier.MatchString(name) || !Private(f.directory, false) {
+	if !IsID(name) || !Private(f.directory, false) {
 		return "", false
 	}
 	path := filepath.Join(f.directory, name)
@@ -163,7 +167,7 @@ func IsWorktree(path string) bool {
 
 // Record files agent under toolUse.
 func (a Agents) Record(toolUse string, agent Agent, now time.Time) error {
-	if !identifier.MatchString(agent.ID) || (agent.Forked && !agent.Spawned) || (agent.Parent != "" && (!agent.Spawned || !identifier.MatchString(agent.Parent))) || (!agent.At.IsZero() && !agent.Spawned) || (agent.Worktree != "" && (!agent.Spawned || !IsWorktree(agent.Worktree))) {
+	if !IsID(agent.ID) || (agent.Forked && !agent.Spawned) || (agent.Parent != "" && (!agent.Spawned || !IsID(agent.Parent))) || (!agent.At.IsZero() && !agent.Spawned) || (agent.Worktree != "" && (!agent.Spawned || !IsWorktree(agent.Worktree))) {
 		return errors.New("not a Claude Code id")
 	}
 	text := agent.ID
@@ -189,7 +193,7 @@ func (a Agents) Record(toolUse string, agent Agent, now time.Time) error {
 func (a Agents) Take(toolUse string) Agent {
 	text, ok := a.get(toolUse, recordLimit, true)
 	lines := strings.Split(text, "\n")
-	if !ok || !identifier.MatchString(lines[0]) {
+	if !ok || !IsID(lines[0]) {
 		return Agent{}
 	}
 	agent := Agent{ID: lines[0]}
@@ -197,7 +201,7 @@ func (a Agents) Take(toolUse string) Agent {
 		return agent
 	}
 	words := strings.Fields(lines[1])
-	if len(words) >= 1 && len(words) <= 2 && (words[0] == "fork" || words[0] == "spawn") && (len(words) == 1 || identifier.MatchString(words[1])) {
+	if len(words) >= 1 && len(words) <= 2 && (words[0] == "fork" || words[0] == "spawn") && (len(words) == 1 || IsID(words[1])) {
 		agent.Spawned, agent.Forked = true, words[0] == "fork"
 		if len(words) == 2 {
 			agent.Parent = words[1]
@@ -325,7 +329,7 @@ func (d Drops) Note(toolUse string, dropped time.Time, session string, now time.
 	if !dropped.IsZero() {
 		text = strconv.FormatInt(dropped.UnixNano(), 10)
 	}
-	if identifier.MatchString(session) {
+	if IsID(session) {
 		text += "\nsession " + session
 	}
 	return d.put(toolUse, text, now)
@@ -339,7 +343,7 @@ func (d Drops) Take(toolUse string) (dropped time.Time, known bool, session stri
 		return time.Time{}, false, ""
 	}
 	first, rest, _ := strings.Cut(text, "\n")
-	if id, ok := strings.CutPrefix(rest, "session "); ok && identifier.MatchString(id) {
+	if id, ok := strings.CutPrefix(rest, "session "); ok && IsID(id) {
 		session = id
 	}
 	if first == "none" {

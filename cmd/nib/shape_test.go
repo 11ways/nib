@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/11ways/nib/internal/server"
+	"github.com/11ways/nib/internal/contact"
 )
 
 // alone keeps nib shape from finding a session: the tests' own process tree may hold a real nib server's socket.
@@ -46,24 +46,24 @@ func shaped(t *testing.T, args ...string) (int, string) {
 }
 
 // session answers nib shape's requests on the socket known by key as answer says, and records what it was asked.
-func session(t *testing.T, key string, answer func(server.ShapeRequest) server.ShapeAnswer) *[]server.ShapeRequest {
+func session(t *testing.T, key string, answer func(contact.Request) contact.Answer) *[]contact.Request {
 	t.Helper()
-	if err := os.MkdirAll(server.RuntimeDirectory(), 0o700); err != nil {
+	if err := os.MkdirAll(contact.RuntimeDirectory(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("unix", server.SocketPath(key))
+	listener, err := net.Listen("unix", contact.SocketPath(key))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	var asked []server.ShapeRequest
+	var asked []contact.Request
 	go func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			var request server.ShapeRequest
+			var request contact.Request
 			if json.NewDecoder(conn).Decode(&request) == nil {
 				asked = append(asked, request)
 				_ = json.NewEncoder(conn).Encode(answer(request))
@@ -83,27 +83,27 @@ func TestShapeAsksTheSessionsServerAndShapesTheLogItselfWithoutOne(t *testing.T)
 	if status, out := shaped(t, "--log", log, "--purpose", "why"); status != 0 || out != "error: Foo\nBUILD FAILED\n" {
 		t.Fatalf("without a session: %d %q", status, out)
 	}
-	asked := session(t, "claude-s1", func(server.ShapeRequest) server.ShapeAnswer { return server.ShapeAnswer{Text: "from the session"} })
-	shapeSockets = func() []string { return []string{server.SocketPath("claude-none"), server.SocketPath("claude-s1")} }
+	asked := session(t, "claude-s1", func(contact.Request) contact.Answer { return contact.Answer{Text: "from the session"} })
+	shapeSockets = func() []string { return []string{contact.SocketPath("claude-none"), contact.SocketPath("claude-s1")} }
 	if status, out := shaped(t, "--log", log, "--purpose", "why", "--exit", "1", "--command", "zenit-dev test"); status != 0 || out != "from the session\n" {
 		t.Fatalf("with a session: %d %q", status, out)
 	}
-	if want := (server.ShapeRequest{Log: log, Purpose: "why", Command: "zenit-dev test", Exit: 1}); len(*asked) != 1 || !reflect.DeepEqual((*asked)[0], want) {
+	if want := (contact.Request{Log: log, Purpose: "why", Command: "zenit-dev test", Exit: 1}); len(*asked) != 1 || !reflect.DeepEqual((*asked)[0], want) {
 		t.Fatalf("asked %+v", *asked)
 	}
 	// A refusal is the session's answer: nib shape does not shape the log behind its back.
-	refused := session(t, "claude-s2", func(server.ShapeRequest) server.ShapeAnswer {
-		return server.ShapeAnswer{Status: 2, Error: "outside the roots"}
+	refused := session(t, "claude-s2", func(contact.Request) contact.Answer {
+		return contact.Answer{Status: 2, Error: "outside the roots"}
 	})
-	shapeSockets = func() []string { return []string{server.SocketPath("claude-s2")} }
+	shapeSockets = func() []string { return []string{contact.SocketPath("claude-s2")} }
 	if status, out := shaped(t, "--log", log, "--purpose", "why"); status != 2 || out != "" || len(*refused) != 1 {
 		t.Fatalf("refused: %d %q", status, out)
 	}
 	// A socket nothing answers on is passed over.
-	if err := os.WriteFile(server.SocketPath("claude-s3"), nil, 0o600); err != nil {
+	if err := os.WriteFile(contact.SocketPath("claude-s3"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	shapeSockets = func() []string { return []string{server.SocketPath("claude-s3")} }
+	shapeSockets = func() []string { return []string{contact.SocketPath("claude-s3")} }
 	if status, out := shaped(t, "--log", log, "--purpose", "why"); status != 0 || !strings.Contains(out, "BUILD FAILED") {
 		t.Fatalf("dead socket: %d %q", status, out)
 	}

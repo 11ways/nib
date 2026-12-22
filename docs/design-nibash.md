@@ -721,6 +721,14 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
   - `nib hook` now only refuses `Read` of anything else, naming the exact `mcp__nib__read` call. Any other tool passes
     untouched, so an older install whose matcher still lists `Bash` behaves correctly [missing].
   - An unchanged resend runs.
+- **What the hook costs.** Claude Code starts it before and after every tool call, and of its 12 ms some 9 went to setting
+  up packages it never uses. It now runs in the init of `internal/hookmain`: Go sets packages up in the order of their
+  import paths, each once its imports are, so a package that imports little runs before the engine, the grammars, the
+  shell and package `net` are set up, and exits. That is why `platform.AskSocket` makes the socket calls itself on Unix.
+  It takes 4.5 ms, 2 of them any Go program's. The end of a tool call waits 300 ms at most for a server that hangs.
+- **A subagent's first call** needs its spawn moment from the parent's transcript, which can hold hundreds of megabytes.
+  The hook reads the last 256 KiB, and four times as much again until the call's message and an earlier one are in what
+  it read (`spawnMoment`): 8 ms where parsing all of 174 MB took 1.3 s.
 
 ## 9. Tests and parity
 

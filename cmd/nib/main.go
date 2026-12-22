@@ -15,7 +15,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/11ways/nib/internal/contact"
 	"github.com/11ways/nib/internal/decider"
+	// Answers nib hook before main starts.
+	_ "github.com/11ways/nib/internal/hookmain"
 	"github.com/11ways/nib/internal/names"
 	"github.com/11ways/nib/internal/platform"
 	"github.com/11ways/nib/internal/providers"
@@ -75,8 +78,6 @@ func main() {
 	var specs []providers.Spec
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "hook":
-			os.Exit(runHook())
 		case "setup":
 			os.Exit(runSetup(os.Args[2:]))
 		case "shape":
@@ -141,20 +142,20 @@ func main() {
 	options.Providers, options.Alerts = startProviders(ctx, specs, directory, options.Sandbox && os.Getenv("NIB_PROVIDERS_SANDBOX") != "1")
 	// nib shape run by a program of the same Claude Code session (another MCP server, a Bash command, a hook) or by one of this server's
 	// own programs asks this server.
-	key := server.ShapeKey(os.Getenv)
+	key := contact.Key(os.Getenv)
 	listener, err := server.ListenShape(key)
 	// Under Claude Code nib's hook tells the session's socket of every tool call.
-	options.Hooked = listener != nil && server.ParentKey(os.Getenv) != ""
+	options.Hooked = listener != nil && contact.ParentKey(os.Getenv) != ""
 	s := newServer(options, choice.New(), choice.Summarizer())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nib: nib shape requests are not taken:", err)
 	} else if listener != nil {
-		os.Setenv(server.ShapeSocketEnv, server.SocketPath(key))
+		os.Setenv(contact.SocketEnv, contact.SocketPath(key))
 		go s.ServeShape(ctx, listener)
 		defer listener.Close()
 	}
 	// After a /clear, Claude Code's hooks and commands know the session by a new id; its process, which started this server, stays.
-	if parent := server.ParentKey(os.Getenv); parent != "" {
+	if parent := contact.ParentKey(os.Getenv); parent != "" {
 		if listener, err := server.ListenShape(parent); err == nil && listener != nil {
 			go s.ServeShape(ctx, listener)
 			defer listener.Close()
@@ -205,19 +206,19 @@ func serverFlags(args []string) ([]providers.Spec, error) {
 }
 
 // startProviders starts every provider at once, leaving out with a note on stderr and an alert each that fails, and all of them when sandboxed.
-func startProviders(ctx context.Context, specs []providers.Spec, directory string, sandboxed bool) ([]*providers.Provider, []server.Alert) {
+func startProviders(ctx context.Context, specs []providers.Spec, directory string, sandboxed bool) ([]*providers.Provider, []contact.Alert) {
 	if len(specs) > 0 && sandboxed {
 		fmt.Fprintln(os.Stderr, "nib: providers are off under NIB_SANDBOX=1, as they run outside the sandbox; set NIB_PROVIDERS_SANDBOX=1 too to host them")
 		return nil, nil
 	}
 	started := make([]*providers.Provider, len(specs))
-	failed := make([]server.Alert, len(specs))
+	failed := make([]contact.Alert, len(specs))
 	var wait sync.WaitGroup
 	for i, spec := range specs {
 		wait.Go(func() {
 			p, err := providers.Start(ctx, spec, directory)
 			if err != nil {
-				failed[i] = server.Alert{ID: "provider:" + spec.Name, Text: fmt.Sprintf("the provider %v; its tools are not offered in this session", err)}
+				failed[i] = contact.Alert{ID: "provider:" + spec.Name, Text: fmt.Sprintf("the provider %v; its tools are not offered in this session", err)}
 				fmt.Fprintf(os.Stderr, "nib: provider %v; its tools are not offered\n", err)
 				return
 			}
@@ -228,7 +229,7 @@ func startProviders(ctx context.Context, specs []providers.Spec, directory strin
 		})
 	}
 	wait.Wait()
-	return slices.DeleteFunc(started, func(p *providers.Provider) bool { return p == nil }), slices.DeleteFunc(failed, func(a server.Alert) bool { return a.ID == "" })
+	return slices.DeleteFunc(started, func(p *providers.Provider) bool { return p == nil }), slices.DeleteFunc(failed, func(a contact.Alert) bool { return a.ID == "" })
 }
 
 // endings are the signals that end nib after the programs it runs, which a signal nib does not take would leave running. The end of the

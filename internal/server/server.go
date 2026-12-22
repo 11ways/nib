@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -119,12 +118,6 @@ type ShellStatus struct {
 // AlertModel begins the ids of alerts about a model that is refused.
 const AlertModel = "model:"
 
-// Alert is one thing wrong with nib that the user can put right; ID stays the same while it is the same trouble, so a client tells it once.
-type Alert struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
-}
-
 // RunningCommand is a nibash call still running; times are Unix milliseconds.
 type RunningCommand struct {
 	Agent       string   `json:"agent"`
@@ -203,9 +196,6 @@ const (
 	claudeSession = "claude:"
 )
 
-// openCodeID is the shape nib accepts of an OpenCode session id; a call with anything else counts as the main agent's.
-var openCodeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
 // Server is nib's MCP server.
 type Server struct {
 	*mcp.Server
@@ -214,6 +204,8 @@ type Server struct {
 	engine   *engine.Engine
 	mu       sync.Mutex
 	sessions map[*mcp.ServerSession]*session
+	// leaving are the clients being forgotten, which Close waits for: the process ends after it, and what is not killed by then runs on.
+	leaving sync.WaitGroup
 	// seeding is held while an agent starts, a fork being given its parent's state, so none of its calls runs before that is done.
 	seeding sync.Mutex
 	// started are the agents started already, which happens once, on the first call nib sees from each.
@@ -363,6 +355,7 @@ func (s *Server) Close() {
 	for _, key := range keys {
 		s.forget(key)
 	}
+	s.leaving.Wait()
 	s.activity.close()
 	s.engine.Store.Flush()
 }
@@ -372,6 +365,10 @@ func (s *Server) forget(key *mcp.ServerSession) {
 	s.mu.Lock()
 	state := s.sessions[key]
 	delete(s.sessions, key)
+	if state != nil {
+		s.leaving.Add(1)
+		defer s.leaving.Done()
+	}
 	s.mu.Unlock()
 	if state == nil || s.options.Shell == nil {
 		return
@@ -543,7 +540,8 @@ func (s *Server) settle(c *call, tool string, notes *[]string) error {
 // whose parent is known, and worktree for one Claude Code spawned in a worktree; an OpenCode session's origin is looked up when it starts.
 func (s *Server) identify(request *mcp.CallToolRequest) (agent string, from *origin, worktree string) {
 	meta := request.Params.Meta
-	if id, _ := meta["ai.opencode/sessionID"].(string); openCodeID.MatchString(id) {
+	// An OpenCode session id has the shape of Claude Code's; a call with anything else counts as the main agent's.
+	if id, _ := meta["ai.opencode/sessionID"].(string); hookstate.IsID(id) {
 		return openCodeSession + id, nil, ""
 	}
 	toolUse, _ := meta["claudecode/toolUseId"].(string)
@@ -620,7 +618,7 @@ func (s *Server) start(key *mcp.ServerSession, agent string, from *origin, depth
 			return
 		}
 		found, ok := s.options.Origin(strings.TrimPrefix(agent, openCodeSession))
-		if !ok || !openCodeID.MatchString(found.Parent) {
+		if !ok || !hookstate.IsID(found.Parent) {
 			return
 		}
 		from = &origin{openCodeSession + found.Parent, found.Fork, found.At}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/11ways/nib/internal/contact"
 	"github.com/11ways/nib/internal/decider"
 	"github.com/11ways/nib/internal/providers/providertest"
 	"github.com/11ways/nib/internal/server"
@@ -226,7 +227,7 @@ func TestDoctorTellsWhatOpenRouterSaysOfTheKeyAndHowLongNoModelAnswered(t *testi
 	p.register(`{"command": "nib", "args": [], "env": {"NIB_DECIDER": "openrouter"}}`)
 	p.finds(1, "fail: nib does not start with this decider: NIB_DECIDER=openrouter needs an OpenRouter key")
 	// A program nibash started was not given the key a session has.
-	t.Setenv(server.ShapeSocketEnv, "/run/nib.sock")
+	t.Setenv(contact.SocketEnv, "/run/nib.sock")
 	p.finds(0, "warn: nib doctor runs inside nibash, which keeps nib's key from programs")
 }
 
@@ -252,7 +253,7 @@ func TestDoctorStartsEachProvider(t *testing.T) {
 
 func TestDoctorFindsFoldersNibCannotTrustAndStrayRepositories(t *testing.T) {
 	p := newPatient(t)
-	if err := os.Mkdir(server.RuntimeDirectory(), 0o755); err != nil {
+	if err := os.Mkdir(contact.RuntimeDirectory(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	stray := filepath.Join(p.root, "work", ".git")
@@ -263,7 +264,7 @@ func TestDoctorFindsFoldersNibCannotTrustAndStrayRepositories(t *testing.T) {
 	p.write(filepath.Join(p.project, ".git", "HEAD"), "ref: refs/heads/master\n", 0o644)
 	p.write(filepath.Join(p.root, ".git"), "gitdir: /elsewhere\n", 0o644)
 	p.write(filepath.Join(p.project, "nib.json"), "{", 0o644)
-	p.finds(1, "warn: nib.json is not valid JSON", "fail: "+server.RuntimeDirectory()+" is not a folder only you may enter", "warn: "+stray+" is no git repository")
+	p.finds(1, "warn: nib.json is not valid JSON", "fail: "+contact.RuntimeDirectory()+" is not a folder only you may enter", "warn: "+stray+" is no git repository")
 	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
 	d.repositories()
 	if d.findings[0].fix != "rmdir "+stray {
@@ -278,17 +279,17 @@ func TestDoctorFindsFoldersNibCannotTrustAndStrayRepositories(t *testing.T) {
 
 func TestDoctorTellsWhichRunningServersAreAnotherNib(t *testing.T) {
 	p := newPatient(t)
-	hook := server.Alert{ID: "hook", Text: "the hook is silent"}
-	refused := server.Alert{ID: server.AlertModel + "x", Text: "refused"}
-	about := func(key string, a server.About) {
-		session(t, key, func(server.ShapeRequest) server.ShapeAnswer { return server.ShapeAnswer{About: &a} })
+	hook := contact.Alert{ID: "hook", Text: "the hook is silent"}
+	refused := contact.Alert{ID: server.AlertModel + "x", Text: "refused"}
+	about := func(key string, a contact.About) {
+		session(t, key, func(contact.Request) contact.Answer { return contact.Answer{About: &a} })
 	}
-	about("claude-a", server.About{Pid: 1, Version: version(), Directory: p.project, Alerts: []server.Alert{hook, refused}})
+	about("claude-a", contact.About{Pid: 1, Version: version(), Directory: p.project, Alerts: []contact.Alert{hook, refused}})
 	p.finds(0, "warn: "+p.project+": the hook is silent")
-	about("claude-b", server.About{Pid: 2, Version: "v0.1.0", Directory: filepath.Join(p.home, "one"), Alerts: []server.Alert{hook}})
-	about("claude-c", server.About{Pid: 3, Version: version(), Directory: filepath.Join(p.home, "two"), Replaced: true})
-	session(t, "claude-pid-4", func(server.ShapeRequest) server.ShapeAnswer {
-		return server.ShapeAnswer{Status: 2, Error: "not an absolute path"}
+	about("claude-b", contact.About{Pid: 2, Version: "v0.1.0", Directory: filepath.Join(p.home, "one"), Alerts: []contact.Alert{hook}})
+	about("claude-c", contact.About{Pid: 3, Version: version(), Directory: filepath.Join(p.home, "two"), Replaced: true})
+	session(t, "claude-pid-4", func(contact.Request) contact.Answer {
+		return contact.Answer{Status: 2, Error: "not an absolute path"}
 	})
 	p.finds(0, "warn: 2 running servers are another nib than this one: ~/one, ~/two", "warn: 1 running server is an older nib, from before nib doctor", "warn: ~/one: the hook is silent (and in 1 more)")
 }

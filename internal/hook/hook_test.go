@@ -2,6 +2,7 @@ package hook
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/11ways/nib/internal/engine"
 	"github.com/11ways/nib/internal/hookstate"
 )
 
@@ -322,6 +324,61 @@ func TestAForksSpawnMomentIsReadFromItsParentsTranscript(t *testing.T) {
 	}
 	if at, filed := hookstate.OpenSpawns(state).Of("a0000000000000003"); !filed || !at.IsZero() {
 		t.Fatalf("a moment that cannot be told must be filed as unknown, got %v %v", at, filed)
+	}
+}
+
+// The end of a transcript alone tells the moment, as the whole would, however the window it is read in cuts the call's message.
+func TestASpawnMomentIsReadFromTheTranscriptsEnd(t *testing.T) {
+	at := func(second int) string { return fmt.Sprintf("2026-10-15T20:00:%02d.000Z", second) }
+	lines := []string{entry("user", "u0", "", at(0), "")}
+	for i := range 40 {
+		lines = append(lines, entry("assistant", fmt.Sprintf("a%d", i), "u0", at(1), fmt.Sprintf("msg_%d", i), "toolu_01OLD"))
+	}
+	lines = append(lines,
+		entry("user", "u1", "a39", at(10), ""),
+		// One message in three entries, a result of the first between them; the fork's context ends at u1.
+		entry("assistant", "m1", "u1", at(11), "msg_x", "toolu_01READ"),
+		entry("user", "r1", "m1", at(12), ""),
+		entry("assistant", "m2", "r1", at(13), "msg_x", "toolu_01OTHER"),
+		entry("assistant", "m3", "m2", at(14), "msg_x", "toolu_01AGENT"),
+		entry("user", "r2", "m3", at(15), ""),
+	)
+	text := strings.Join(lines, "\n") + "\n"
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 10, 15, 20, 0, 10, int(time.Millisecond), time.UTC)
+	for window := int64(1); window <= int64(len(text))+10; window += 7 {
+		if got := spawnMoment(path, "toolu_01AGENT", window); !got.Equal(want) {
+			t.Fatalf("a window of %d bytes tells %v, want %v", window, got, want)
+		}
+	}
+	if got := spawnMoment(path, "toolu_01NOWHERE", 64); !got.IsZero() {
+		t.Fatalf("a call that is not there: %v", got)
+	}
+	// The part before the end is not read once the end settles it.
+	if err := os.WriteFile(path, []byte(strings.Repeat("\x00", 1<<20)+"\n"+text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := spawnMoment(path, "toolu_01AGENT", 4096); !got.Equal(want) {
+		t.Fatalf("after a megabyte of other things: %v, want %v", got, want)
+	}
+}
+
+func TestLogsAndFilesOnlyReadShowsAreToldByTheirNames(t *testing.T) {
+	for name, want := range map[string]bool{"a.log": true, "a.LOG.3": true, "a.err": true, "a.out.12": true, "a.log.gz": false, "log": false, "a.3": false, "a.go": false} {
+		if logName(name) != want {
+			t.Errorf("logName(%q) is %v", name, !want)
+		}
+	}
+	for name, want := range map[string]bool{"a.pdf": true, "a.IPYNB": true, "a.pdf.txt": false, "pdf": false} {
+		if builtin(name) != want {
+			t.Errorf("builtin(%q) is %v", name, !want)
+		}
+	}
+	if tooBig != engine.TextLimit {
+		t.Errorf("the hook takes %d bytes for the most nib tags, the engine %d", tooBig, engine.TextLimit)
 	}
 }
 

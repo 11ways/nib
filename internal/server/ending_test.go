@@ -82,3 +82,28 @@ func TestACallThatNeverEndsHoldsAnEndingServerOnlySoLong(t *testing.T) {
 		t.Errorf("a call deaf to its end held the server for %s", took)
 	}
 }
+
+// slowShell takes its time to close.
+type slowShell struct {
+	fakeShell
+	closing chan struct{}
+}
+
+func (f *slowShell) Close(key any) {
+	close(f.closing)
+	time.Sleep(200 * time.Millisecond)
+	f.fakeShell.Close(key)
+}
+
+// A client's going forgets it on its own; the process ends once Close returned, so that must have ended the client's programs by then.
+func TestCloseWaitsForAClientBeingForgotten(t *testing.T) {
+	shell := &slowShell{closing: make(chan struct{})}
+	c := connect(t, Options{Directory: t.TempDir(), Shell: shell}, nil, nil, false)
+	c.call(t, &mcp.CallToolParams{Name: "nibash", Arguments: map[string]any{"command": "true"}})
+	c.session.Close()
+	<-shell.closing
+	c.server.Close()
+	if agents := shell.closedAgents(); len(agents) != 1 {
+		t.Fatalf("Close returned with the shells of %v closed, want the main agent's", agents)
+	}
+}

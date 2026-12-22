@@ -8,7 +8,6 @@
 package hook
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,11 +16,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/11ways/nib/internal/engine"
 	"github.com/11ways/nib/internal/hookstate"
 	"github.com/11ways/nib/internal/names"
 	"github.com/11ways/nib/internal/platform"
@@ -119,6 +117,9 @@ func originOf(input Input) (found origin, ok bool) {
 	return origin{}, false
 }
 
+// spawnWindow is how much of a transcript's end is read first for a spawn moment.
+const spawnWindow = 256 * 1024
+
 // spawnedAt is the spawn moment of the subagent making a call, as the hook filed it on the subagent's first call, else read from its
 // parent's transcript and filed; zero when it cannot be told.
 func spawnedAt(input Input, found origin, state string, now time.Time) time.Time {
@@ -130,7 +131,7 @@ func spawnedAt(input Input, found origin, state string, now time.Time) time.Time
 	if found.parent != "" {
 		transcript = filepath.Join(strings.TrimSuffix(transcript, ".jsonl"), "subagents", "agent-"+found.parent+".jsonl")
 	}
-	at := spawnMoment(transcript, found.call)
+	at := spawnMoment(transcript, found.call, spawnWindow)
 	_ = spawns.Note(input.AgentID, at, now)
 	return at
 }
@@ -142,7 +143,10 @@ func spawnedAt(input Input, found origin, state string, now time.Time) time.Time
 // moment is one millisecond past the latest stamp up to that entry: Claude Code stamps entries in whole milliseconds, and nib stamps seen
 // lines and named directories before the result that shows them is stamped. The transcript is not a documented interface: anything
 // unexpected gives zero.
-func spawnMoment(transcript, call string) time.Time {
+//
+// A transcript grows to hundreds of megabytes and the call is near its end, so its end is read, window bytes first and four times as many
+// until what is read settles the moment. An earlier stamp left out can only make it earlier, which leaves the fork fewer lines, never more.
+func spawnMoment(transcript, call string, window int64) time.Time {
 	if call == "" {
 		return time.Time{}
 	}
@@ -151,13 +155,44 @@ func spawnMoment(transcript, call string) time.Time {
 		return time.Time{}
 	}
 	defer file.Close()
-	reader := bufio.NewReader(file)
-	// latest is the latest stamp up to each entry; first is the entry before each assistant message's first entry. A line that is not an
-	// entry is skipped: it can only make the moment earlier, which leaves the fork fewer lines, never more.
-	latest, first := map[string]time.Time{}, map[string]string{}
+	info, err := file.Stat()
+	if err != nil {
+		return time.Time{}
+	}
+	for size := info.Size(); ; window *= 4 {
+		start := max(0, size-window)
+		text := make([]byte, size-start)
+		if _, err := io.ReadFull(io.NewSectionReader(file, start, size-start), text); err != nil {
+			return time.Time{}
+		}
+		if start > 0 {
+			// The line the window begins in is not whole.
+			_, text, _ = bytes.Cut(text, []byte("\n"))
+		}
+		if bytes.Contains(text, []byte(call)) {
+			if at, settled := momentIn(text, call, start == 0); settled {
+				return at
+			}
+		}
+		if start == 0 {
+			return time.Time{}
+		}
+	}
+}
+
+// momentIn is spawnMoment's moment as the entries in text, the end of a transcript or all of it, tell it. settled is false when the call's
+// message may have entries before text: Claude Code writes one for each block, with results of the earlier ones between them.
+func momentIn(text []byte, call string, all bool) (at time.Time, settled bool) {
+	type seen struct {
+		parent, message string
+		// latest is the latest stamp up to the entry.
+		latest time.Time
+	}
+	entries := map[string]seen{}
+	// first is the entry before each assistant message's first entry. A line that is not an entry is skipped.
+	first := map[string]string{}
 	var running time.Time
-	for {
-		line, err := reader.ReadBytes('\n')
+	for line := range bytes.Lines(text) {
 		var entry struct {
 			Type       string          `json:"type"`
 			UUID       string          `json:"uuid"`
@@ -165,63 +200,85 @@ func spawnMoment(transcript, call string) time.Time {
 			Timestamp  string          `json:"timestamp"`
 			Message    json.RawMessage `json:"message"`
 		}
-		if len(bytes.TrimSpace(line)) > 0 && json.Unmarshal(line, &entry) == nil {
-			if stamp, err := time.Parse(time.RFC3339Nano, entry.Timestamp); err == nil && stamp.After(running) {
-				running = stamp
-			}
-			if entry.UUID != "" {
-				latest[entry.UUID] = running
-			}
-			var message struct {
-				ID      string `json:"id"`
-				Content []struct {
-					Type string `json:"type"`
-					ID   string `json:"id"`
-				} `json:"content"`
-			}
-			if entry.Type == "assistant" && json.Unmarshal(entry.Message, &message) == nil && message.ID != "" {
-				if _, ok := first[message.ID]; !ok {
-					first[message.ID] = entry.ParentUUID
-				}
-				for _, block := range message.Content {
-					if block.Type != "tool_use" || block.ID != call {
-						continue
-					}
-					at, ok := latest[first[message.ID]]
-					if !ok || at.IsZero() {
-						return time.Time{}
-					}
-					return at.Truncate(time.Millisecond).Add(time.Millisecond)
-				}
-			}
+		if json.Unmarshal(line, &entry) != nil {
+			continue
 		}
-		if err != nil {
-			return time.Time{}
+		if stamp, err := time.Parse(time.RFC3339Nano, entry.Timestamp); err == nil && stamp.After(running) {
+			running = stamp
+		}
+		var message struct {
+			ID      string `json:"id"`
+			Content []struct {
+				Type string `json:"type"`
+				ID   string `json:"id"`
+			} `json:"content"`
+		}
+		assistant := entry.Type == "assistant" && json.Unmarshal(entry.Message, &message) == nil && message.ID != ""
+		if !assistant {
+			message.ID = ""
+		}
+		if entry.UUID != "" {
+			entries[entry.UUID] = seen{entry.ParentUUID, message.ID, running}
+		}
+		if !assistant {
+			continue
+		}
+		if _, ok := first[message.ID]; !ok {
+			first[message.ID] = entry.ParentUUID
+		}
+		for _, block := range message.Content {
+			if block.Type != "tool_use" || block.ID != call {
+				continue
+			}
+			before, ok := entries[first[message.ID]]
+			// Another message's entry further up, or the conversation's first, shows that this one began after it.
+			for up, steps := first[message.ID], 0; !all && up != ""; steps++ {
+				above, ok := entries[up]
+				if !ok || steps > len(entries) {
+					return time.Time{}, false
+				}
+				if above.message != "" {
+					break
+				}
+				up = above.parent
+			}
+			if !ok || before.latest.IsZero() {
+				return time.Time{}, true
+			}
+			return before.latest.Truncate(time.Millisecond).Add(time.Millisecond), true
 		}
 	}
+	return time.Time{}, all
 }
 
 // edited are the file types an agent reads to change them, so a read of one keeps its numbered rows.
-var edited = map[string]bool{}
+const edited = " c h cpp cc cxx hpp hh css go html htm java js jsx mjs cjs json kt kts md markdown py pyi rs sh bash toml ts tsx mts cts yaml yml zig xml sql rb php swift vue svelte scss sass less gradle properties ini cfg conf hwk "
 
-func init() {
-	for _, ext := range strings.Fields("c h cpp cc cxx hpp hh css go html htm java js jsx mjs cjs json kt kts md markdown py pyi rs sh bash toml ts tsx mts cts yaml yml zig xml sql rb php swift vue svelte scss sass less gradle properties ini cfg conf hwk") {
-		edited[ext] = true
-	}
+// tooBig is engine.TextLimit, the most nib tags, without the engine, which the hook must not wait for.
+const tooBig = 8 << 20
+
+// builtin is whether only the built-in Read can show the file at path.
+func builtin(path string) bool {
+	extension := strings.ToLower(filepath.Ext(path))
+	return extension == ".pdf" || extension == ".ipynb"
 }
 
-// readOnly are the files only the built-in Read can show.
-var readOnly = regexp.MustCompile(`(?i)\.(pdf|ipynb)$`)
-
-var logName = regexp.MustCompile(`(?i)\.(log|out|err)(\.\d+)?$`)
+// logName is whether path is named as a log or output file is: x.log, x.out, x.err, also with a number after it as a rotated one.
+func logName(path string) bool {
+	extension := strings.ToLower(filepath.Ext(path))
+	if digits := strings.TrimPrefix(extension, "."); digits != "" && strings.Trim(digits, "0123456789") == "" {
+		extension = strings.ToLower(filepath.Ext(strings.TrimSuffix(path, extension)))
+	}
+	return extension == ".log" || extension == ".out" || extension == ".err"
+}
 
 // lookOnly is true for a file read only to look at, which a plain read shows without numbers or tag: a log or output file by its name, a file
 // in a log folder that is not code or config, or one too big to tag.
 func lookOnly(path string) bool {
-	if logName.MatchString(path) {
+	if logName(path) {
 		return true
 	}
-	if !edited[strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))] {
+	if extension := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), ".")); extension == "" || !strings.Contains(edited, " "+extension+" ") {
 		for _, segment := range strings.Split(filepath.ToSlash(path), "/") {
 			if segment == "log" || segment == "logs" {
 				return true
@@ -229,7 +286,7 @@ func lookOnly(path string) bool {
 		}
 	}
 	info, err := os.Stat(path)
-	return err == nil && info.Size() > engine.TextLimit
+	return err == nil && info.Size() > tooBig
 }
 
 func whole(value any) (int, bool) {
@@ -247,7 +304,7 @@ func Decide(input Input) string {
 		session, _ = os.Getwd()
 	}
 	file, _ := input.ToolInput["file_path"].(string)
-	if file == "" || readOnly.MatchString(file) {
+	if file == "" || builtin(file) {
 		return ""
 	}
 	full := file
@@ -295,15 +352,18 @@ func identity(input Input) string {
 	return input.ToolName + "\x00" + string(encoded)
 }
 
-var unsafeName = regexp.MustCompile(`[^\w-]`)
-
 // firstTime is true the first time this session makes this call; a resend means the agent has no nib, or a reason to insist. A state folder
 // that is not this user's own and private, or a state file that is a link, turns refusals off instead of being trusted.
 func firstTime(session, call, directory string) bool {
 	if !hookstate.Private(directory, true) {
 		return false
 	}
-	name := unsafeName.ReplaceAllString(session, "_")
+	name := strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf && hookstate.IsID(string(r)) {
+			return r
+		}
+		return '_'
+	}, session)
 	if name == "" {
 		name = "session"
 	}

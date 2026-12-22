@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/11ways/nib/internal/contact"
 	"github.com/11ways/nib/internal/hookstate"
 	"github.com/11ways/nib/internal/names"
 )
@@ -44,7 +45,7 @@ func serving(t *testing.T, s *Server, key string) context.CancelFunc {
 func sockets(keys ...string) []string {
 	paths := make([]string, len(keys))
 	for i, key := range keys {
-		paths[i] = SocketPath(key)
+		paths[i] = contact.SocketPath(key)
 	}
 	return paths
 }
@@ -56,14 +57,14 @@ func TestNibShapeAsksTheServerOfTheFirstSocketThatAnswers(t *testing.T) {
 	file(t, log, "error: Foo\n")
 	s := New(Options{Directory: directory, Shell: &fakeShell{}})
 	stop := serving(t, s, "claude-s1")
-	info, err := os.Stat(SocketPath("claude-s1"))
+	info, err := os.Stat(contact.SocketPath("claude-s1"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("socket: %v %v", info, err)
 	}
 	if again, err := ListenShape("claude-s1"); again != nil || err != nil {
 		t.Fatalf("a second server of the same session took the socket: %v %v", again, err)
 	}
-	answer, ok := AskShape(context.Background(), sockets("claude-none", "claude-s1", "nib-1"), ShapeRequest{Log: log, Purpose: "why", Command: "zenit-dev test", Exit: 1})
+	answer, ok := contact.Ask(context.Background(), sockets("claude-none", "claude-s1", "nib-1"), contact.Request{Log: log, Purpose: "why", Command: "zenit-dev test", Exit: 1})
 	if !ok || answer.Status != 0 || answer.Text != `shaped `+log+` for "why", "zenit-dev test" exit 1` {
 		t.Fatalf("answer %+v %v", answer, ok)
 	}
@@ -72,17 +73,17 @@ func TestNibShapeAsksTheServerOfTheFirstSocketThatAnswers(t *testing.T) {
 		t.Fatalf("tokens %+v", tokens)
 	}
 	// A log the server cannot read is refused, not shaped by the caller.
-	if answer, ok := AskShape(context.Background(), sockets("claude-s1"), ShapeRequest{Log: filepath.Join(directory, "missing.log")}); !ok || answer.Status != 2 || answer.Error == "" {
+	if answer, ok := contact.Ask(context.Background(), sockets("claude-s1"), contact.Request{Log: filepath.Join(directory, "missing.log")}); !ok || answer.Status != 2 || answer.Error == "" {
 		t.Fatalf("missing log %+v %v", answer, ok)
 	}
-	if answer, ok := AskShape(context.Background(), sockets("claude-s1"), ShapeRequest{Log: "build.log"}); !ok || answer.Status != 2 || !strings.Contains(answer.Error, "absolute") {
+	if answer, ok := contact.Ask(context.Background(), sockets("claude-s1"), contact.Request{Log: "build.log"}); !ok || answer.Status != 2 || !strings.Contains(answer.Error, "absolute") {
 		t.Fatalf("relative log %+v %v", answer, ok)
 	}
 	stop()
-	if _, err := os.Lstat(SocketPath("claude-s1")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(contact.SocketPath("claude-s1")); !os.IsNotExist(err) {
 		t.Fatalf("the socket outlived its server: %v", err)
 	}
-	if _, ok := AskShape(context.Background(), sockets("claude-s1"), ShapeRequest{Log: log}); ok {
+	if _, ok := contact.Ask(context.Background(), sockets("claude-s1"), contact.Request{Log: log}); ok {
 		t.Fatal("a server that ended still answered")
 	}
 }
@@ -94,35 +95,35 @@ func TestShapeSocketsAreTheSessionsThenTheOneNibNamed(t *testing.T) {
 	env := func(values map[string]string) func(string) string {
 		return func(name string) string { return values[name] }
 	}
-	named := SocketPath("nib-7")
-	if got := ShapeSockets(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-1", ShapeSocketEnv: named})); len(got) != 2 || got[0] != SocketPath("claude-abc-1") || got[1] != named {
+	named := contact.SocketPath("nib-7")
+	if got := contact.Sockets(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-1", contact.SocketEnv: named})); len(got) != 2 || got[0] != contact.SocketPath("claude-abc-1") || got[1] != named {
 		t.Fatalf("both: %v", got)
 	}
-	if got := ShapeSockets(env(map[string]string{ShapeSocketEnv: named})); len(got) != 1 || got[0] != named {
+	if got := contact.Sockets(env(map[string]string{contact.SocketEnv: named})); len(got) != 1 || got[0] != named {
 		t.Fatalf("named only: %v", got)
 	}
 	// A session id that could name a path, or a relative socket, is never asked.
-	if got := ShapeSockets(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "../x", ShapeSocketEnv: "rel.sock"})); len(got) != 0 {
+	if got := contact.Sockets(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "../x", contact.SocketEnv: "rel.sock"})); len(got) != 0 {
 		t.Fatalf("unsafe: %v", got)
 	}
-	if key := ShapeKey(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-1"})); key != "claude-abc-1" {
+	if key := contact.Key(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-1"})); key != "claude-abc-1" {
 		t.Fatalf("session key %q", key)
 	}
-	if key := ShapeKey(env(nil)); key != fmt.Sprintf("nib-%d", os.Getpid()) {
+	if key := contact.Key(env(nil)); key != fmt.Sprintf("nib-%d", os.Getpid()) {
 		t.Fatalf("own key %q", key)
 	}
 	// Claude Code's process outlives a /clear, which gives hooks and commands a new session id but leaves its servers the old one.
-	got := ShapeSockets(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-2", "CLAUDE_PID": "64603", ShapeSocketEnv: named}))
-	if len(got) != 3 || got[0] != SocketPath("claude-abc-2") || got[1] != SocketPath("claude-pid-64603") || got[2] != named {
+	got := contact.Sockets(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-2", "CLAUDE_PID": "64603", contact.SocketEnv: named}))
+	if len(got) != 3 || got[0] != contact.SocketPath("claude-abc-2") || got[1] != contact.SocketPath("claude-pid-64603") || got[2] != named {
 		t.Fatalf("with Claude Code's process: %v", got)
 	}
-	if got := ShapeSockets(env(map[string]string{"CLAUDE_PID": "../1"})); len(got) != 0 {
+	if got := contact.Sockets(env(map[string]string{"CLAUDE_PID": "../1"})); len(got) != 0 {
 		t.Fatalf("a process id that could name a path: %v", got)
 	}
-	if key := ParentKey(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-1"})); key != fmt.Sprintf("claude-pid-%d", os.Getppid()) {
+	if key := contact.ParentKey(env(map[string]string{"CLAUDE_CODE_SESSION_ID": "abc-1"})); key != fmt.Sprintf("claude-pid-%d", os.Getppid()) {
 		t.Fatalf("parent key %q", key)
 	}
-	if key := ParentKey(env(nil)); key != "" {
+	if key := contact.ParentKey(env(nil)); key != "" {
 		t.Fatalf("outside Claude Code the parent key is %q", key)
 	}
 }
@@ -142,11 +143,11 @@ func TestPromptNamesAfterADrop(t *testing.T) {
 	serving(t, s, "claude-pid-1")
 	ask := func(dropped time.Time) string {
 		t.Helper()
-		request := ShapeRequest{Mentioned: []string{"w", "nothing"}}
+		request := contact.Request{Mentioned: []string{"w", "nothing"}}
 		if !dropped.IsZero() {
 			request.Dropped = dropped.UnixNano()
 		}
-		answer, ok := AskShape(context.Background(), sockets("claude-pid-1"), request)
+		answer, ok := contact.Ask(context.Background(), sockets("claude-pid-1"), request)
 		if !ok || answer.Status != 0 {
 			t.Fatalf("answer %+v %v", answer, ok)
 		}
@@ -172,7 +173,7 @@ func TestTheHookTellsTheServerOfTurnsAndToolCalls(t *testing.T) {
 	serving(t, s, "claude-pid-1")
 	tell := func(event, agent string) {
 		t.Helper()
-		if answer, ok := AskShape(context.Background(), sockets("claude-pid-1"), ShapeRequest{Event: event, Agent: agent}); !ok || answer.Status != 0 {
+		if answer, ok := contact.Ask(context.Background(), sockets("claude-pid-1"), contact.Request{Event: event, Agent: agent}); !ok || answer.Status != 0 {
 			t.Fatalf("answer %+v %v", answer, ok)
 		}
 	}
@@ -210,21 +211,21 @@ func TestASocketADeadServerLeftIsReplacedAndNeverAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.Close()
-	path := SocketPath("k7")
+	path := contact.SocketPath("k7")
 	dead, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dead.(*net.UnixListener).SetUnlinkOnClose(false)
 	dead.Close()
-	if _, ok := AskShape(context.Background(), sockets("k7"), ShapeRequest{Log: "/x.log"}); ok {
+	if _, ok := contact.Ask(context.Background(), sockets("k7"), contact.Request{Log: "/x.log"}); ok {
 		t.Fatal("a stale socket answered")
 	}
 	directory := t.TempDir()
 	log := filepath.Join(directory, "a.log")
 	file(t, log, "x\n")
 	serving(t, New(Options{Directory: directory, Shell: &fakeShell{}}), "k7")
-	if answer, ok := AskShape(context.Background(), sockets("k7"), ShapeRequest{Log: log}); !ok || answer.Status != 0 {
+	if answer, ok := contact.Ask(context.Background(), sockets("k7"), contact.Request{Log: log}); !ok || answer.Status != 0 {
 		t.Fatalf("after replacing the stale socket: %+v %v", answer, ok)
 	}
 }
@@ -241,7 +242,7 @@ func TestASocketInAFolderOthersMayEnterIsNeitherOpenedNorAsked(t *testing.T) {
 	if listener, err := ListenShape("k9"); listener != nil || err != nil {
 		t.Fatalf("listened in a shared folder: %v %v", listener, err)
 	}
-	if _, ok := AskShape(context.Background(), sockets("k9"), ShapeRequest{Log: "/x.log"}); ok {
+	if _, ok := contact.Ask(context.Background(), sockets("k9"), contact.Request{Log: "/x.log"}); ok {
 		t.Fatal("asked through a shared folder")
 	}
 }
@@ -256,14 +257,14 @@ func TestShapeRequestsStayInsideTheSandboxRoots(t *testing.T) {
 	file(t, outside, "secret\n")
 	c := connect(t, Options{Directory: directory, Sandbox: true, Shell: &fakeShell{}}, []string{directory}, nil, false)
 	serving(t, c.server, "k31")
-	if answer, ok := AskShape(context.Background(), sockets("k31"), ShapeRequest{Log: inside}); !ok || answer.Status != 2 || !strings.Contains(answer.Error, "not known yet") {
+	if answer, ok := contact.Ask(context.Background(), sockets("k31"), contact.Request{Log: inside}); !ok || answer.Status != 2 || !strings.Contains(answer.Error, "not known yet") {
 		t.Fatalf("before the roots were listed: %+v %v", answer, ok)
 	}
 	c.call(t, &mcp.CallToolParams{Name: "read", Arguments: map[string]any{"paths": []string{inside}}})
-	if answer, ok := AskShape(context.Background(), sockets("k31"), ShapeRequest{Log: inside}); !ok || answer.Status != 0 {
+	if answer, ok := contact.Ask(context.Background(), sockets("k31"), contact.Request{Log: inside}); !ok || answer.Status != 0 {
 		t.Fatalf("inside the roots: %+v %v", answer, ok)
 	}
-	if answer, ok := AskShape(context.Background(), sockets("k31"), ShapeRequest{Log: outside}); !ok || answer.Status != 2 || strings.Contains(answer.Text, "secret") {
+	if answer, ok := contact.Ask(context.Background(), sockets("k31"), contact.Request{Log: outside}); !ok || answer.Status != 2 || strings.Contains(answer.Text, "secret") {
 		t.Fatalf("outside the roots: %+v %v", answer, ok)
 	}
 }
@@ -282,7 +283,7 @@ func TestTheTokenReportAddsWhatNibShapeReturned(t *testing.T) {
 func TestAMalformedRequestIsRefused(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	serving(t, New(Options{Directory: t.TempDir(), Shell: &fakeShell{}}), "k55")
-	conn, err := net.Dial("unix", SocketPath("k55"))
+	conn, err := net.Dial("unix", contact.SocketPath("k55"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +292,7 @@ func TestAMalformedRequestIsRefused(t *testing.T) {
 	if _, err := conn.Write([]byte("not json\n")); err != nil {
 		t.Fatal(err)
 	}
-	var answer ShapeAnswer
+	var answer contact.Answer
 	if err := json.NewDecoder(conn).Decode(&answer); err != nil || answer.Status != 2 || answer.Error == "" {
 		t.Fatalf("answer %+v %v", answer, err)
 	}
