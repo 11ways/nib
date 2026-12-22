@@ -720,3 +720,11 @@ func TestGrepSaysWhenItsIncludeHoldsBracesOnlyTheShellReads(t *testing.T) {
 	expect(t, f.run("grep -rl x --include='*.{go,md}' d"), "[grep reads no braces: --include='*.{go,md}' takes only files whose names hold them; without the quotes the shell gives grep one --include for each]\n[exit 1]")
 	expect(t, f.run("grep -rl x --include=*.{go,md} d"), "d/a.go\nd/b.md")
 }
+
+// TestGrepLeavesAFileTooLargeToHoldToTheSystemGrep searches a file of which no row could be an anchor, alone and before another of nib's.
+func TestGrepLeavesAFileTooLargeToHoldToTheSystemGrep(t *testing.T) {
+	line := strings.Repeat("x", 1023) + "\n"
+	f := newFixture(t, map[string]string{"big.log": strings.Repeat(line, engine.TextLimit/1024) + "needle one\nneedle two\n"})
+	expect(t, f.run("grep -n needle big.log"), "8193:needle one\n8194:needle two")
+	expect(t, f.run("grep -n needle big.log | head -1 | cut -d: -f1"), "8193")
+}

@@ -256,7 +256,8 @@ var unicodeClasses = map[string]string{"[:alpha:]": `\pL\pM`, "[:digit:]": "0-9"
 
 // matcher matches one line's bytes the way a grep dialect does: leftmost and longest, or leftmost first as Perl does.
 type matcher struct {
-	re *regexp.Regexp
+	// re finds the matches, and any only whether there is one, which takes no search for the longest.
+	re, any *regexp.Regexp
 	// first and next find a match with -w's boundaries around it, at the line's start and after its first character: RE2 has no boundary
 	// that knows letters past ASCII, so each takes the character on both sides, the match itself being its first group.
 	first, next *regexp.Regexp
@@ -300,8 +301,14 @@ func newMatcher(patterns []string, d dialect, ignoreCase, word, line bool) (*mat
 	}
 	m := &matcher{}
 	var err error
-	if m.re, err = compile(expression); err != nil || !word {
-		return m, err
+	if m.re, err = compile(expression); err != nil {
+		return nil, err
+	}
+	if m.any = m.re; d != perl {
+		m.any = regexp.MustCompile(m.re.String())
+	}
+	if !word {
+		return m, nil
 	}
 	if d == perl || m.re.MatchString("") {
 		return nil, untranslatable("-w with a pattern that matches nothing at all")
@@ -342,5 +349,5 @@ func (m *matcher) match(text string) bool {
 	if m.first != nil {
 		return m.first.MatchString(text)
 	}
-	return m.re.MatchString(text)
+	return m.any.MatchString(text)
 }

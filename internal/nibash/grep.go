@@ -185,8 +185,14 @@ func (p *grepPlan) compile() (err error) {
 	return err
 }
 
-// standIn reads the patterns of -f's files, which are known only as the command runs.
+// standIn leaves a file too large to be held, of which no row can be an anchor, to the system grep, which is many times as fast, and reads the
+// patterns of -f's files, which are known only as the command runs.
 func (p *grepPlan) standIn(c *call, hc interp.HandlerContext) error {
+	for _, operand := range p.operands {
+		if info, err := os.Stat(absolute(hc.Dir, operand)); err == nil && info.Mode().IsRegular() && info.Size() > engine.TextLimit {
+			return errForeign
+		}
+	}
 	if len(p.files) == 0 {
 		return nil
 	}
