@@ -77,13 +77,10 @@ func (o *openRouter) Breaks(ctx context.Context, q RuleQuestion) RuleVerdict {
 	var failures []string
 	for _, model := range o.config.Models {
 		event.Asked = append(event.Asked, model)
-		o.mu.Lock()
-		off := o.off[model]
-		o.mu.Unlock()
-		failure := off
+		failure := o.resting(model)
 		if failure == "" {
 			end := o.begin(CallRules, model)
-			got := o.ask(deadline, model, ruleRequest{Model: model, Provider: provider{ZDR: true, DataCollection: "deny"}, State: state, Questions: questions}, ids)
+			got := o.ask(deadline, model, ruleRequest{Model: model, Provider: private, State: state, Questions: questions}, ids)
 			end()
 			verdict.Usage.add(got.usage)
 			if failure = got.failure; failure == "" {

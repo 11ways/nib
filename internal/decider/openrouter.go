@@ -39,12 +39,11 @@ var inFlight = make(chan struct{}, 16)
 // models, the next one answers when one fails.
 type openRouter struct {
 	observers
+	// standing is which models are refused now, and so rest.
+	standing
 	config Config
 	client *http.Client
 	cache  *cache
-	mu     sync.Mutex
-	// off is why a model is off for the rest of the session, after an answer that retrying cannot change (401, 402, 403).
-	off map[string]string
 	// ledger records each decision and rule verdict.
 	ledger Ledger
 }
@@ -54,7 +53,9 @@ func newOpenRouter(c Config) *openRouter {
 	if client == nil {
 		client = &http.Client{}
 	}
-	return &openRouter{config: c, client: client, cache: newCache(c.Cache), off: map[string]string{}, ledger: Ledger{c.Ledger}}
+	o := &openRouter{config: c, client: client, cache: newCache(c.Cache), ledger: Ledger{c.Ledger}}
+	o.remember(o.ledger, c.Models, CallDecider, CallRules)
+	return o
 }
 
 func (o *openRouter) Kind() Kind { return OpenRouter }
@@ -145,11 +146,8 @@ func (o *openRouter) Decide(ctx context.Context, in Input) Choice {
 
 // decideWith asks one model; a failure says why it gave no answer at all.
 func (o *openRouter) decideWith(ctx context.Context, in Input, model string, hits []Pick) (Choice, string) {
-	o.mu.Lock()
-	off := o.off[model]
-	o.mu.Unlock()
-	if off != "" {
-		return Choice{}, off
+	if resting := o.resting(model); resting != "" {
+		return Choice{}, resting
 	}
 	batches, unjudged := o.plan(in, model, hits)
 	outcomes := make([]outcome, len(batches))
@@ -336,6 +334,9 @@ type request struct {
 	Questions ordered  `json:"questions"`
 }
 
+// private is the provider routing of every request nib sends: only to providers that keep no data and train on none.
+var private = provider{ZDR: true, DataCollection: "deny"}
+
 type provider struct {
 	ZDR            bool   `json:"zdr"`
 	DataCollection string `json:"data_collection"`
@@ -435,7 +436,7 @@ func (in Input) state() state {
 }
 
 func (o *openRouter) body(in Input, model string, b batch) request {
-	r := request{Model: model, Provider: provider{ZDR: true, DataCollection: "deny"}, State: in.state()}
+	r := request{Model: model, Provider: private, State: in.state()}
 	var texts []string
 	for _, w := range b.windows {
 		r.State.Output = append(r.State.Output, field{w.id, w.text})
@@ -545,22 +546,21 @@ func (o *openRouter) post(ctx context.Context, model string, body []byte, ids []
 		}
 		return answered{}, retryWait, "network error"
 	}
+	why := ""
 	if resp.StatusCode != http.StatusOK {
-		failure := fmt.Sprintf("OpenRouter %d", resp.StatusCode)
-		switch {
-		case resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403:
-			o.mu.Lock()
-			o.off[model] = "the decision model is off for this session after " + failure
-			o.mu.Unlock()
-			return answered{}, -1, failure
-		case resp.StatusCode == 429 || resp.StatusCode >= 500:
-			wait := retryWait
-			if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 0 {
-				wait = time.Duration(seconds) * time.Second
-			}
-			return answered{}, wait, failure
+		why = refusal(resp.StatusCode, data)
+	}
+	o.answer(model, resp.StatusCode, why)
+	switch {
+	case resp.StatusCode == http.StatusOK:
+	case resp.StatusCode == 429 || resp.StatusCode >= 500:
+		wait := retryWait
+		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 0 {
+			wait = time.Duration(seconds) * time.Second
 		}
-		return answered{}, -1, failure
+		return answered{}, wait, why
+	default:
+		return answered{}, -1, why
 	}
 	var decoded response
 	if json.Unmarshal(data, &decoded) != nil {

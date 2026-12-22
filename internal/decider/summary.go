@@ -173,11 +173,21 @@ func (c Config) Summarizer() Summarizer {
 	if client == nil {
 		client = &http.Client{}
 	}
-	return &summaries{config: c, client: client, cache: newCache(c.Cache), ledger: Ledger{c.Ledger}}
+	s := &summaries{config: c, client: client, cache: newCache(c.Cache), ledger: Ledger{c.Ledger}}
+	var models []string
+	for _, e := range c.Summary {
+		if e.Program == "" {
+			models = append(models, e.Spec)
+		}
+	}
+	s.remember(s.ledger, models, CallSummary)
+	return s
 }
 
 type summaries struct {
 	observers
+	// standing is which OpenRouter models are refused now, and so rest.
+	standing
 	config Config
 	client *http.Client
 	cache  *cache
@@ -240,7 +250,7 @@ func (s *summaries) with(ctx context.Context, e SummaryEntry, in SummaryInput) (
 		end := s.begin(CallSummary, e.Spec)
 		if p := e.program(); p != nil {
 			reply, failure = p.run(s, ctx, e, prompt, text, &usage)
-		} else {
+		} else if failure = s.resting(e.Spec); failure == "" {
 			reply, failure = s.chat(ctx, e, prompt, text, &usage)
 		}
 		end()
@@ -504,7 +514,7 @@ type chatResponse struct {
 // chat asks an OpenRouter chat model once.
 func (s *summaries) chat(ctx context.Context, e SummaryEntry, prompt, text string, usage *Usage) (string, string) {
 	req := chatRequest{Model: e.Model, Messages: []chatMessage{{"system", prompt}, {"user", text}}, ResponseFormat: map[string]string{"type": "json_object"},
-		Usage: map[string]bool{"include": true}, Provider: provider{DataCollection: "deny"}}
+		Usage: map[string]bool{"include": true}, Provider: private}
 	switch e.Reasoning {
 	case "off":
 		req.Reasoning = map[string]any{"enabled": false}
@@ -533,8 +543,12 @@ func (s *summaries) chat(ctx context.Context, e SummaryEntry, prompt, text strin
 	if err != nil {
 		return "", s.ended(ctx, "network error")
 	}
+	why := ""
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Sprintf("OpenRouter %d", resp.StatusCode)
+		why = refusal(resp.StatusCode, data)
+	}
+	if s.answer(e.Spec, resp.StatusCode, why); why != "" {
+		return "", why
 	}
 	var decoded chatResponse
 	if json.Unmarshal(data, &decoded) != nil {

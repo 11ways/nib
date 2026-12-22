@@ -277,8 +277,8 @@ func TestFailuresFallBackToKeywordsAndPartialOnesAreNamed(t *testing.T) {
 	}{
 		{"429 is retried once", func(n int, req map[string]any) (int, string) {
 			return 429, `{"error":{"code":429,"message":"slow down"}}`
-		}, "OpenRouter 429", 2},
-		{"400 is not retried", func(int, map[string]any) (int, string) { return 400, `{"error":{"code":400,"message":"bad"}}` }, "OpenRouter 400", 1},
+		}, "OpenRouter 429: slow down", 2},
+		{"400 is not retried", func(int, map[string]any) (int, string) { return 400, `{"error":{"code":400,"message":"bad"}}` }, "OpenRouter 400: bad", 1},
 		{"a malformed answer is invalid", func(int, map[string]any) (int, string) { return 200, `{"answers":{"w0":{"noul":"yes"}}}` }, "invalid answer", 1},
 		{"a probability out of range is invalid", func(_ int, req map[string]any) (int, string) {
 			return 200, answerAll(req, func(string) float64 { return 1.5 })
@@ -311,15 +311,44 @@ func TestFailuresFallBackToKeywordsAndPartialOnesAreNamed(t *testing.T) {
 			t.Fatalf("choice %+v", choice)
 		}
 	})
-	t.Run("401 turns the model off for the session", func(t *testing.T) {
-		f := &fake{answer: func(int, map[string]any) (int, string) { return 401, "{}" }}
+	t.Run("a refused key rests the model, says why in OpenRouter's words, and is tried again later", func(t *testing.T) {
+		status := 403
+		f := &fake{answer: func(_ int, req map[string]any) (int, string) {
+			if status != 200 {
+				return status, `{"error":{"message":"Key limit exceeded (total limit).\n$50.00 of $50.00 used; does not reset.","code":403}}`
+			}
+			return 200, answerAll(req, func(string) float64 { return 0.9 })
+		}}
 		o := openRouterFor(f.serve(t), 5*time.Second, "")
 		small := in
 		small.Rows = rows[:50]
-		o.Decide(context.Background(), small)
+		const why = "OpenRouter 403: Key limit exceeded (total limit). $50.00 of $50.00 used, does not reset"
+		if first := o.Decide(context.Background(), small); first.Failure != why {
+			t.Fatalf("%+v", first)
+		}
 		choice := o.Decide(context.Background(), small)
-		if f.count() != 1 || choice.Failure != "the decision model is off for this session after OpenRouter 401" {
+		if f.count() != 1 || choice.Failure != "not asked again yet after "+why {
 			t.Fatalf("%d requests, %+v", f.count(), choice)
+		}
+		troubles := o.Troubles()
+		if len(troubles) != 1 || troubles[0].Model != DefaultModel || troubles[0].Why != why {
+			t.Fatalf("troubles %+v", troubles)
+		}
+		// Its rest over, it is asked once more; a refusal still counts from the first one, and an answer ends the trouble.
+		over := func() {
+			r := o.refused[DefaultModel]
+			r.until = time.Now()
+			o.refused[DefaultModel] = r
+		}
+		over()
+		o.Decide(context.Background(), small)
+		if again := o.Troubles(); f.count() != 2 || len(again) != 1 || again[0].Since != troubles[0].Since {
+			t.Fatalf("%d requests, troubles %+v", f.count(), again)
+		}
+		status = 200
+		over()
+		if choice := o.Decide(context.Background(), small); choice.Failure != "" || !choice.Model || len(o.Troubles()) != 0 {
+			t.Fatalf("%+v, troubles %+v", choice, o.Troubles())
 		}
 	})
 	t.Run("the deadline cancels requests", func(t *testing.T) {

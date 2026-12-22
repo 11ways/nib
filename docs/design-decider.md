@@ -145,8 +145,9 @@ Optional clauses of the closing note: `the decision model failed (REASON), so ke
 `log lines 731-755 were not judged (OpenRouter 502)` or `(over the 8-request limit)`;
 `the log stops at its 64 MiB limit, in log line N`; `the whole output could not be saved`. The model's purpose is
 `for your description`, or `for the failure` without one; keywords read no purpose, so their note names none. `REASON`
-is one of `timeout after 2s`, `OpenRouter N`, `invalid answer`, `network error`, `cancelled`,
-`the decision model is off for this session after OpenRouter 401`.
+is one of `timeout after 2s`, `OpenRouter N: MESSAGE` with OpenRouter's own words, `invalid answer`, `network error`,
+`cancelled`, `not asked again yet after OpenRouter 403: MESSAGE`. A model refused with 401, 402, 403 or 404 (a spent or
+wrong key, or no provider that keeps no data) rests for ten minutes and is then asked again.
 
 ## 8. The decider package
 
@@ -256,9 +257,9 @@ directory under the roots is writable by sandboxed programs.
 `NIB_DECIDER=openrouter` is the user's consent to send, for each cut output: the command as written, the description,
 the exit status and the candidate rows. That is whatever the program printed, so a long `env`, `printenv` or `sort .env`
 sends the secrets in it; the README says so plainly. There is no secret-pattern denylist (it would be a denylist gating
-security). Never sent: nib's file rows, the kept start and end, the log path, the working directory. Every request
-carries the ZDR and no-collection flags; OpenRouter's own prompt logging is an account setting the README tells users to
-check.
+security). Never sent: nib's file rows, the kept start and end, the log path, the working directory. Every request, a
+summary's included, carries the ZDR and no-collection flags; OpenRouter's own prompt logging is an account setting the
+README tells users to check.
 
 ## 11. Cost and expected saving (review M2)
 
@@ -498,12 +499,10 @@ the gap after it. A real `git show` of a 328-line file through a summary had 11 
 five times, about a third of the output. Numbers cost about 5 bytes a row and make the gaps plain; a passage cut short
 keeps one short note, since its rest is what the summary pointed at, and the closing note names the read once.
 
-The dedup ratio (log lines over entries) also moves when a summary starts: past 1.5 the 150-line and 12 KB limits are
-divided by ratio/1.5, floored at 50 lines and 3 KB (`summaryDue`). The recorded set holds no small repetitive output
-(every capture under the old limits shrinks 1.06 times or less: session-e2e 1.06, session-zemble-help 1.03, the rest
-1.00), so the curve changes nothing there and is not measured below the old limits; gzip ratio was not used, since
-failing-test compresses 23 times from one 20,000-character row while its lines do not repeat. Files that nib's own
-commands read count as logs by name (`*.log`, `*.out`, `*.log.N`, or a `log`, `logs` or `test-logs` directory, when git
+The dedup ratio (log lines over entries) once moved when a summary starts too, down to 50 lines or 3 KB for output that
+shrinks a lot. Exact repeats print collapsed by then, so it fired only on lines that differ in their numbers: a 57-line
+benchmark table lost 28 rows to a model's summary, so the rule is gone (2026-12-22). Files that nib's own commands read
+count as logs by name (`*.log`, `*.out`, `*.log.N`, or a `log`, `logs` or `test-logs` directory, when git
 does not track them) or by content (100 lines or more shrinking 2 times or more); their rows go out as program output.
 Ratios of nib's tracked files top out at 1.42 (`internal/patch/testdata/corpus.json`); the recorded logs run from 1.0
 (git logs, listings) to 14 (build-log), gradle-browser 2.94, the Go test logs 1.9 to 2.4, so content alone catches the

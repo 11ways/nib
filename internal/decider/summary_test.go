@@ -197,6 +197,10 @@ func TestASummarizerReadsOnlyTheExcerptAndAnswersAreCached(t *testing.T) {
 	if got.Failure != "" || !slices.Equal(got.Ranges, [][2]int{{41, 41}}) || got.Dropped != 1 {
 		t.Fatalf("summary %+v", got)
 	}
+	// The output goes only to providers that keep none of it.
+	if p := f.requests[0]["provider"].(map[string]any); p["zdr"] != true || p["data_collection"] != "deny" {
+		t.Fatalf("provider %v", p)
+	}
 	messages := f.requests[0]["messages"].([]any)
 	if user := messages[1].(map[string]any)["content"].(string); user != fmt.Sprintf("1: %s\n2: %s\n[lines left out]\n40: %s\n41: %s\n42: %s\n", log[0], log[1], log[39], log[40], log[41]) ||
 		!strings.Contains(messages[0].(map[string]any)["content"].(string), "Only an excerpt is shown") {
@@ -206,6 +210,25 @@ func TestASummarizerReadsOnlyTheExcerptAndAnswersAreCached(t *testing.T) {
 	again := summarizerFor(t, server, "v/m", cache).Summarize(context.Background(), in)
 	if len(f.requests) != 1 || again.Usage.Cached != 1 || again.Text != "One error." {
 		t.Fatalf("cached %+v after %d requests", again, len(f.requests))
+	}
+}
+
+func TestARefusedSummarizerRestsWhileTheNextAnswers(t *testing.T) {
+	f := &chatFake{answer: func(_ int, req map[string]any) (int, string) {
+		if req["model"] == "v/none" {
+			return 404, "No endpoints found matching your data policy (Zero data retention)."
+		}
+		return 200, `{"summary": "Fine.", "ranges": []}`
+	}}
+	s := summarizerFor(t, f.serve(t), "v/none,v/m", "")
+	for _, command := range []string{"first", "second"} {
+		if got := s.Summarize(context.Background(), SummaryInput{Command: command, Purpose: "p", Log: []string{"a", "b"}, Excerpt: []int{1, 2}}); got.Who != "v/m" {
+			t.Fatalf("%s: %+v", command, got)
+		}
+	}
+	troubles := s.(Troubled).Troubles()
+	if len(f.requests) != 3 || len(troubles) != 1 || troubles[0].Model != "v/none" || !strings.HasPrefix(troubles[0].Why, "OpenRouter 404") {
+		t.Fatalf("%d requests, troubles %+v", len(f.requests), troubles)
 	}
 }
 

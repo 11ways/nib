@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -117,8 +118,32 @@ func ReadLedger(path string) ([]Event, error) {
 		return nil, err
 	}
 	defer file.Close()
+	return readEvents(file)
+}
+
+// tail is the events in the last bytes of the ledger; none when it cannot be read.
+func (l Ledger) tail(bytes int64) []Event {
+	if l.path == "" {
+		return nil
+	}
+	file, err := os.Open(l.path)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || info.Size() > bytes {
+		if _, err := file.Seek(-bytes, io.SeekEnd); err != nil {
+			return nil
+		}
+	}
+	// The line the cut went through is no event, and skipped as such.
+	events, _ := readEvents(file)
+	return events
+}
+
+func readEvents(from io.Reader) ([]Event, error) {
 	var events []Event
-	lines := bufio.NewScanner(file)
+	lines := bufio.NewScanner(from)
 	lines.Buffer(make([]byte, 0, 64*1024), 16<<20)
 	for lines.Scan() {
 		var e Event
