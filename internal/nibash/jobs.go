@@ -366,24 +366,45 @@ func (t *jobTable) killAll() {
 	}
 }
 
-// cappedWriter writes to a log until it holds logLimit bytes, then drops the rest.
+// cappedWriter writes to a log until it holds logLimit bytes, then drops the rest; without a file it drops everything.
 type cappedWriter struct {
 	mu      sync.Mutex
 	file    *os.File
 	written int
+	// newlines counts the line breaks written, and open is true while what was written does not end in one.
+	newlines int
+	open     bool
 }
 
 func (w *cappedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if room := logLimit - w.written; room > 0 {
+	if room := logLimit - w.written; room > 0 && w.file != nil && len(p) > 0 {
 		n, err := w.file.Write(p[:min(len(p), room)])
 		w.written += n
+		w.newlines += bytes.Count(p[:n], []byte("\n"))
+		w.open = n > 0 && p[n-1] != '\n' || n == 0 && w.open
 		if err != nil {
 			return n, err
 		}
 	}
 	return len(p), nil
+}
+
+// lines counts the lines written, a last one without its line break included.
+func (w *cappedWriter) lines() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.open {
+		return w.newlines + 1
+	}
+	return w.newlines
+}
+
+func (w *cappedWriter) close() {
+	if w.file != nil {
+		w.file.Close()
+	}
 }
 
 // open adds a new job that began at started, ended through cancel, with a new log for its output; finish ends it.
@@ -420,7 +441,7 @@ func (j *job) finish(err error, out *cappedWriter) {
 		fmt.Fprintf(out, "nibash: %v\n", err)
 		j.exit = 1
 	}
-	out.file.Close()
+	out.close()
 	j.ended = time.Now()
 	close(j.done)
 }
@@ -429,7 +450,7 @@ func (j *job) finish(err error, out *cappedWriter) {
 // agent its end, with purpose as what the call was for. jobs are the statements the command line's & started (startJobs), which the job's own
 // & starts from; origin is the call whose statement node is, nil for a command run with background: true. stdout and stderr, when set, get
 // the job's output too while origin runs, as a bash job shares its shell's.
-func (sess *session) launch(runner *interp.Runner, node syntax.Node, command string, tools *engine.Context, names namer, push func(string, map[string]string) error, purpose string, origin *call, jobs map[int]*syntax.Stmt, stdout, stderr io.Writer) (*job, error) {
+func (sess *session) launch(runner *interp.Runner, node syntax.Node, command string, tools *engine.Context, names namer, push func(string, map[string]string) error, purpose string, origin *call, jobs map[int]background, stdout, stderr io.Writer) (*job, error) {
 	devnull, err := os.Open(os.DevNull)
 	if err != nil {
 		return nil, err
@@ -490,8 +511,8 @@ func (sess *session) launch(runner *interp.Runner, node syntax.Node, command str
 func (c *call) startJob(ctx context.Context, args []string) (string, error) {
 	hc := interp.HandlerCtx(ctx)
 	key, err := strconv.Atoi(args[0])
-	stmt := c.jobs[key]
-	if err != nil || stmt == nil {
+	job := c.jobs[key]
+	if err != nil || job.stmt == nil {
 		return "", interp.ExitStatus(1)
 	}
 	here := runnerOf(ctx)
@@ -502,15 +523,16 @@ func (c *call) startJob(ctx context.Context, args []string) (string, error) {
 	if err := interp.Dir(hc.Dir)(runner); err != nil {
 		return "", err
 	}
-	var text strings.Builder
-	syntax.NewPrinter().Print(&text, stmt)
-	j, err := c.session.launch(runner, stmt, strings.TrimSpace(text.String())+" &", c.tools, c.names, nil, "", c, c.jobs, mirrored(hc.Stdout), mirrored(hc.Stderr))
+	j, err := c.session.launch(runner, job.stmt, job.command, c.tools, c.names, nil, "", c, c.jobs, mirrored(hc.Stdout), mirrored(hc.Stderr))
 	if err != nil {
 		fmt.Fprintf(hc.Stderr, "nibash: %v\n", err)
 		return "", interp.ExitStatus(1)
 	}
 	return fmt.Sprintf("%%%d", j.id), nil
 }
+
+// pendingBytes is how much of an unfinished line a jobOutput holds back.
+const pendingBytes = 1 << 20
 
 // jobOutput is where a job started with & prints: its log, and what the statement printed to, in whole lines, as a program's write of a line
 // is one there while the interpreter's echo writes the newline apart. A call's output gets them while the call runs; a file or pipe, which
@@ -535,6 +557,10 @@ func (o *jobOutput) Write(p []byte) (int, error) {
 	if end := bytes.LastIndexByte(o.pending, '\n'); end >= 0 {
 		o.send(o.pending[:end+1])
 		o.pending = append(o.pending[:0], o.pending[end+1:]...)
+	} else if len(o.pending) > pendingBytes {
+		// A program that never ends its line is not held for it.
+		o.send(o.pending)
+		o.pending = nil
 	}
 	return len(p), nil
 }

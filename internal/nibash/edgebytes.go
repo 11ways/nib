@@ -150,14 +150,35 @@ func (p *edgePlan) bytesOfStdin(inv *invocation) int {
 	if inv.in.reader == nil {
 		return 0
 	}
-	var data []byte
-	var from int64
-	if !p.tail {
-		data, _ = io.ReadAll(io.LimitReader(inv.in.reader, int64(p.count)))
-	} else {
-		data, _ = io.ReadAll(inv.in.reader)
-		from, _ = p.span(int64(len(data)))
+	in := &input{reader: inv.in.reader}
+	defer func() { inv.in.tooLong = in.tooLong }()
+	each := func() {
+		for {
+			line, err := in.line()
+			if line == "" || !inv.out.emit(plainPiece([]byte(line))) || err != nil {
+				return
+			}
+		}
 	}
+	if !p.tail {
+		in.reader = bufio.NewReader(io.LimitReader(inv.in.reader, int64(p.count)))
+		each()
+		return 0
+	}
+	data, _ := io.ReadAll(io.LimitReader(inv.in.reader, int64(logLimit)+1))
+	if len(data) > logLimit {
+		if p.from {
+			// What +N skips is no end nib kept from the model, so it needs no log.
+			whole := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(data), inv.in.reader), 1<<16)
+			_, _ = io.CopyN(io.Discard, whole, max(int64(p.count), 1)-1)
+			in.reader = whole
+			each()
+			return 0
+		}
+		p.endOfLongStdin(inv, data)
+		return 0
+	}
+	from, _ := p.span(int64(len(data)))
 	all, shown := data, data[from:]
 	for len(shown) > 0 {
 		at := bytes.IndexByte(shown, '\n') + 1
@@ -169,7 +190,7 @@ func (p *edgePlan) bytesOfStdin(inv *invocation) int {
 		}
 		shown = shown[at:]
 	}
-	if p.tail && inv.out.sink != nil && from > 0 {
+	if inv.out.sink != nil && from > 0 {
 		lines := len(plainLines(all))
 		whole := len(plainLines(all[from:]))
 		if all[from-1] != '\n' {
@@ -181,4 +202,38 @@ func (p *edgePlan) bytesOfStdin(inv *invocation) int {
 		}
 	}
 	return 0
+}
+
+// endOfLongStdin prints the last bytes of standard input past logLimit, whose start is data, without holding what comes between; its log holds
+// that start.
+func (p *edgePlan) endOfLongStdin(inv *invocation, data []byte) {
+	log := inv.call.logs.save(string(data))
+	lines := bytes.Count(data, []byte("\n"))
+	end := bytes.Clone(data[max(0, len(data)-p.count):])
+	data = nil
+	chunk := make([]byte, 1<<20)
+	for {
+		n, err := inv.in.reader.Read(chunk)
+		lines += bytes.Count(chunk[:n], []byte("\n"))
+		if end = append(end, chunk[:n]...); len(end) > 2*max(p.count, len(chunk)) {
+			end = bytes.Clone(end[len(end)-p.count:])
+		}
+		if err != nil {
+			break
+		}
+	}
+	end = end[max(0, len(end)-p.count):]
+	for _, line := range bytes.SplitAfter(end, []byte("\n")) {
+		if len(line) > 0 && !inv.out.emit(plainPiece(line)) {
+			return
+		}
+	}
+	if inv.out.sink == nil {
+		return
+	}
+	if len(end) > 0 && end[len(end)-1] != '\n' {
+		lines++
+	}
+	log.lines = lines
+	inv.out.sink.addTail(&tailed{log: log, total: lines, shown: len(plainLines(end))})
 }

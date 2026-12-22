@@ -679,6 +679,9 @@ func summarized(rows []row, s decider.Summary, log saved, lines []string, failed
 	return append(out, row{text: closing(shown, log, endingOf(nil, shown > 0), nil), header: -1})
 }
 
+// encodedShown is how much of a run of encoded data a line too long to show whole keeps, enough to tell what it is.
+const encodedShown = 12
+
 // encodedRun is a stretch of a line that may be encoded data, base64 or hex, which no agent reads; encodedRuns keeps the ones that are.
 var encodedRun = regexp.MustCompile(`[A-Za-z0-9+/_-]{100,}={0,2}`)
 
@@ -701,7 +704,7 @@ func encodedRuns(line string) [][]int {
 	return runs
 }
 
-// briefRow is a passage's row of one log line, line, at most width characters: one longer, or holding encoded data, shows as briefLine does.
+// briefRow is a passage's row of one log line, line, at most width characters: one longer shows as briefLine does.
 func briefRow(r row, line string, label, width int) row {
 	if !r.capped {
 		line = r.text
@@ -712,18 +715,18 @@ func briefRow(r row, line string, label, width int) row {
 	return r
 }
 
-// briefLine is line numbered label as at most width characters of it outside its encoded runs, a bracketed row naming the stretches it shows,
-// which is never an anchor; cut is false, and the line whole, when it is that short and holds no encoded data.
+// briefLine is line numbered label, whole when it takes no more than width characters, whatever it holds: a hash is what sha512sum was run
+// for. A longer one, cut true, is a bracketed row, never an anchor, naming the stretches it shows: at most width characters, of which each run
+// of encoded data takes its first encodedShown.
 func briefLine(label int, line string, width int) (text string, cut bool) {
-	runs := encodedRuns(line)
-	if js.Len(line) <= width && len(runs) == 0 {
+	if js.Len(line) <= width {
 		return line, false
 	}
 	var kept []engine.Stretch
 	at := 0
-	for _, run := range append(runs, []int{len(line), len(line)}) {
-		if run[0] > at {
-			kept = append(kept, engine.Stretch{Start: js.Len(line[:at]), End: js.Len(line[:run[0]])})
+	for _, run := range append(encodedRuns(line), []int{len(line), len(line)}) {
+		if end := min(run[0]+encodedShown, run[1]); end > at {
+			kept = append(kept, engine.Stretch{Start: js.Len(line[:at]), End: js.Len(line[:end])})
 		}
 		at = run[1]
 	}
@@ -1188,6 +1191,18 @@ func endingOf(files *fileGroups, numbered bool) int {
 	return logEnding
 }
 
+// stops says, after lead, where a log that does not hold the whole output ends; "" for one that does.
+func (l saved) stops(lead string) string {
+	if l.path == "" || l.holds >= l.lines {
+		return ""
+	}
+	limit := thousands(logLimit) + " bytes"
+	if logLimit%(1<<20) == 0 {
+		limit = fmt.Sprintf("%d MiB", logLimit>>20)
+	}
+	return fmt.Sprintf("%sstops at its %s limit, in log line %s", lead, limit, thousands(l.holds))
+}
+
 // closing is the note that ends a cut: how much is shown, the clauses about what was chosen, and where the whole output is, as ending says.
 func closing(shown int, log saved, ending int, clauses []string) string {
 	text := fmt.Sprintf("%s rows shown of %s log lines; ", thousands(shown), thousands(log.lines))
@@ -1200,12 +1215,8 @@ func closing(shown int, log saved, ending int, clauses []string) string {
 		}
 		return log.note(text + "the whole output could not be saved")
 	}
-	if log.holds < log.lines {
-		limit := thousands(logLimit) + " bytes"
-		if logLimit%(1<<20) == 0 {
-			limit = fmt.Sprintf("%d MiB", logLimit>>20)
-		}
-		text += fmt.Sprintf("the log stops at its %s limit, in log line %s; ", limit, thousands(log.holds))
+	if stops := log.stops("the log "); stops != "" {
+		text += stops + "; "
 	}
 	switch ending {
 	case numberedEnding:

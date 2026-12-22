@@ -83,7 +83,8 @@ func mixedSink() *sink {
 }
 
 func TestEveryRowStandsForItsOwnLogLines(t *testing.T) {
-	rows, raw, _, _ := mixedSink().collect(engine.New(), &engine.Context{Ctx: context.Background(), Session: "s"})
+	mixed := mixedSink()
+	rows, raw, _, _ := mixed.collect(engine.New(), &engine.Context{Ctx: context.Background(), Session: "s"}, mixed.entries, 0)
 	log := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
 	covered := make([]int, len(log)+1)
 	previous := 0
@@ -252,15 +253,22 @@ func TestLongPlainRowsAreCutWithTheirLogLine(t *testing.T) {
 	}
 }
 
-func TestEncodedDataInPlainOutputIsLeftOutOfItsRow(t *testing.T) {
-	f := newFixture(t, nil)
+func TestEncodedDataPrintsWholeUnlessItsLineIsTooLong(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "one\n"})
+	hash := strings.Repeat("0123456789abcdef", 8)
 	token := strings.Repeat("eyJhbGciOiJIUzI1NiJ9xQ7", 6)
-	out := f.run("echo 'token=" + token + " expires=3600'; echo " + strings.Repeat("=", 120))
-	rows := strings.Split(out, "\n")
-	// The token goes, its row naming what it shows; a separator of one character is no encoded data and stays whole.
-	if len(rows) != 3 || rows[0] != "[line 1, chars 1-6, 145-157 of 157]|token= ...  expires=3600" || rows[1] != strings.Repeat("=", 120) ||
-		!strings.HasPrefix(rows[2], "[cut rows: N is the row's line in the whole output; read ") {
-		t.Fatalf("got:\n%s", out)
+	// What a hash or a token was printed for shows, and so does the path of a file named by its hash.
+	for _, line := range []string{hash + "  a.txt", hash, "token=" + token + " expires=3600", "blobs/" + hash + ".json"} {
+		if out := f.run("echo '" + line + "'"); out != line {
+			t.Errorf("%q printed as %q", line, out)
+		}
+	}
+	// In a line too long to show whole, each run keeps its start, and what comes after it still shows.
+	long := strings.Repeat(token, 20)
+	rows := strings.Split(f.run("echo 'token="+long+" expires=3600'"), "\n")
+	if want := fmt.Sprintf("[line 1, chars 1-18, 2767-2779 of 2779]|token=%s ...  expires=3600", long[:encodedShown]); len(rows) != 2 || rows[0] != want ||
+		!strings.HasPrefix(rows[1], "[cut rows: N is the row's line in the whole output; read ") {
+		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(rows, "\n"), want)
 	}
 }
 

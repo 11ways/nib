@@ -405,7 +405,7 @@ func (p *edgePlan) edgeOfStdin(inv *invocation) {
 	}
 	// tail of program output keeps everything it read in a log, so the model can grep it instead of running the command again.
 	if inv.in.link == nil && inv.out.sink != nil {
-		inv.in.all = &strings.Builder{}
+		inv.in.all = &transcript{}
 	}
 	var kept []record
 	total := 0
@@ -426,9 +426,11 @@ func (p *edgePlan) edgeOfStdin(inv *invocation) {
 	for _, r := range kept {
 		inv.out.emit(r)
 	}
-	if inv.in.all != nil && total-len(kept) >= tailNoted && !p.from {
-		raw := inv.in.all.String()
-		inv.out.sink.addTail(&tailed{raw: raw, log: inv.call.logs.save(raw), total: total, shown: len(kept)})
+	if all := inv.in.all; all != nil && total-len(kept) >= tailNoted && !p.from {
+		raw := all.text.String()
+		log := inv.call.logs.save(raw)
+		log.lines = all.lines
+		inv.out.sink.addTail(&tailed{raw: raw, log: log, total: total, shown: len(kept)})
 	}
 }
 

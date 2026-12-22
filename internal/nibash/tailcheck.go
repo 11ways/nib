@@ -38,7 +38,7 @@ func (t *tailed) earlier() string {
 	if t.log.path != "" {
 		where = " in " + t.log.path
 	}
-	return fmt.Sprintf("%s earlier line%s%s", thousands(earlier), s, where)
+	return fmt.Sprintf("%s earlier line%s%s%s", thousands(earlier), s, where, t.log.stops(", which "))
 }
 
 // note is the fact that ends the tail's output: the lines it left out, or in its place what the check added.
@@ -50,13 +50,17 @@ func (t *tailed) note() string {
 }
 
 // check asks the decider which of the lines the tail left out the call needs, as for a long output of its own: only with a decision model or
-// a summarizer, when they are past summaryDue's limits, and when the call has a description or failed. A few chosen passages are added as
+// a summarizer, when summaryDue says so of them, and when the call has a description or failed. A few chosen passages are added as
 // their log lines; more than tailAdded rows are a summary of the whole output with a summarizer, or else the best of them while they fit. A
 // model that fails leaves the tail as it is, saying so.
 func (t *tailed) check(ctx context.Context, d decision) {
 	model := d.decider != nil && d.decider.Kind() == decider.OpenRouter
 	summarizer := d.summary()
 	if d.decider == nil || !model && summarizer == nil || d.purpose == "" && d.exit == 0 && !d.timedOut {
+		return
+	}
+	// Output this long is not judged at the model's end either (spill).
+	if len(t.raw) > heldBytes || t.total > heldLines {
 		return
 	}
 	lines := plainLines([]byte(t.raw))
@@ -68,7 +72,7 @@ func (t *tailed) check(ctx context.Context, d decision) {
 	for i, line := range lines[:dropped] {
 		rows[i] = plainRow(line, i+1, i+1, nil)
 	}
-	if !summaryDue(rows, strings.Join(lines[:dropped], "\n")) {
+	if !summaryDue(rows) {
 		return
 	}
 	entries, legend := dedupe(lines)

@@ -90,6 +90,28 @@ func TestTrapsTakeTheSignalsAKillSendsTheShell(t *testing.T) {
 	expect(t, f.quiet("trap 'echo caught' TERM; sleep 30 & (sleep 0.2; kill $$) & wait %3; echo status=$?; kill %3"), "caught\nstatus=143")
 }
 
+// A job is listed by the command as it was written: nibash rewrites a statement in several ways to run it, with commands of its own that no
+// agent, and no user watching the jobs, is to see.
+func TestAJobIsNamedByItsCommandAsWritten(t *testing.T) {
+	for command, want := range map[string]string{
+		"(sleep 33)&": "(sleep 33) &",
+		"{ sleep 33 | cat; echo ${PIPESTATUS[0]}; } &": "{\n\tsleep 33 | cat\n\techo ${PIPESTATUS[0]}\n} &",
+		"{ time sleep 33; } &":                         "{ time sleep 33; } &",
+		"{ cd /; sleep 33; } &":                        "{\n\tcd /\n\tsleep 33\n} &",
+		"sleep 33 | grep x &":                          "sleep 33 | grep x &",
+		"sleep 0 & { wait $!; sleep 33; } &":           "{\n\twait $!\n\tsleep 33\n} &",
+		"f() { (sleep 33) & }; f":                      "(sleep 33) &",
+	} {
+		f := newFixture(t, nil)
+		f.run(command)
+		jobs := f.shell.Status(func(any) (string, bool) { return "main", true }, 0).Jobs
+		if len(jobs) == 0 || jobs[len(jobs)-1].Command != want {
+			t.Errorf("%s: %+v, not %q", command, jobs, want)
+		}
+		f.quiet("kill $(jobs -p)")
+	}
+}
+
 func TestJobsListsBashsFormsInNibashs(t *testing.T) {
 	f := newFixture(t, nil)
 	f.run("sleep 31 & sleep 32 &")

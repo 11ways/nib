@@ -1,11 +1,12 @@
 package nibash
 
 import (
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/11ways/nib/internal/engine"
 )
 
 const (
@@ -27,7 +28,7 @@ var logDirectories = []string{"log", "logs", "test-logs"}
 func looksLikeLog(path string, lines []string) bool {
 	parts := strings.Split(filepath.ToSlash(filepath.Dir(path)), "/")
 	if (logName.MatchString(filepath.Base(path)) || slices.ContainsFunc(parts, func(p string) bool { return slices.Contains(logDirectories, p) })) &&
-		!tracked(path) {
+		!engine.Tracked(path) {
 		return true
 	}
 	if len(lines) < logMinLines {
@@ -35,10 +36,4 @@ func looksLikeLog(path string, lines []string) bool {
 	}
 	entries, _ := dedupe(lines)
 	return float64(len(lines)) >= logShrink*float64(len(entries))
-}
-
-// tracked says whether git tracks the file; without git, or outside a repository, nothing is.
-func tracked(path string) bool {
-	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "-C", filepath.Dir(path), "ls-files", "--error-unmatch", "--", filepath.Base(path))
-	return cmd.Run() == nil
 }

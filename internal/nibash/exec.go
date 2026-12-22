@@ -115,6 +115,12 @@ func (sess *session) callHandler(ctx context.Context, args []string) ([]string, 
 			return c.exitWithTrap(ctx, []string{"exit", strconv.Itoa(status)}, status), nil
 		case marker + internalWaited:
 			return c.saveWaited(ctx, args), nil
+		case marker + internalPipe, marker + internalInStage, marker + internalStage, marker + internalPiped:
+			return c.pipeline(ctx, strings.TrimPrefix(args[0], marker), args[1:]), nil
+		case marker + internalTime:
+			return c.startTimer(ctx), nil
+		case marker + internalTimed:
+			return c.stopTimer(ctx, slices.Contains(args, "-p"), slices.Contains(args, timedFailed)), nil
 		}
 		// A halted call runs nothing more where its halt reaches, wherever the shell would go on.
 		if h := c.haltReaching(ctx); h != nil {
@@ -147,6 +153,7 @@ func (sess *session) callHandler(ctx context.Context, args []string) ([]string, 
 				}
 				status = int(uint8(n))
 			}
+			c.stageExits(ctx, status)
 			return c.exitWithTrap(ctx, []string{"exit", strconv.Itoa(status)}, status), nil
 		}
 	}
@@ -341,7 +348,14 @@ func (c *call) runNib(ctx context.Context, mode string, name string, args []stri
 			inv.in.stop()
 		}
 	}()
+	if !commands[name].renders {
+		c.ranOwn(hc.Env, name)
+	}
 	status := p.run(inv)
+	if inv.in.tooLong {
+		inv.fail("its input has a line longer than %s, more than nibash's own %s holds", megabytes(lineBytes), name)
+		status = 2
+	}
 	// A command whose reader stopped, as head does, fails as the system program would on SIGPIPE.
 	if !inv.out.flush() {
 		inv.out.stopped = true
@@ -365,11 +379,11 @@ func (c *call) band() *rowBand {
 	return c.rows
 }
 
-// environ is the variables a child process gets: the shell's exported ones, without the step nibash gives a command it watches.
+// environ is the variables a child process gets: the shell's exported ones, without nibash's own, as the step of a command it watches.
 func environ(env expand.Environ) []string {
 	var pairs []string
 	env.Each(func(name string, vr expand.Variable) bool {
-		if vr.Exported && vr.IsSet() && !strings.Contains(name, " ") && name != stepVariable {
+		if vr.Exported && vr.IsSet() && !strings.Contains(name, " ") && !strings.HasPrefix(name, ownVariables) {
 			pairs = append(pairs, name+"="+vr.String())
 		}
 		return true
@@ -437,11 +451,16 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	// kept counts the reading of a kept standard error, whose first line only a failure needs, so a success does not wait for it.
 	var drains, kept sync.WaitGroup
 	var pipes []*os.File
+	var held *boundedWriter
 	// A sink, or a kept standard error, is read through a pipe the program holds as a file, so a daemon it leaves holding it keeps writing
 	// without the wait waiting for it.
 	attach := func(w io.Writer, printed func()) (io.Writer, error) {
 		switch w.(type) {
 		case *sink, *keptStderr:
+		case *strings.Builder:
+			// A command substitution's text, which the interpreter holds in memory.
+			held = &boundedWriter{w: w}
+			return held, nil
 		default:
 			return w, nil
 		}
@@ -528,6 +547,13 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	select {
 	case <-finished:
 	case <-time.After(drainDelay):
+	}
+	if held != nil && held.over && ctx.Err() == nil {
+		fmt.Fprintf(stderrOf(ctx), "nibash: %s was ended: a command substitution holds at most %s of a program's output\n", args[0], megabytes(logLimit))
+		return interp.ExitStatus(sigpipe)
+	}
+	if state := cmd.ProcessState; state != nil {
+		c.ranProgram(hc.Env, state.UserTime(), state.SystemTime())
 	}
 	var exit *exec.ExitError
 	switch {

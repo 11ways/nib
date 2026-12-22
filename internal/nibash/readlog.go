@@ -99,6 +99,7 @@ func (s *Shell) ReadLog(ctx context.Context, key any, paths []string, expect str
 		teach: func(lesson string) bool { return s.engine.Store.Teach(tools.Session, lesson) }}
 	var blocks []*logBlock
 	var failures []string
+	paths, notes := engine.ColonRanges(tools, paths)
 	for _, entry := range paths {
 		b, err := s.readLog(sess, entry, question(expect), tools)
 		if err != nil {
@@ -113,7 +114,7 @@ func (s *Shell) ReadLog(ctx context.Context, key any, paths []string, expect str
 	if len(failures) == len(paths) {
 		return engine.Result{}, errors.New(strings.Join(failures, "; "))
 	}
-	return engine.Result{Text: s.shapeBlocks(ctx, blocks, d, tools)}, nil
+	return engine.Result{Text: strings.Join(append(notes, s.shapeBlocks(ctx, blocks, d, tools)), "\n")}, nil
 }
 
 // logBlock is one file of a skim before the call's budget shapes it: rows of nib's own before and after its windows, and the mark the read
@@ -356,7 +357,7 @@ func (s *Shell) readLog(sess *session, entry, asked string, tools *engine.Contex
 	b.next = &next
 	if file.Short {
 		if whole {
-			b.tail = []string{fmt.Sprintf("[%s: stopped after %d MiB, at line %d; the next %[1]s goes on from there]", engine.Skim, logLimit>>20, total)}
+			b.tail = []string{fmt.Sprintf("[%s: stopped after %.1f MiB, at line %d; the next %[1]s goes on from there]", engine.Skim, float64(len(file.Raw))/(1<<20), total)}
 		} else {
 			b.tail = []string{fmt.Sprintf("[%s: only the first %d MiB of the file were read]", engine.Skim, logLimit>>20)}
 		}
@@ -399,7 +400,7 @@ func (s *Shell) shapeBlocks(ctx context.Context, blocks []*logBlock, d decision,
 // joined shapes the windows of blocks as one output when together they are due for it, and says whether they were.
 func (s *Shell) joined(ctx context.Context, blocks []*logBlock, d decision, tools *engine.Context) (string, bool) {
 	j := join(blocks)
-	if !shapeDue(j.rows, j.raw(), d) {
+	if !shapeDue(j.rows, d) {
 		return "", false
 	}
 	rows, footer := j.fit(ctx, d, s.logs)

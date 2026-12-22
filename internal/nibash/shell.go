@@ -65,6 +65,8 @@ type Shell struct {
 	writers map[*call]bool
 	// identify names the processes kill must not reach as programs; tests stand others in for them.
 	identify func() identities
+	// printed, when a test sets it, gets the text each call printed, as its commands wrote it.
+	printed func(text string)
 }
 
 // New makes the shell with the fixed cut; its commands read files through e, the server's engine, so what they show counts for edits, and
@@ -144,15 +146,16 @@ const eachHint = "nibash's " + gitEach + " ARGS runs git ARGS in every repositor
 	"changed files or a branch not level with its upstream, and before other ARGS git in only those); " +
 	eachBase + " is each one's integration branch (\"base\" in its nib.json, else an upstream of another name, else origin/HEAD)."
 
-// Hint is the line on git-each where directory holds two repositories or more.
+// Hint is the line on git-each where directory holds two repositories or more. The server waits for it to start, so a slow look tells
+// nothing.
 func (s *Shell) Hint(directory string) string {
 	root, err := filepath.EvalSymlinks(directory)
 	if err != nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if repositories, _, err := engine.Repositories(ctx, root); err != nil || len(repositories) < 2 {
+	if several, err := engine.SeveralRepositories(ctx, root); err != nil || !several {
 		return ""
 	}
 	return eachHint
@@ -313,7 +316,7 @@ type call struct {
 	sink  *sink
 	links *links
 	logs  *logDirectory
-	jobs  map[int]*syntax.Stmt
+	jobs  map[int]background
 	// mu guards job, groups, written, system, waitless, waited and change, which a call's stages and a job it turned into share.
 	mu sync.Mutex
 	// job is set for calls that run a job's statement, and for a call that went on as a job; their processes join it.
@@ -364,6 +367,11 @@ type call struct {
 	failures []failedStep
 	// commands counts the command line's simple commands, which decides whether its closing line names the one that failed.
 	commands int
+	// pipelines are the statuses of the running pipelines' stages, for PIPESTATUS.
+	pipelines pipelines
+	// timers are the running time commands by number, and nextTimer the last one's; mu guards both.
+	timers    map[int]*stopwatch
+	nextTimer int
 	// answered is set as the call's answer is made: the jobs it started print to their logs alone from then on.
 	answered atomic.Bool
 	// fallbacks counts the forms the call handed to a real program, for the log its end writes; mu guards it.
@@ -482,6 +490,7 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	if err != nil {
 		return engine.Result{Text: fmt.Sprintf("nibash: %v\n[exit 2]", err)}, nil
 	}
+	written := writtenJobs(file)
 	waits := onlyWaits(file)
 	timeout := callTimeout(request, waits)
 	check := s.checkRules(ctx, sess, file, request, tools, view)
@@ -504,8 +513,10 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 		return engine.Result{}, err
 	}
 	if request.Background {
-		jobs := startJobs(file)
+		jobs := startJobs(file, written)
 		leaveAll(file, jobs)
+		timeCommands(file, jobs)
+		setPipeStatus(request.Command, file, jobs)
 		j, err := sess.launch(runner, file, request.Command, tools, view, request.Push, request.Description, nil, jobs, nil, nil)
 		if err != nil {
 			return engine.Result{}, err
@@ -519,10 +530,12 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	// Before classify, which renames nib's own commands.
 	savedPatch := savesGitPatch(file)
 	watched := watchFailures(file)
-	jobs, piped := classify(file)
+	jobs, piped := classify(file, written)
 	leaveAll(file, jobs)
 	file.Stmts = append([]*syntax.Stmt{startShell()}, file.Stmts...)
 	watched.mark()
+	timeCommands(file, jobs)
+	setPipeStatus(request.Command, file, jobs)
 	bodies := heredocs(file)
 	before := map[string]held{}
 	others := sess.runningCommands()
@@ -539,7 +552,7 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	}
 	// The call's own copy of the tools, as the run may outlive the request when it goes on as a job.
 	callTools := *tools
-	c := &call{engine: s.engine, tools: &callTools, session: sess, runner: runner, names: view, sink: &sink{}, links: &links{}, logs: s.logs, jobs: jobs, groups: map[int]bool{}, written: map[string]bool{}, piped: piped, savedPatch: savedPatch, steps: watched.steps, commands: watched.commands}
+	c := &call{engine: s.engine, tools: &callTools, session: sess, runner: runner, names: view, sink: &sink{logs: s.logs, printed: s.printed}, links: &links{}, logs: s.logs, jobs: jobs, groups: map[int]bool{}, written: map[string]bool{}, piped: piped, savedPatch: savedPatch, steps: watched.steps, commands: watched.commands}
 	s.register(c)
 	// A call that goes on as a job ends with it.
 	defer func() {

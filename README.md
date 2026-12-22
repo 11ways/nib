@@ -67,17 +67,27 @@ them; `--decider=`, `--summary=`, `--opencode=` and `--provider NAME=` clear the
 | `--summary LIST` | summarizers for long output |
 | `--opencode PROGRAM` | the OpenCode 2 binary `opencode:` summarizers run |
 
+### Checking it
+
+`nib doctor` checks nib as a session in the current folder gets it and changes nothing: the program and what it needs
+on `PATH`, where Claude Code registers it and what `nib setup` would still add, whether the decision models answer,
+what is left of the OpenRouter key's limit (one request, which sends only the key), that each hosted provider starts,
+nib's private folders, a stray `.git` folder that makes ripgrep apply the wrong ignore rules, and whether the running
+nib servers are this nib. Each line is `ok`, `warn` or `fail`, with what to do, and the exit status is 1 when
+something does not work. `CLAUDE_CONFIG_DIR` names the config folder to check.
+
 ### By hand
 
 Any MCP client can run `nib` as a stdio server, started in the project directory or with `NIB_DIRECTORY` set. For
 Claude Code:
 
 ```sh
-claude mcp add-json --scope user nib '{"type":"stdio","command":"nib","alwaysLoad":true}'
+claude mcp add --scope user nib -- nib
 ```
 
 then deny `Bash`, `Grep`, `Glob`, `Edit` and `Write` in `settings.json`. Keep the built-in `Read` for PDFs and
-notebooks.
+notebooks. Leave out `alwaysLoad`: nib asks for it on its own tools, and on the server it would also load every tool of
+a hosted provider into each session. `nib setup` takes it out.
 
 In Claude Code, MCP edits get no inline diff approval, are not covered by `acceptEdits`, checkpoints or `/rewind`, and
 hooks matching `Edit|Write` only run for them when they also match `mcp__nib__.*`.
@@ -113,7 +123,7 @@ one becomes an error for its call, since Claude Code drops a stdio server that w
 
 | Selector | Reads |
 | --- | --- |
-| `path:A`, `path:A-B`, `path:A+N`, `path:A-`, `path:-N`, `path:A-B,C-D` | lines |
+| `path:A`, `path:A-B`, `path:A+N`, `path:A-`, `path:-N`, `path:A-B,C-D` | lines (`path:A:B` too, with a note) |
 | `path:name`, `path:Type.member`, `path:a,b` | declarations, with their comments and annotations |
 | `notes.md:## Setup` | a Markdown heading's section, to the next heading of its level or higher; the heading as its line reads or begins, whatever the case |
 | `path#TAG` | what changed since that version (nib keeps 4 per file) |
@@ -225,8 +235,8 @@ REM
 | `PUT >N*:` | Insert after the block starting at line `N`. |
 | `SUB N: OLD` | Replace text `OLD`, which occurs once on line `N`, with the `+` rows; a lone `+` deletes it. |
 | `~TEXT` | Under a `PUT` or `CUT`: check that line `N` starts with `TEXT`; a second `~` checks line `M`. |
-| `REM` | Delete the file (to the trash). |
-| `MV DEST` | Move the file after the section's edits. |
+| `REM` | Delete the file (to the trash); of a symlink, the link alone. |
+| `MV DEST` | Move the file after the section's edits; refused for a symlink. |
 | `CP DEST` | Copy the file; the section's edits land only in the copy. |
 | `IMPORT a.b.C, ...` | Add Java or Kotlin imports where the file keeps its own. |
 | `*** Add File: PATH` | Create a file from the `+` rows. |
@@ -329,6 +339,9 @@ pattern RE2 cannot run exactly as sed would, or any other command, runs the syst
 - **Failures** that the exit status hides (stderr sent to `/dev/null`, an earlier pipeline stage) are named in a closing
   line. A failed command whose stderr went to `/dev/null` has its first line quoted there, as in
   `[exit 2, its stderr discarded: "cat: x: No such file or directory"]`; the output itself stays without it.
+- **`PIPESTATUS`** holds the exit status of each stage of the last pipeline, as in bash. **`time`** counts the
+  processor time of the programs under it, prints to standard error and follows `TIMEFORMAT` and `-p`; nib's own
+  commands run inside nib, so a note names those it left out.
 - `hash -d name=dir` defines a named directory; bare `hash -d` lists them. A pipeline's last stage runs in the shell, so
   `... | read v` sets `v`.
 
@@ -337,6 +350,9 @@ pattern RE2 cannot run exactly as sed would, or any other command, runs the syst
 Output over 400 rows or 30 KiB is cut and saved whole to a log in `$XDG_RUNTIME_DIR/nib/` (or the temp directory). A
 decider picks the rows that stay; rows of a cut are numbered `N|TEXT` by log line, so `read LOG:A-B plain:true` shows
 a gap.
+
+A program that prints without end cannot fill nib's memory: past 16 MiB or 200,000 lines nib holds only the first and
+last 256 KiB, which it shows without asking a decider or a summarizer. The log goes on to its 64 MiB limit.
 
 | Decider | Keeps |
 | --- | --- |
@@ -349,8 +365,9 @@ then the log lines it points at, and for a failed call its last 20 lines. A call
 subcommand, `man`, `info`) is never summarized: its reference text stays whole within the budget, and past it gets the
 decider's lines. Summarizers are OpenRouter model ids,
 `claude-p:MODEL` (runs `claude -p` with no tools) or `opencode:PROVIDER/MODEL` (runs OpenCode 2 with an isolated data
-folder). `/nibash summaries off` or `nibash_status`'s `summaries` turns them off for a session. With `openrouter`, output
-and commands are sent to OpenRouter with zero data retention requested.
+folder). `/nibash summaries off` or `nibash_status`'s `summaries` turns them off for a session. With `openrouter`, and
+with an OpenRouter model as summarizer, output and commands are sent to OpenRouter with zero data retention requested,
+so a model no provider serves that way is refused and the next one answers.
 
 Files named `*.log` or `*.out`, or in an untracked `log`, `logs` or `test-logs` folder, print as plain output when read
 through nibash, so they are cut and summarized too.
@@ -435,7 +452,9 @@ rows of the file as it is now. The protocol is in `docs/design-providers.md`.
 ## The nibash mod
 
 `mods/nibash` is a Claude Code mod, installed by `nib setup --user`. It shows running nibash calls and jobs in a band
-above the prompt and a toast when a job ends. Its slash commands open panes: `/nibash` (commands and their output),
+above the prompt and a toast when a job ends. A toast also tells you, once, of what is wrong with nib itself and would
+otherwise reach only the agent: a model OpenRouter refuses (a spent key), a hosted provider that did not start, or a
+hook that never reported. Its slash commands open panes: `/nibash` (commands and their output, and those alerts),
 `/trash` (with restore buttons), `/tokens` (characters returned per agent and tool), `/names` and `/seen`.
 
 ## Environment variables

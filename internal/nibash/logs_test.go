@@ -57,29 +57,28 @@ func TestNoSourceFileOfNibReadsAsALog(t *testing.T) {
 	}
 }
 
-func TestOutputThatShrinksAGreatDealGetsASummarySooner(t *testing.T) {
+// 100 lines of about 5 KB are under summaryLines and summaryBytes, and stay whole however alike they are, as each number may be what the
+// command was run for.
+func TestAShortTableOfNumbersIsShownWhole(t *testing.T) {
 	summary := &fakeSummarizer{summarize: func(decider.SummaryInput) decider.Summary {
-		return decider.Summary{Text: "It repeats.", Ranges: [][2]int{{1, 1}}}
+		return decider.Summary{Text: "Numbers.", Ranges: [][2]int{{1, 1}}}
 	}}
 	choose := &fakeDecider{kind: decider.Keywords, choose: func(decider.Input) decider.Choice { return decider.Choice{Who: "keywords"} }}
-	output := func(repeat bool) *sink {
-		var b strings.Builder
-		for i := range 100 {
-			if repeat {
-				fmt.Fprintf(&b, "worker %d reports the queue is still empty, waiting\n", i)
-			} else {
-				fmt.Fprintf(&b, "%c%c worker reports the queue is still empty, waiting\n", 'a'+i%26, 'a'+i/26)
-			}
+	for name, line := range map[string]func(i int) string{
+		"a table": func(i int) string {
+			return fmt.Sprintf("size %6d   median %7.3f ms   p99 %7.3f ms", 1<<(i%20), float64(i)*1.7, float64(i)*3.1)
+		},
+		"benchmarks": func(i int) string { return fmt.Sprintf("BenchmarkParse-16  %8d  %6d ns/op  7 allocs/op", i*977, i*31) },
+		"a queue":    func(i int) string { return fmt.Sprintf("worker %d reports the queue is still empty, waiting", i) },
+	} {
+		lines := make([]string, 100)
+		for i := range lines {
+			lines[i] = line(i)
 		}
 		s := &sink{}
-		s.Write([]byte(b.String()))
-		return s
-	}
-	// 100 lines of about 5 KB are under summaryLines and summaryBytes: repeating ones get a summary, varied ones stay whole.
-	if out := renderSink(t, output(true), decision{decider: choose, summarizer: summary, exit: 1}); !strings.Contains(out, "<summary>It repeats.</summary>") {
-		t.Fatalf("repeating output:\n%s", out)
-	}
-	if out := renderSink(t, output(false), decision{decider: choose, summarizer: summary, exit: 1}); strings.Contains(out, "<summary>") {
-		t.Fatalf("varied output:\n%s", out)
+		s.Write([]byte(strings.Join(lines, "\n") + "\n"))
+		if out := renderSink(t, s, decision{decider: choose, summarizer: summary, exit: 1, purpose: "how fast is it"}); out != strings.Join(lines, "\n") {
+			t.Errorf("%s:\n%s", name, out)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/11ways/nib/internal/decider"
 	"github.com/11ways/nib/internal/engine"
 	"github.com/11ways/nib/internal/server"
 )
@@ -69,9 +70,63 @@ func (s *Shell) Status(owns func(key any) (agent string, ok bool), tail int) ser
 		}
 	}
 	status.Models, status.Summaries = s.modelCalls()
+	status.Alerts = s.alerts(now)
 	slices.SortStableFunc(status.Commands, func(a, b server.RunningCommand) int { return cmp.Compare(a.Started, b.Started) })
 	slices.SortStableFunc(status.Jobs, func(a, b server.ShellJob) int { return cmp.Compare(a.Started, b.Started) })
 	return status
+}
+
+// alerts are the models OpenRouter refuses, those it refuses for one reason together, and what goes without them: agents are told only as far
+// as their own call is concerned.
+func (s *Shell) alerts(now time.Time) []server.Alert {
+	type refusal struct {
+		models, lost []string
+		since        time.Time
+	}
+	refusals := map[string]*refusal{}
+	var order []string
+	for _, m := range []struct {
+		asked any
+		lost  string
+	}{
+		{s.decider, "long output is cut by keywords and rules in plain words go unchecked"},
+		{s.summarizer, "summaries are left to the next model, if any"},
+	} {
+		troubled, ok := m.asked.(decider.Troubled)
+		if !ok {
+			continue
+		}
+		for _, t := range troubled.Troubles() {
+			r := refusals[t.Why]
+			if r == nil {
+				r = &refusal{since: t.Since}
+				refusals[t.Why] = r
+				order = append(order, t.Why)
+			}
+			if t.Since.Before(r.since) {
+				r.since = t.Since
+			}
+			r.models = append(r.models, t.Model)
+			if !slices.Contains(r.lost, m.lost) {
+				r.lost = append(r.lost, m.lost)
+			}
+		}
+	}
+	var alerts []server.Alert
+	for _, why := range order {
+		r := refusals[why]
+		alerts = append(alerts, server.Alert{ID: server.AlertModel + why, Text: fmt.Sprintf("%s since %s, for %s: %s", why, moment(r.since, now), strings.Join(r.models, ", "), strings.Join(r.lost, "; "))})
+	}
+	return alerts
+}
+
+// moment is t as a time of day, with its date on another day than now.
+func moment(t, now time.Time) string {
+	t, now = t.Local(), now.Local()
+	if t.Format(time.DateOnly) == now.Format(time.DateOnly) {
+		return t.Format("15:04")
+	}
+	return t.Format("2 Jan 15:04")
 }
 
 // tail is the last n lines of what the sink holds, as plain text, from at most its last tailBytes; an entry can be one line of megabytes.
@@ -79,9 +134,13 @@ func (s *sink) tail(n int) []string {
 	s.mu.Lock()
 	var parts []string
 	size := 0
-	for i := len(s.entries) - 1; i >= 0 && size < tailBytes; i-- {
-		text := string(s.entries[i].bytes)
-		if r := s.entries[i].record; r != nil {
+	entries := s.entries
+	if s.spill != nil {
+		entries = s.spill.tail
+	}
+	for i := len(entries) - 1; i >= 0 && size < tailBytes; i-- {
+		text := string(entries[i].bytes)
+		if r := entries[i].record; r != nil {
 			text = r.text + "\n"
 		}
 		if len(text) > tailBytes-size {

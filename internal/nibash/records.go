@@ -266,8 +266,28 @@ type input struct {
 	reader *bufio.Reader
 	file   *os.File
 	rows   *rowBand
-	// all keeps every line read from bytes, for tail's log of program output it dropped.
-	all *strings.Builder
+	// all keeps the lines read from bytes, for tail's log of program output it dropped.
+	all *transcript
+	// tooLong is set once a line went past lineBytes, which ends the input there.
+	tooLong bool
+}
+
+// line is the reader's next line with its line break, as bufio's ReadString gives it, but no longer than lineBytes.
+func (in *input) line() (string, error) {
+	var held []byte
+	for {
+		part, err := in.reader.ReadSlice('\n')
+		if err != bufio.ErrBufferFull {
+			if held == nil {
+				return string(part), err
+			}
+			return string(append(held, part...)), err
+		}
+		if held = append(held, part...); len(held) > lineBytes {
+			in.tooLong = true
+			return "", io.ErrShortBuffer
+		}
+	}
 }
 
 // next is the next record; ok is false at the end.
@@ -279,7 +299,7 @@ func (in *input) next() (record, bool) {
 	if in.reader == nil {
 		return record{}, false
 	}
-	text, err := in.reader.ReadString('\n')
+	text, err := in.line()
 	if text == "" && err != nil {
 		return record{}, false
 	}
@@ -287,13 +307,13 @@ func (in *input) next() (record, bool) {
 	if in.rows != nil {
 		if r, ok := in.rows.take(text); ok {
 			if in.all != nil {
-				in.all.WriteString(r.text + "\n")
+				in.all.add(r.text)
 			}
 			return r, true
 		}
 	}
 	if in.all != nil {
-		in.all.WriteString(text + "\n")
+		in.all.add(text)
 	}
 	r := record{text: text}
 	if !utf8.ValidString(text) {

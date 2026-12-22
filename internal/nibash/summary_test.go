@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/11ways/nib/internal/decider"
 	"github.com/11ways/nib/internal/js"
@@ -186,7 +187,7 @@ func TestASummarysPassagesShowLongAndEncodedLinesBriefly(t *testing.T) {
 	}}
 	choose := &fakeDecider{kind: decider.Keywords, choose: func(decider.Input) decider.Choice { return decider.Choice{Who: "keywords"} }}
 	out := renderSink(t, s, decision{decider: choose, summarizer: summary, purpose: "the answers"})
-	if strings.Contains(out, "CAQSoDQK") || !strings.Contains(out, `|{"n":2,"type":"assistant","content":[{"type":"thinking","signature":" ... "},{"type":"text","text":"answer 2"}]}`) {
+	if strings.Contains(out, "CAQSoDQKEAgTG") || !strings.Contains(out, `|{"n":2,"type":"assistant","content":[{"type":"thinking","signature":"CAQSoDQKEAgT ... "},{"type":"text","text":"answer 2"}]}`) {
 		t.Fatalf("got:\n%.3000s", out)
 	}
 	rows := 0
@@ -286,7 +287,7 @@ func TestAnOutputWithinTheBudgetGetsASummaryPastItsOwnLimit(t *testing.T) {
 	if !strings.Contains(out, "<summary>Line 90 fails.</summary>") || !strings.Contains(out, "line 90 ") || strings.Contains(out, "line 150 ") {
 		t.Fatalf("out:\n%s", out)
 	}
-	// Under both limits, and varied enough that dedupe barely shrinks it, the output stays whole and nothing is asked.
+	// Under both limits the output stays whole and nothing is asked.
 	summary.asked = nil
 	out = renderSink(t, lines(100), decision{decider: choose, summarizer: summary, exit: 1})
 	if len(summary.asked) != 0 || !strings.Contains(out, "line 100 ") || strings.Contains(out, "nibash:") {
@@ -403,5 +404,43 @@ func TestSummariesCanBeTurnedOffAndStatusTellsOfModelCallsRunning(t *testing.T) 
 	}
 	if none := New(nil, false).Status(func(any) (string, bool) { return "", false }, 0); none.Summaries != nil || len(none.Models) != 0 {
 		t.Fatalf("with no summarizer a status has no summaries state: %+v", none)
+	}
+}
+
+// troubledDecider and troubledSummarizer have models OpenRouter refuses.
+type troubledDecider struct {
+	fakeDecider
+	troubles []decider.Trouble
+}
+
+func (t *troubledDecider) Troubles() []decider.Trouble { return t.troubles }
+
+type troubledSummarizer struct {
+	fakeSummarizer
+	troubles []decider.Trouble
+}
+
+func (t *troubledSummarizer) Troubles() []decider.Trouble { return t.troubles }
+
+func TestStatusAlertsToRefusedModelsOncePerReason(t *testing.T) {
+	now := time.Now()
+	const spent = "OpenRouter 403: Key limit exceeded"
+	d := &troubledDecider{troubles: []decider.Trouble{{Model: "a/one", Why: spent, Since: now.Add(-time.Hour)}, {Model: "b/two", Why: "OpenRouter 404: No endpoints found", Since: now}}}
+	s := &troubledSummarizer{troubles: []decider.Trouble{{Model: "c/three", Why: spent, Since: now.AddDate(0, 0, -3)}}}
+	alerts := New(nil, false).Deciding(d).Summarizing(s).Status(func(any) (string, bool) { return "", false }, 0).Alerts
+	if len(alerts) != 2 {
+		t.Fatalf("%+v", alerts)
+	}
+	// The key's limit is one trouble, whichever models meet it, told since the first of them and with all that goes without.
+	want := spent + " since " + now.AddDate(0, 0, -3).Format("2 Jan 15:04") + ", for a/one, c/three: long output is cut by keywords and rules in plain words go unchecked; summaries are left to the next model, if any"
+	if alerts[0].ID != server.AlertModel+spent || alerts[0].Text != want {
+		t.Fatalf("got  %+v\nwant %s", alerts[0], want)
+	}
+	if !strings.HasPrefix(alerts[1].Text, "OpenRouter 404: No endpoints found since "+now.Format("15:04")+", for b/two: long output") {
+		t.Fatalf("%+v", alerts[1])
+	}
+	d.troubles, s.troubles = nil, nil
+	if alerts := New(nil, false).Deciding(d).Summarizing(s).Status(func(any) (string, bool) { return "", false }, 0).Alerts; len(alerts) != 0 {
+		t.Fatalf("%+v", alerts)
 	}
 }

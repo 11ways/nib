@@ -253,7 +253,7 @@ func score(t *testing.T, c capture, raw []byte, d decider.Decider, summarize dec
 		s := &sink{}
 		s.Write(raw)
 		var rows []row
-		rows, text, _, _ = s.collect(engine.New(), &engine.Context{Ctx: context.Background(), Session: "s"})
+		rows, text, _, _ = s.collect(engine.New(), &engine.Context{Ctx: context.Background(), Session: "s"}, s.entries, 0)
 		logs := &logDirectory{path: t.TempDir()}
 		shown, _ = fit(context.Background(), rows, text, decision{decider: d, summarizer: summarize, command: c.Command,
 			purpose: c.Purpose, expect: expectation(c), exit: c.Exit}, func() saved { return logs.save(text) })

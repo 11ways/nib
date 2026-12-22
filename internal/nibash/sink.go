@@ -59,11 +59,6 @@ const (
 	// lost an end-to-end run's results to it, at 12 KB none but a list whose every line counted.
 	summaryLines = 150
 	summaryBytes = 12 * 1024
-	// Output that shrinks under dedupe more than summaryShrink times gets a summary sooner, the limits divided by how much more it shrinks,
-	// though never under summaryFloorLines lines and summaryFloorBytes; every recorded output under the limits shrinks 1.06 times or less.
-	summaryShrink     = 1.5
-	summaryFloorLines = 50
-	summaryFloorBytes = 3 * 1024
 	// collapseAfter is how long plain output gets before repeats in it collapse.
 	collapseAfter = 20
 )
@@ -84,11 +79,19 @@ type sink struct {
 	detached *rawLog
 	// tails are the tails of program output at the model's end that left lines out, which render may check.
 	tails []*tailed
+	// held and heldLines are what entries hold; past their limits spill takes the output, whose log logs opens (nil holds everything).
+	held, heldLines int
+	logs            *logDirectory
+	spill           *spill
+	// printed, when set, gets the output's text as render reads it.
+	printed func(text string)
 }
 
+// entry is a record, or the bytes written between two; part marks bytes whose others were not held.
 type entry struct {
 	record *record
 	bytes  []byte
+	part   bool
 }
 
 func (s *sink) Write(p []byte) (int, error) {
@@ -98,11 +101,16 @@ func (s *sink) Write(p []byte) (int, error) {
 		s.detached.bytes(p)
 		return len(p), nil
 	}
+	if s.spill != nil {
+		s.spill.add(entry{bytes: p})
+		return len(p), nil
+	}
 	if n := len(s.entries); n > 0 && s.entries[n-1].record == nil {
 		s.entries[n-1].bytes = append(s.entries[n-1].bytes, p...)
 	} else {
 		s.entries = append(s.entries, entry{bytes: bytes.Clone(p)})
 	}
+	s.grew(len(p), bytes.Count(p, []byte("\n")))
 	return len(p), nil
 }
 
@@ -114,7 +122,12 @@ func (s *sink) add(r record) {
 		return
 	}
 	copied := r
+	if s.spill != nil {
+		s.spill.add(entry{record: &copied})
+		return
+	}
 	s.entries = append(s.entries, entry{record: &copied})
+	s.grew(len(r.text)+1, 1)
 }
 
 // detach writes what the sink holds to w as its log text and sends all that comes later there too; what it holds stays for render. It returns
@@ -122,6 +135,10 @@ func (s *sink) add(r record) {
 func (s *sink) detach(w io.Writer) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.spill != nil {
+		s.detached = s.spill.copyTo(w)
+		return s.detached.newlines
+	}
 	log := &rawLog{w: w}
 	for _, en := range s.entries {
 		if en.record == nil {
@@ -247,9 +264,17 @@ func (s *sink) render(e *engine.Engine, ctx *engine.Context, logs *logDirectory,
 		d.teach = func(lesson string) bool { return e.Store.Teach(ctx.Session, lesson) }
 	}
 	s.mu.Lock()
-	facts, tails := s.facts, s.tails
+	facts, tails, entries, sp := s.facts, s.tails, s.entries, s.spill
+	if s.detached == nil {
+		// What a program left behind writes from now on reaches no one.
+		s.detached = &rawLog{w: io.Discard}
+	}
 	s.mu.Unlock()
-	rows, raw, echoed, own := s.collect(e, ctx)
+	var rows []row
+	var footer []string
+	var raw string
+	var echoed bool
+	var own []int
 	// One log serves the cut and the folds.
 	var log *saved
 	save := func() saved {
@@ -259,7 +284,21 @@ func (s *sink) render(e *engine.Engine, ctx *engine.Context, logs *logDirectory,
 		}
 		return *log
 	}
-	rows, footer := fit(ctx.Ctx, rows, raw, d, save)
+	if sp != nil {
+		written := sp.saved()
+		sp.file.close()
+		log = &written
+		rows, echoed, own = s.spilled(e, ctx, sp, written)
+		if slices.ContainsFunc(rows, func(r row) bool { return r.capped }) {
+			footer = []string{cutFooter(written, d.teach)}
+		}
+	} else {
+		rows, raw, echoed, own = s.collect(e, ctx, entries, 0)
+		if s.printed != nil {
+			s.printed(raw)
+		}
+		rows, footer = fit(ctx.Ctx, rows, raw, d, save)
+	}
 	least := foldMin
 	if d.exit != 0 || d.failed {
 		least = foldFailedMin
@@ -313,7 +352,7 @@ func (s *sink) render(e *engine.Engine, ctx *engine.Context, logs *logDirectory,
 
 // fit brings rows within the budget and saves the log when it cuts them or a row was cut at rowLimit; footer explains cut rows.
 func fit(ctx context.Context, rows []row, raw string, d decision, save func() saved) ([]row, []string) {
-	due := shapeDue(rows, raw, d)
+	due := shapeDue(rows, d)
 	if !due && !slices.ContainsFunc(rows, func(r row) bool { return r.capped }) {
 		return rows, nil
 	}
@@ -342,35 +381,18 @@ func cutFooter(log saved, teach func(lesson string) bool) string {
 func overBudget(rows []row) bool { return len(rows) > budgetLines || size(rows) > budgetBytes }
 
 // shapeDue says whether rows go to shape: past the budget, or due a summary.
-func shapeDue(rows []row, raw string, d decision) bool {
-	return overBudget(rows) || d.summary() != nil && summaryDue(rows, raw)
+func shapeDue(rows []row, d decision) bool {
+	return overBudget(rows) || d.summary() != nil && summaryDue(rows)
 }
 
-// summaryDue says whether output gets a summary: past summaryLines or summaryBytes, or past lower limits the more it shrinks under dedupe.
-func summaryDue(rows []row, raw string) bool {
-	lines, bytes := len(rows), size(rows)
-	if lines > summaryLines || bytes > summaryBytes {
-		return true
-	}
-	if lines <= summaryFloorLines && bytes <= summaryFloorBytes || slices.ContainsFunc(rows, func(r row) bool { return !r.plain }) {
-		return false
-	}
-	log := plainLines([]byte(raw))
-	entries, _ := dedupe(log)
-	ratio := float64(len(log)) / float64(max(1, len(entries)))
-	if ratio <= summaryShrink {
-		return false
-	}
-	scale := summaryShrink / ratio
-	return float64(lines) > float64(summaryLines)*scale || float64(bytes) > float64(summaryBytes)*scale
-}
+// summaryDue says whether output gets a summary even within the budget. Its rows are counted with exact repeats collapsed already, and lines
+// that differ only in a number are not repeats: in a table or a benchmark each may be what the command was run for.
+func summaryDue(rows []row) bool { return len(rows) > summaryLines || size(rows) > summaryBytes }
 
-// collect lays out what the sink holds as rows, each with the log lines it stands for, and the log's text; echoed is whether a recurring block
-// of program output got [#N] markers, and own are the log lines of commit headers printed without their author's email.
-func (s *sink) collect(e *engine.Engine, ctx *engine.Context) ([]row, string, bool, []int) {
-	s.mu.Lock()
-	entries := s.entries
-	s.mu.Unlock()
+// collect lays out entries as rows, each with the log lines it stands for, and the log's text, whose first line is line base+1 of the log;
+// echoed is whether a recurring block of program output got [#N] markers, and own are the log lines of commit headers printed without their
+// author's email.
+func (s *sink) collect(e *engine.Engine, ctx *engine.Context, entries []entry, base int) ([]row, string, bool, []int) {
 	// How far each part of git's reshaped output reached the terminal decides how its lines print.
 	reached := map[*gitPart]int{}
 	for _, en := range entries {
@@ -380,7 +402,7 @@ func (s *sink) collect(e *engine.Engine, ctx *engine.Context) ([]row, string, bo
 	}
 	var items []item
 	var raw strings.Builder
-	log := &rawLog{w: &raw}
+	log := &rawLog{w: &raw, newlines: base}
 	var plain []engine.PlainLine
 	echoed := false
 	var plainAt, own []int
@@ -406,7 +428,11 @@ func (s *sink) collect(e *engine.Engine, ctx *engine.Context) ([]row, string, bo
 				if log.open {
 					last++
 				}
-				items = append(items, item{text: fmt.Sprintf("[binary output, %d bytes; not shown]", len(en.bytes)), plain: true, first: first, last: max(first, last)})
+				size := fmt.Sprintf(", %d bytes", len(en.bytes))
+				if en.part {
+					size = ""
+				}
+				items = append(items, item{text: fmt.Sprintf("[binary output%s; not shown]", size), plain: true, first: first, last: max(first, last)})
 				continue
 			}
 			for i, line := range plainLines(en.bytes) {
@@ -593,17 +619,9 @@ func plainRow(text string, first, last int, listed *listedLine) row {
 	return plainRowAt(text, first, first, last, listed)
 }
 
-// plainRowAt is plainRow with a cut row numbered label, its line in a file whose lines the log starts after. A line holding encoded data shows
-// without it, as briefLine cuts it, and the log keeps it whole.
+// plainRowAt is plainRow with a cut row numbered label, its line in a file whose lines the log starts after, cut as briefLine cuts it.
 func plainRowAt(text string, label, first, last int, listed *listedLine) row {
-	capped := false
-	switch {
-	case len(encodedRuns(text)) > 0:
-		text, capped = briefLine(label, text, rowLimit)
-	case js.Len(text) > rowLimit:
-		text, _ = engine.Row(label, text, rowLimit)
-		capped = true
-	}
+	text, capped := briefLine(label, text, rowLimit)
 	return row{text: text, header: -1, plain: true, capped: capped, listed: listed, first: first, last: last}
 }
 

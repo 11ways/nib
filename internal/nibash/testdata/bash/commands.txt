@@ -1,0 +1,665 @@
+wc a.txt b.txt
+###
+wc -l a.txt b.txt empty.txt
+###
+cat a.txt b.txt | tail -1
+###
+sed -n '1,9p' a.txt b.txt
+###
+sed -n 2p a.txt b.txt
+###
+grep -c 'o.$' crlf.txt
+###
+grep -l foo bin.dat
+###
+echo abc | grep -o 'x*'
+###
+grep '\d' re.txt
+###
+grep -nE 'foo\(\) {' d/re.txt
+###
+grep -r foo d
+###
+grep -rs foo d/secret d/sub
+###
+grep -r foo d/sub/s.txt d/nope
+###
+grep -C1 -e 5 -e 15 n.txt
+###
+seq 1 20 | grep -C1 -e 5 -e 15
+###
+grep -h foo re.txt b.txt
+###
+grep -H three b.txt
+###
+grep x d
+###
+sed -n 9p missing
+###
+cat re.txt | wc -w
+###
+cat empty.txt | wc -l
+###
+wc -w re.txt
+###
+printf 'a\xc2\xa0b c\x01d \x02\n' > w.txt; wc -w w.txt
+###
+rg -c foo bin.dat
+###
+rg -l foo bin.dat
+###
+rg foo d --hidden -l | sort
+###
+rg foo missing b.txt
+###
+rg '[' b.txt
+###
+rg -m1 -A2 foo re.txt
+###
+rg -e foo -e bar re.txt | head -2
+###
+rg -g '*.txt' four
+###
+rg four | cat
+###
+rg --files-with-matches four .
+###
+rg -lv zzz a.txt
+###
+rg -cv zzz a.txt
+###
+rg -w foo re.txt
+###
+cat n.txt | (read -r a; echo "h:$a"; grep 15)
+###
+cat n.txt | { head -1; wc -l; }
+###
+{ read -r a; cat; } < b.txt
+###
+printf 'hello\r\r\n'
+###
+printf 'Error: bad thing\r\r\nnext\r\r\n' | cat
+###
+printf 'progress 10%%\rprogress 100%%\n'
+###
+printf 'aaaa\rb\n'
+###
+printf 'a\rb\rc\n' > mac.txt; cat mac.txt
+###
+echo before; printf 'a\0b\n'; echo after
+###
+printf 'one\0two\0'
+###
+printf 'foo\0bar\nbaz\n' | cat
+###
+cut -c 1-3 a.txt b.txt
+###
+printf 'abcdef' | cut -c 2-3
+###
+echo 'héllo' | cut -c 2-3
+###
+cut -c 5-3 a.txt
+###
+cut -c 0 a.txt
+###
+cut -c 3,1 b.txt
+###
+tail -n 0 b.txt
+###
+tail -n +2 b.txt
+###
+head -n -1 b.txt
+###
+head -n -5 b.txt
+###
+tail -3 n.txt | head -1
+###
+head -c 6 b.txt
+###
+tail -c 3 b.txt
+###
+tail -c +3 b.txt
+###
+head -3 < n.txt
+###
+head -n 2 -n 3 n.txt
+###
+head n.txt -n 2
+###
+head -2 -q a.txt b.txt
+###
+sed -n '3p;1p' n.txt
+###
+sed -n '/5/,/6/p' n.txt
+###
+sed -n '/5/,7p' n.txt
+###
+sed -n '/1/,+1p' n.txt
+###
+sed -n '2,/1/p' n.txt
+###
+sed -n '/^1$/,/^1$/p' n.txt
+###
+sed -n '/x*/p' b.txt
+###
+sed -n '/a\|ab/p' re.txt
+###
+sed -n '19,30p' n.txt
+###
+sed -n '1p' - < b.txt
+###
+sed -n '5,3p' n.txt
+###
+sed -n 'p' b.txt
+###
+sed -n '/FOO/Ip' re.txt
+###
+sed -n '/\<foo\>/p' re.txt
+###
+sed -n '1,/two/p' a.txt b.txt
+###
+wc -l < /proc/cpuinfo
+###
+wc -l /proc/self/limits
+###
+tail -1 /proc/self/limits
+###
+cat /proc/sys/kernel/ostype
+###
+false | cat; echo ${PIPESTATUS[0]}
+###
+set -o pipefail; false | cat
+###
+set -o pipefail; grep foo re.txt | head -1; echo $?
+###
+set -o pipefail; seq 1 100000 | head -1; echo $?
+###
+seq 1 100000 | head -1; echo "${PIPESTATUS[@]}"
+###
+set -o pipefail; cat n.txt | grep -q 1; echo $?
+###
+grep foo re.txt nofile | wc -l
+###
+grep foo re.txt nofile > /dev/null; echo $?
+###
+grep -q foo nofile re.txt; echo $?
+###
+grep -q nothere nofile re.txt; echo $?
+###
+grep -s foo nofile; echo $?
+###
+grep -A1 -B1 -n two a.txt b.txt
+###
+grep -c '' a.txt empty.txt
+###
+grep -v '' a.txt; echo $?
+###
+grep '' empty.txt; echo $?
+###
+grep -x 'foo' re.txt
+###
+grep -xE 'foo|foobar' re.txt
+###
+grep -xF 'foo' re.txt
+###
+grep -F 'a.b' re.txt
+###
+grep -iF 'FOO' re.txt
+###
+grep -c 'a\{2\}b' re.txt
+###
+grep 'a\+b$' re.txt
+###
+grep '^\(ab\|foo\)$' re.txt
+###
+grep 'a^b\|$x' re.txt
+###
+grep -E 'a|^b|x$' b.txt
+###
+grep -E '^(foo|ab)+$' re.txt
+###
+grep -E '()' b.txt
+###
+grep -E 'foo|' b.txt
+###
+grep -E '|foo' b.txt
+###
+grep 'foo\|' b.txt
+###
+grep -E 'a{1' re.txt
+###
+grep -E '{1}a' re.txt
+###
+grep -E 'x{1,2}{2}' re.txt
+###
+grep -E 'a{2,1}' re.txt
+###
+grep '\(a' re.txt
+###
+grep '[a' re.txt
+###
+grep '[b-a]' re.txt
+###
+grep '[[:foo:]]' re.txt
+###
+grep 'fo\{1,\}b' re.txt
+###
+grep '\bfoo\b' re.txt
+###
+grep -E '\bfoo\b' re.txt
+###
+grep '\Bb' re.txt
+###
+grep '\Wx' re.txt
+###
+grep '\S\s\S' b.txt re.txt
+###
+grep -E '[^[:space:]]+$' b.txt
+###
+grep -oE '[a-z]+$' re.txt
+###
+grep -on foo re.txt
+###
+grep -oi FOO re.txt
+###
+grep -ob foo re.txt
+###
+grep -o '^fo' re.txt
+###
+grep -oE '^(f|o)' re.txt
+###
+grep -E '\n' b.txt
+###
+grep -E '\t' b.txt
+###
+grep '\/' re.txt
+###
+grep '\"a\"' re.txt
+###
+grep '\-' n.txt
+###
+grep -E '\<foo\>' re.txt
+###
+grep '\(foo\)\1' re.txt
+###
+grep -P 'foo\d' re.txt
+###
+grep -e foo -f b.txt re.txt
+###
+grep -y foo re.txt
+###
+grep --context=1 four b.txt
+###
+grep -1 5 n.txt
+###
+grep -nr foo d/sub --include=*.txt
+###
+grep -rn 'foo' d/sub d/re.txt -c
+###
+grep -r foo -l d/sub
+###
+grep -rL foo d/sub real
+###
+grep -rn --exclude-dir=sub foo d
+###
+grep -rn --exclude='*.txt' foo d/sub real
+###
+grep -r foo d/link
+###
+grep -r foo d/link/
+###
+grep -rh foo d/sub real
+###
+git init -q r && cd r && git config user.email a@b.c && git config user.name A && printf 'one\r\ntwo\r\n' > f && git add f && git commit -qm x && printf 'one\ntwo\n' > f && git diff
+###
+git init -q r && cd r && git config user.email a@b.c && git config user.name A && printf '#!/bin/sh\necho "FAIL a"\necho "expected 1"\necho "FAIL b"\necho "expected 1"\necho "hint: run fmt"\nexit 1\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && printf 'one\n' > f && git add f && git commit -m x
+###
+git init -q r && cd r && git config user.email a@b.c && git config user.name A && printf 'f() {\n}\n' > f && git add f && git commit -qm x && printf 'f() {\n}\ng() {\n}\nh() {\n}\n' > f && git add f && git commit --dry-run -v
+###
+git init -q r && cd r && git config user.email a@b.c && git config user.name A && printf 'x\n' > f && git add f && git commit -qm x && printf 'a\nx\nx\nx\nx\n' > f && git stash -q && git stash show -p
+###
+git init -q r && cd r && git config user.email a@b.c && git config user.name A && printf 'x\n' > f && git add f && git commit -qm x && git checkout -qb t && printf 'f() {\n}\ng() {\n}\nx\n' > f && git commit -qam y && git checkout -q - && printf 'z\n' > f && git commit -qam z && git rebase t 2>/dev/null >/dev/null; git rebase --show-current-patch
+###
+printf 'compiling\0\nerror: X undefined\nmake: *** [all] Error 1\n' > m.txt; /usr/bin/cat m.txt; exit 2
+###
+find d/sub -type f | head -1
+###
+printf 'x\033[31mred\033[0m\n' | cat
+###
+printf 'x\033[31mred\033[0m\n' | grep red
+###
+printf 'x\033[31mred\033[0m\n' > col.txt; cat col.txt; grep red col.txt; grep xred col.txt
+###
+printf 'a\tb\n' > tab.txt; cut -c 1-2 tab.txt; cat tab.txt
+###
+printf 'a  \n\n\n  b\n' | cat
+###
+printf '1:foo\n2:bar\n' | cat
+###
+printf '[a.txt#AAAE]\n1:fake\n' | cat
+###
+echo -e 'a\nb' | tail -1 | wc -l
+###
+grep -c foo < re.txt
+###
+tail -c 4 a.txt | cat
+###
+cat missing a.txt
+###
+cat d
+###
+head d
+###
+tail -n 3 missing
+###
+cat -A a.txt
+###
+cat -- a.txt
+###
+head -n 0 n.txt
+###
+grep foo -- re.txt
+###
+grep -- -x re.txt
+###
+grep -e -x re.txt
+###
+grep "" a.txt | wc -l
+###
+grep -v foo re.txt | wc -l
+###
+echo "$(cat a.txt b.txt)"
+###
+x=$(grep -c foo re.txt); echo $x
+###
+if grep foo re.txt >/dev/null; then echo y; fi
+###
+grep foo re.txt && echo y || echo n
+###
+grep nothere re.txt || echo n
+###
+! grep nothere re.txt; echo $?
+###
+for f in a.txt b.txt; do grep -H o $f; done | wc -l
+###
+while read -r l; do echo "$l" | grep -o . | head -1; done < b.txt
+###
+sed -n '$p' n.txt
+###
+sed -n '1~5p' n.txt
+###
+sed -n '/5/!p' b.txt
+###
+sed -n '2q;p' n.txt
+###
+sed -n '3{p;q}' n.txt
+###
+sed -ne 3p n.txt
+###
+sed -n -e 3p -e 4p n.txt
+###
+sed -n 3p -s n.txt a.txt
+###
+sed -n '/three/,/four/{p}' b.txt
+###
+sed -n '/four/=' b.txt
+###
+sed -n '1,2p;2p' b.txt
+###
+sed -n '/[/]/p' re.txt
+###
+sed -n '/a\/b/p' re.txt
+###
+sed -n '/x.*?y/p' -E re.txt
+###
+sed -n '/\t/p' tab.txt
+###
+{ echo x; grep foo re.txt; } | grep -c foo
+###
+{ cat b.txt; cat a.txt; } | cut -c 1-2
+###
+{ cat b.txt; seq 3; } | tail -2
+###
+{ cat b.txt; seq 3; } | head -c 3
+###
+seq 1 100000 > s; set -o pipefail; cat s | /usr/bin/head -1; echo $?
+###
+rg 'foo$' crlf.txt
+###
+rg -n '^' a.txt
+###
+rg -c '^' a.txt
+###
+rg -e '' b.txt
+###
+rg foo re.txt -c -l
+###
+rg foo d/sub d/re.txt | sort | head -3
+###
+rg -N foo re.txt | wc -l
+###
+rg foo nofile; echo $?
+###
+rg nothing b.txt; echo $?
+###
+rg foo re.txt nofile >/dev/null; echo $?
+###
+rg -tzzz foo; echo $?
+###
+printf 'a\nb\n' > "sp ace.txt"; cat "sp ace.txt" | wc -l
+###
+printf '\n\n' | wc -l
+###
+printf '' | wc -c
+###
+printf %s "$HOME" | wc -m
+###
+echo -n "" | wc -c
+###
+sed -n 1p a.txt | wc -c
+###
+grep -o . b.txt | wc -l
+###
+seq 3 | tail -n +2 | wc -l
+###
+cat n.txt | sed -n '2,4p' | grep -c .
+###
+grep -nE 'x{0,2}y' re.txt
+###
+grep -E '^[^#]*foo' re.txt
+###
+grep -E 'a|b|' b.txt
+###
+grep -nE 'foo(?=bar)' re.txt
+###
+grep -E '\d{2}' n.txt
+###
+grep -E '^\d+$' n.txt
+###
+grep '^[0-9]\{2\}$' n.txt
+###
+grep -rnE 'function \w+\(\) \{' d/re.txt d/sub
+###
+grep -rnE '\{$' d/sub d/re.txt
+###
+grep -rnE 'foo\(\) {$' d/sub real; echo $?
+###
+grep -rn '{$' d
+###
+grep -rnF '() {' d
+###
+grep -rn 'foo() {' d
+###
+# differs: wc counts a line break at the end that is not there, and lines without their CR and BOM
+wc -l < a.txt
+###
+# differs: wc counts a line break at the end that is not there, and lines without their CR and BOM
+printf foo | wc -c
+###
+# differs: wc counts a line break at the end that is not there, and lines without their CR and BOM
+cat crlf.txt | wc -c
+###
+# differs: grep -r on one file names it
+grep -rn foo d/re.txt | head -2
+###
+# differs: head names a missing file
+head -1 a.txt missing b.txt
+###
+# differs: a file without a final line break still ends its line
+cat a.txt b.txt
+###
+# differs: a file without a final line break still ends its line
+cat a.txt b.txt | grep -n three
+###
+# differs: grep -w wants an ASCII boundary, and looks for no shorter match
+grep -w foo re.txt
+###
+# differs: grep -w wants an ASCII boundary, and looks for no shorter match
+grep -w 'import.*Foo' re.txt
+###
+# differs: RE2 has no {,N}
+grep -cE 'a{,2}b' re.txt
+###
+# differs: ripgrep reads braces in --include
+grep -rn --include='*.{txt,md}' foo d/sub real
+###
+# differs: grep -r without a path prints ./ before names
+cd d/sub; grep -rl foo
+###
+# differs: grep -o prints no line for an empty match in GNU's way
+grep -o 'b*' re.txt
+###
+# differs: \w and [[:alpha:]] are ASCII
+grep -oE '\w+' re.txt
+###
+# differs: GNU grep -E has no lazy quantifier or (?...)
+grep -E 'fo+?' -o re.txt
+###
+# differs: GNU grep -E has no lazy quantifier or (?...)
+grep -nE '(?:foo)' re.txt
+###
+# differs: GNU grep -E has no lazy quantifier or (?...)
+grep -E '(?i)FOO' re.txt
+###
+# differs: GNU grep -E has no lazy quantifier or (?...)
+grep -oE '".*?"' re.txt
+###
+# differs: a pattern GNU grep refuses is searched for
+grep 'a\{1' re.txt
+###
+# differs: a pattern GNU grep refuses is searched for
+grep '[:alpha:]' re.txt
+###
+# differs: grep prints no -- between two files' context
+grep -A1 -n o a.txt b.txt
+###
+# differs: nib's own commands read only regular files
+head -c 4 /dev/zero | wc -c
+###
+# differs: nib's own commands read only regular files
+mkfifo ff; (echo x > ff &) ; cat ff
+###
+# differs: nib's own commands read only regular files
+cat <(echo hi)
+###
+# differs: nib's own commands read only regular files
+grep hi <(echo hi there)
+###
+# differs: /dev/std* name the server's own streams, not the command's
+echo hey | cat /dev/stdin
+###
+# differs: /dev/std* name the server's own streams, not the command's
+echo hey | grep h /dev/stdin
+###
+# differs: tail +N is taken for a file
+tail +2 b.txt
+###
+# differs: grep prints a line with a NUL byte it matched
+printf 'foo\0bar\nbaz\n' | grep foo
+###
+# differs: grep prints a line with a NUL byte it matched
+grep -c foo bin.dat
+###
+# differs: grep prints a line with a NUL byte it matched
+grep -L nothere bin.dat
+###
+# differs: head reads ahead of what it prints
+(head -1; tail -1) < n.txt
+###
+# differs: nib's lines leave out their CR
+rg foo crlf.txt
+###
+# differs: nib's lines leave out their CR
+grep -c $'\r' crlf.txt
+###
+# differs: nib's lines leave out their CR
+grep 'foo$' crlf.txt
+###
+# differs: a line with invalid UTF-8 is searched and printed otherwise
+rg foo latin1.txt
+###
+# differs: a line with invalid UTF-8 is searched and printed otherwise
+grep foo latin1.txt
+###
+# differs: nib's lines leave out a BOM
+grep '^foo' bom.txt
+###
+# differs: rg names standard input <stdin>, and takes no - for it
+echo foo | rg foo
+###
+# differs: rg names standard input <stdin>, and takes no - for it
+echo foo | rg foo -
+###
+# differs: rg with an empty pattern takes the first file for it
+rg -c '' a.txt b.txt
+###
+# differs: rg with an empty pattern takes the first file for it
+rg '' a.txt
+###
+# differs: wc prints no counts for a folder
+wc d
+###
+# differs: rg prints a matching line of a binary file
+rg foo bin.dat
+###
+# differs: sed succeeds without a file it was to read
+sed -n 1p a.txt missing
+###
+# differs: grep takes no line break between patterns
+grep -e $'foo\nbar' re.txt
+###
+# differs: grep -m stops before the context after its last match
+grep -m1 -A3 foo re.txt
+###
+# differs: grep -o prints context lines
+grep -o -C1 four b.txt
+###
+# differs: a recursive grep whose pattern Rust's syntax refuses finds nothing
+grep -rn '[[]x' d
+###
+# differs: a recursive grep whose pattern Rust's syntax refuses finds nothing
+grep -rnE 'foo\(\) {' d
+###
+# differs: grep -E takes a leading * for itself
+ls | grep -E '*.txt'
+###
+# differs: alternatives match leftmost first, not longest
+grep -oE 'get|getAll' re.txt
+###
+# differs: grep -m 0 is no limit
+grep -m 0 foo re.txt
+###
+# differs: grep -R follows no links and names no binary file
+grep -Rl foo d
+###
+# differs: wc lays out its columns its own way
+cat re.txt b.txt | wc
+###
+# differs: nib's own cat never ends by SIGPIPE under pipefail
+seq 1 100000 > s; set -o pipefail; cat s | head -1; echo $?
+###
+# differs: rg reads the marks nib's commands leave in a pipe instead of their lines
+for f in a.txt b.txt; do cat $f; done | rg -n e
+###
+# differs: rg reads the marks nib's commands leave in a pipe instead of their lines
+{ echo x; grep foo re.txt; } | rg foo

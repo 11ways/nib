@@ -47,6 +47,14 @@ const (
 	internalEnd     = "end"
 	internalLeave   = "leave"
 	internalWaited  = "waited"
+	// Around a pipeline, for PIPESTATUS (pipestatus.go): before it, in a stage that may exit, after a stage failed, and after the pipeline.
+	internalPipe    = "pipe"
+	internalInStage = "instage"
+	internalStage   = "stage"
+	internalPiped   = "piped"
+	// Around a command time runs: before and after it (timing.go).
+	internalTime  = "time"
+	internalTimed = "timed"
 )
 
 // jobBuiltins are the builtins nibash runs itself, wherever a command line names them, also through builtin or command.
@@ -100,10 +108,10 @@ type classifier struct {
 	edges bool
 }
 
-// classify rewrites file in place: its jobs start as startJobs makes them, and nib commands get a marker name. Functions the command defines
-// shadow nib commands. piped lists the row commands whose rows went through a real program.
-func classify(file *syntax.File) (jobs map[int]*syntax.Stmt, piped []pipe) {
-	jobs = startJobs(file)
+// classify rewrites file in place: its jobs start as startJobs makes them, named as written has them, and nib commands get a marker name.
+// Functions the command defines shadow nib commands. piped lists the row commands whose rows went through a real program.
+func classify(file *syntax.File, written jobCommands) (jobs map[int]background, piped []pipe) {
+	jobs = startJobs(file, written)
 	c := &classifier{functions: map[string]bool{}}
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if f, ok := node.(*syntax.FuncDecl); ok {
@@ -117,10 +125,10 @@ func classify(file *syntax.File) (jobs map[int]*syntax.Stmt, piped []pipe) {
 
 // leaveAll ends the subshells of file and of the statements its jobs run (leaveSubshells), each once, as each job's statement is a tree of
 // its own.
-func leaveAll(file *syntax.File, jobs map[int]*syntax.Stmt) {
+func leaveAll(file *syntax.File, jobs map[int]background) {
 	leaveSubshells(file)
-	for _, stmt := range jobs {
-		leaveSubshells(stmt)
+	for _, job := range jobs {
+		leaveSubshells(job.stmt)
 	}
 }
 
@@ -143,11 +151,36 @@ func leaveSubshells(node syntax.Node) {
 	})
 }
 
+// background is the statement X of an `X &`, and the command line jobs and the user see it by.
+type background struct {
+	stmt    *syntax.Stmt
+	command string
+}
+
+// jobCommands are the command lines of a file's `X &`, by where each X begins.
+type jobCommands map[uint]string
+
+// writtenJobs are file's, taken before nibash rewrites it, as none of its own commands may show in one.
+func writtenJobs(file *syntax.File) jobCommands {
+	written := jobCommands{}
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if s, ok := node.(*syntax.Stmt); ok && s.Background {
+			job := *s
+			job.Background = false
+			var text strings.Builder
+			syntax.NewPrinter().Print(&text, &job)
+			written[s.Position.Offset()] = strings.TrimSpace(text.String()) + " &"
+		}
+		return true
+	})
+	return written
+}
+
 // startJobs turns every `X &` in file into `job k`, with X kept in jobs under k, which starts it and sets NIBASH_JOB, and makes $! read
 // NIBASH_JOB: wherever it stands, in a function body, a $(...) or the statement of another job too, so each runs as one of nibash's jobs,
 // which wait, kill and jobs know, rather than as mvdan's own background run.
-func startJobs(file *syntax.File) map[int]*syntax.Stmt {
-	jobs := map[int]*syntax.Stmt{}
+func startJobs(file *syntax.File, written jobCommands) map[int]background {
+	jobs := map[int]background{}
 	var rewrite func(node syntax.Node)
 	rewrite = func(node syntax.Node) {
 		syntax.Walk(node, func(node syntax.Node) bool {
@@ -163,7 +196,7 @@ func startJobs(file *syntax.File) map[int]*syntax.Stmt {
 				key := len(jobs)
 				job := *n
 				job.Background = false
-				jobs[key] = &job
+				jobs[key] = background{&job, written[n.Position.Offset()]}
 				rewrite(&job)
 				n.Background = false
 				n.Redirs = nil

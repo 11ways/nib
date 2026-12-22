@@ -468,7 +468,7 @@ func (c *call) saveWaited(ctx context.Context, args []string) []string {
 	c.mu.Lock()
 	id, ok := c.waitedIDs[runnerOf(ctx)]
 	c.mu.Unlock()
-	keep := fmt.Sprintf("(exit %d)", status)
+	keep := keepStatus(status)
 	if !ok || len(args) < 2 || id == "" {
 		return []string{"eval", keep}
 	}

@@ -1,0 +1,658 @@
+set -e; false; echo no
+###
+set -e; f() { false; echo in; }; f || echo handled; f; echo after
+###
+set -euo pipefail; false | cat; echo no
+###
+set -o pipefail; false | true | cat; echo $? ${PIPESTATUS[@]}
+###
+false | true; echo "${PIPESTATUS[0]} ${PIPESTATUS[1]}"
+###
+trap 'echo bye $?' EXIT; exit 3
+###
+(trap 'echo sub' EXIT; echo x); echo y
+###
+echo hi > >(sleep 0.3; cat > out.txt); sleep 0.6; /usr/bin/cat out.txt
+###
+echo hi | tee >(tr a-z A-Z > up.txt) >/dev/null; sleep 0.3; /usr/bin/cat up.txt
+###
+diff <(printf 'a\nb\n') <(printf 'a\nc\n')
+###
+arr=(a b c); unset 'arr[1]'; echo "${#arr[@]} ${!arr[@]} ${arr[@]: -1}"
+###
+declare -A m=([a]=1 [b]=2); for k in "${!m[@]}"; do echo "$k=${m[$k]}"; done | sort
+###
+f() { local -n r=$1; r+=(z); }; a=(x y); f a; echo "${a[@]}"
+###
+mapfile -t l < <(printf '1\n2\n3\n'); echo "${#l[@]} ${l[2]}"
+###
+readarray -d , -t l <<< "a,b,c"; echo "${l[@]}"
+###
+IFS=, read -r a b c <<< "1,2,3,4"; echo "$a|$b|$c"
+###
+printf 'a b\nc d' | while read -r x y; do echo "$x-$y"; done
+###
+exec > log.txt; echo hidden; /usr/bin/cat log.txt >&2
+###
+{ echo out; echo err >&2; } 2>&1 >/dev/null
+###
+{ echo out; echo err >&2; } >/dev/null 2>&1; echo done
+###
+cat <<EOT
+$((1+2)) $(echo hi) \$x
+EOT
+###
+cat <<-'EOT'
+	tab $x
+	EOT
+###
+echo $((2**10)) $((7/2)) $((-7%3)) $((1<<4|3)) $((x=5,x++)) $x $((0x1f)) $((010)) $((2#101))
+###
+case abc in a*) echo 1;;& *c) echo 2;& z) echo 3;; *) echo 4;; esac
+###
+for ((i=0;i<3;i++)); do [[ $i == 1 ]] && continue; echo $i; done
+###
+[[ "foo123" =~ ^([a-z]+)([0-9]+)$ ]] && echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+###
+sleep 0.1 & wait $!; echo $?
+###
+(exit 3) & wait $!; echo $?
+###
+sleep 0.2 & (sleep 0.1; exit 4) & wait -n; echo $?
+###
+f() { return 5; }; f; echo $?
+###
+echo {1..5} {a..e..2} {01..03} x{a,b}y
+###
+select x in a b; do echo $x; break; done <<< 1
+###
+time true
+###
+type cd; type ls | head -1; command -v echo
+###
+printf '%s\n' "${BASH_SOURCE[@]}" "$LINENO"
+###
+test -t 0 && echo tty || echo notty
+###
+echo a >&2 | cat; echo b
+###
+ls nope; echo $?
+###
+nosuchcmd; echo $?
+###
+sh -c 'kill -TERM $$'; echo $?
+###
+trap 'echo got' TERM; kill -TERM $$; echo after
+###
+cd /; pwd; cd - >/dev/null; echo $OLDPWD
+###
+pushd / >/dev/null; pwd; popd >/dev/null; dirs | grep -c .
+###
+let x=3+4; echo $x; ((x+=2)); echo $x; ((0)); echo $?
+###
+a=1; b=2; echo $(( a > b ? a : b )); echo $((a+=5)); echo $a
+###
+declare -p nope; declare -a z=(1 2); declare -p z
+###
+eval 'echo a; echo b' | tail -1
+###
+echo 'a  b' | { read -r x; echo "$x"; }
+###
+printf '%05.2f|%-5s|%x|%q\n' 3.14159 ab 255 "a b"
+###
+getopts ab: o -a -b x; echo $o $OPTIND; getopts ab: o -a -b x; echo $o $OPTARG
+###
+set -e; x=$(false); echo after
+###
+set -e; f() { local x=$(false); echo in; }; f
+###
+set -e; (false; echo a); echo b
+###
+set -e; if ! false; then echo ok; fi; ! true; echo still
+###
+set -e; false || false; echo no
+###
+set -e; true && false; echo yes
+###
+set -e; f() { false; echo in; }; if f; then echo t; fi
+###
+set -e; for i in 1 2; do false; done; echo no
+###
+trap 'echo ERR $?' ERR; false; echo x
+###
+printf 'a\nb' | while read -r l; do echo "$l"; done
+###
+printf 'a\nb' | while read -r l || [ -n "$l" ]; do echo "$l"; done
+###
+touch B a C; echo *; echo [a-c]; echo [A-C]*
+###
+mkdir -p d/e; touch d/e/x.go d/y.go z.go; shopt -s globstar; echo **/*.go
+###
+a=(1 2 3 4); echo "${a[@]:1:2}" "${a[-1]}" "${#a[1]}"; IFS=-; echo "${a[*]}"
+###
+echo -e 'a\tb\x41\n\u00e9'; echo -n x; echo -E 'a\tb'; echo $'a\tb\'c'
+###
+echo 'echo "src $1 $#"; return 3; echo no' > s.sh; source ./s.sh A B; echo $?
+###
+exec echo replaced; echo no
+###
+(exec echo replaced); echo yes
+###
+echo a > f; exec < f; read x; echo $x
+###
+echo hi > /nonexist/x || echo failed; echo $?
+###
+cat < missing; echo $?
+###
+echo x &> both; echo y &>> both; /usr/bin/cat both
+###
+/usr/bin/cat /dev/stdin <<< viastdin
+###
+echo e | tee /dev/stderr
+###
+ls /nope 2>&1 > f | sed 's/^/P:/'
+###
+alias ll='echo aliased'; ll
+###
+shopt -s expand_aliases
+alias ll='echo aliased'
+ll x
+###
+printf -v z '%03d' 7; echo $z; printf '%s,' a b c; echo
+###
+printf '%(%Y)T\n' 0
+###
+i=0; until [ $i -ge 3 ]; do i=$((i+1)); [ $i = 2 ] && break; done; echo $i
+###
+for i in 1 2 3; do for j in a b; do [ $j = b ] && continue 2; echo $i$j; done; done
+###
+echo $((9223372036854775807+1)) $((-5/2)) $((5%-3)) $((~5)) $((!0)) $((1,2))
+###
+x='a b'; for w in $x "$x"; do echo "<$w>"; done
+###
+x=$(printf 'a\n\n\n'); echo "[$x]"
+###
+echo "${x:=a b}" ; echo ${#x}
+###
+cat <<A; cat <<B
+one
+A
+two
+B
+###
+[ -f nope -o -d . ] && echo ok; [ "a" = "a" -a 1 -lt 2 ] && echo ok2
+###
+yes | head -2; echo ${PIPESTATUS[0]}
+###
+command -v nosuch; echo $?; type nosuch; echo $?
+###
+exit 300
+###
+exit abc
+###
+unset -f nofunc; unset nov; echo $?
+###
+kill -9 99999999; echo $?
+###
+x=1; x=2 echo $x; echo $x
+###
+[[ abc == a* ]] && echo g; [[ abc == "a*" ]] || echo q; [[ $'a\nb' =~ b$ ]] && echo m
+###
+false; echo "$?$?"
+###
+false | tee out; exit ${PIPESTATUS[0]}
+###
+false | tee out; rc=${PIPESTATUS[0]}; [ $rc -eq 0 ] && echo OK || echo FAILED
+###
+false | tee out; rc=${PIPESTATUS[0]}; echo "exit: $rc"; exit $rc
+###
+false | tee out; if [[ ${PIPESTATUS[0]} -ne 0 ]]; then echo FAILED; else echo PASSED; fi
+###
+false | tee out; if (( PIPESTATUS[0] != 0 )); then echo FAILED; else echo PASSED; fi
+###
+false | tee out; test ${PIPESTATUS[0]} -eq 0 && echo PASSED
+###
+f() { local a=1; g; }; g() { echo $a; a=2; }; f; echo "[$a]"
+###
+exec 2>/dev/null; echo x >&2; echo done
+###
+mkdir a; cd a; rmdir ../a; pwd; echo ok
+###
+echo "x" | (read y; echo "got $y"); echo "[$y]"
+###
+i=0; while read x; do i=$((i+1)); done < <(seq 3); echo $i
+###
+wait; echo $?
+###
+m=08; echo $((10#$m+1))
+###
+declare -A c; for w in a b a; do c[$w]=$((c[$w]+1)); done; echo "${c[a]}"
+###
+set -e; cat nope | head -1; echo after
+###
+set -eo pipefail; cat nope | head -1; echo after
+###
+set -o pipefail; yes | head -1; echo $?
+###
+set -o pipefail; false | cat | cat; echo $?
+###
+set -o pipefail; (exit 3) | (exit 4) | true; echo $?
+###
+if false | true; then echo t; fi
+###
+! false | true; echo $?
+###
+touch 'a b' c; for f in *; do echo "<$f>"; done; ls | while read -r f; do echo "$f"; done
+###
+x=$'a\nb'; echo "$x" | while read l; do echo "-$l"; done; echo $x
+###
+echo "a" > f; { read x; echo "$x"; } < f; { /usr/bin/cat; } < f
+###
+echo hi 1>&2 2>/dev/null
+###
+(echo a; echo b >&2) 2>/dev/null | wc -l
+###
+f() { echo "$#:$*"; }; f "$@" a "" 'b c'; set --; f "$@"
+###
+a=(); echo "${#a[@]}"; for x in "${a[@]}"; do echo no; done; set -u; echo "${a[@]}" ok
+###
+a=("x y" z); printf '<%s>' "${a[@]}"; echo; b=("${a[@]}" w); echo ${#b[@]}; b+=(q r); echo "${b[@]:3}"
+###
+a=([2]=x [5]=y); echo "${!a[@]}" ${#a[@]}
+###
+read -ra w <<< "one two  three"; echo ${#w[@]} "${w[2]}"
+###
+x="1 2 3"; read a b <<< $x; echo "$b"
+###
+while getopts "ab:c" o -a -b val -c; do echo "$o:$OPTARG"; done
+###
+trap 'echo int' INT; kill -INT $$; echo x
+###
+trap 'rm -f tmp1' EXIT; touch tmp1; ls
+###
+cleanup() { echo clean; }; trap cleanup EXIT; false; exit 2
+###
+bash -c 'echo $PPID' | grep -c .
+###
+echo "${x-unset}" "${x+set}"; x=; echo "${x:-empty}" "${x-unset}" "${x+set}"
+###
+x=/a/b/c.tar.gz; echo ${x##*/} ${x%%.*} ${x%/*} ${x#*/} ${x//\//_} ${x/b*/Z}
+###
+x=aXbX; echo ${x//X} ${x/X/} ${x//[abc]/-}
+###
+x="a b c"; echo ${x// /,} "${x/ /  }"
+###
+printf '%s\n' a{1,2}{x,y} {a,b}{,c} {10..1..3}
+###
+[[ a =~ ^(b|a)$ ]]; echo $? ${BASH_REMATCH[1]}
+###
+re='^[0-9]+$'; [[ 123 =~ $re ]] && echo num; [[ 12a =~ $re ]] || echo nan
+###
+echo $(( 5 / 2 * 2 )) $((RANDOM >= 0)) $((-7/2)) $((7 % -3)) $((2**0)) $((0xff & 0x0f)) $((1<2)) $((1?2:3))
+###
+sleep 5 & p=$!; kill $p; wait $p; echo $?
+###
+timeout 0.2 sleep 5; echo $?
+###
+sh -c 'exit 7' || echo "rc $?"
+###
+cat <<EOF | grep b
+a
+b
+EOF
+###
+cat <<EOF
+a\
+b
+\\ \` "q"
+EOF
+###
+cmd="echo a b"; $cmd; eval "$cmd"; c=(echo 'a  b'); "${c[@]}"
+###
+echo $'\x41\u00e9\101' "$(printf '\x42')"
+###
+echo "a\tb" 'c\td'; echo -n "" ; echo -; echo --; echo -n -e 'x\n'
+###
+export A=1; B=2; bash -c 'echo $A $B'; unset A; bash -c 'echo [$A]'
+###
+f() { declare v=1; local -a arr=(1 2); echo ${arr[1]}; }; f; echo "[$v]"
+###
+test -n "" ; echo $?; [ -n ]; echo $?; [ ]; echo $?
+###
+echo abc | tr a-z A-Z | rev; echo x | xargs echo y
+###
+for f in *.nomatch; do echo "$f"; done
+###
+mkdir d; touch d/.h d/v; echo d/*; echo d/.*; shopt -s dotglob; echo d/*
+###
+echo "$(echo "nested $(echo "deep")")"
+###
+cd /tmp && cd - > /dev/null && pwd
+###
+[ 1 -eq 1 ] && { echo a; false; } || echo b
+###
+x=5; while ((x-- > 3)); do echo $x; done
+###
+source <(echo 'echo ps')
+###
+. ./nofile.sh; echo $?
+###
+var=abc; echo "${var:1:1}" "${var: -1}" "${var:0:2}"; n=1; echo ${var:n} ${var:n:1}
+###
+v=x; x=ind; echo ${!v}; declare -n r=x; r=new; echo $x
+###
+printf '%d %s\n' 1 a 2 b; printf '%5s|%-5s|%05d\n' a b 3; printf '%b' 'a\nb\n'; printf '%%\n'
+###
+echo a; exit; echo b
+###
+true && echo 1 || echo 2 && echo 3
+###
+nohup sleep 0.05 & wait; echo $?
+###
+( sleep 0.1; echo later ) & echo now; wait
+###
+{ sleep 0.1; echo later; } | cat & wait; echo end
+###
+echo x > 'sp ace'; /usr/bin/cat sp\ ace; /usr/bin/cat < "sp ace"
+###
+x=$(cat nofile 2>&1); echo $? "$x"
+###
+enable -n echo; caller; times | wc -l
+###
+hash -r; echo $?; hash ls; echo $?
+###
+set -- x y z; echo "${@:2}" "${*:1:1}" "${#}" "${!#}"
+###
+set -f; echo *; set +f
+###
+: ${V:=dflt}; echo $V; echo ${#V} ${V:0:1}${V: -1}
+###
+echo 1 2 3 | { read a rest; echo "$rest"; }; awk 'BEGIN{print 1}'
+###
+echo {a,b} > br; /usr/bin/cat br; > emptyfile; stat -c %s emptyfile
+###
+[[ -f br || -d . ]] && echo d; [[ ! -e zz ]] && echo nz; [[ 2 -lt 10 && "2" > "10" ]] && echo cmp
+###
+echo hi > /dev/stderr
+###
+echo hi | while read x; do echo "$x" > /dev/stderr; done
+###
+seq 3 > >(sort -r > sorted.txt; sleep 0.2; echo finished >> sorted.txt); sleep 0.4; /usr/bin/cat sorted.txt
+###
+sh -c '(sleep 3; echo late) & echo now' | cat
+###
+sh -c '(sleep 3; echo late) & echo now' > f; sleep 3.5; /usr/bin/cat f
+###
+x=$(sleep 5 & echo $!); echo "${x:+pid}"
+###
+seq 5000 > big; cat big | { true; } ; echo after
+###
+seq 5000 > big; cat big | (exit 3); echo after
+###
+seq 5000 > big; cat big | while read x; do break; done; echo after
+###
+seq 5000 > big; cat big | if false; then cat; fi; echo after
+###
+seq 5000 > big; cat big | { false && cat; }; echo after
+###
+seq 5000 > big; cat big | grep -q 7 && echo found
+###
+seq 5000 > big; f=; cat big | $f; echo after
+###
+seq 5000 > big; cat big | cat | X=$(exit 1) head -1; echo after
+###
+seq 5000 > big; cat big | grep $(cd /nonexist && echo x) ; echo after
+###
+seq 3 > /nonexist/x | head -1; echo after
+###
+for ((i=0;i<3;i++)); do grep -q zz /etc/hostname; echo "try $i"; done
+###
+for i in 0 1 2; do echo $i; false; done; echo end $?
+###
+x=0; for ((i=0;i<3;i++)); do ((x+=0)); echo $i; done
+###
+foo () ( cd /; pwd ); foo; pwd | grep -c TestProbe
+###
+function bar { local IFS=,; echo "$*"; }; bar a b c; a=(1 2); echo "${a[*]}"
+###
+a=(); echo "x${a[@]+"${a[@]}"}x"; a=(p "q r"); printf '<%s>' "${a[@]+"${a[@]}"}"; echo
+###
+x=10; echo $((x/3)).$((x%3)); echo $((x**2)); echo $((x>5 && x<20))
+###
+set -- a b c; for i; do echo -n "$i "; done; echo; echo "$*" "${@: -1}"
+###
+a=(3 1 2); IFS=$'\n' s=($(sort <<<"${a[*]}")); unset IFS; echo "${s[@]}"
+###
+sleep 0.05 & a=$!; sleep 0.01 & b=$!; wait $a $b; echo $?; wait
+###
+echo "a:b:c" | (IFS=:; read -r x y z; echo $z)
+###
+s="k=v;k2=v2"; IFS=';' read -ra kv <<< "$s"; for p in "${kv[@]}"; do echo "${p%%=*} -> ${p#*=}"; done
+###
+str="abcabc"; echo "${str//b/[x]}"; echo "${str//bc}"; p='b*'; echo "${str/$p/X}"
+###
+x="a/b"; echo "${x//\//-}" "${x//[^a-z]/_}"; y=$'l1\nl2'; echo "${y//$'\n'/,}"
+###
+echo "$(( 0x10 + 010 ))" $(( 3 > 2 ? 1 : 0 )) $(( -1 % 5 )) $(( 1 << 3 ))
+###
+false; x=$?; echo $x; (exit 7); echo $?; { false; } ; echo $?; if false; then :; fi; echo $?
+###
+echo one; echo two >&2 | cat; { echo three; } 2>&1
+###
+mkdir p; cd p && touch q; cd ..; ls p; [ -d p ] && echo dir
+###
+cat <<EOF
+${x:-default "quoted"} $(echo "a b") `echo c`
+EOF
+###
+n=3; seq $n | tac; seq -s, 1 $n; seq 1 $((n-1)) | paste -sd+ | bc
+###
+( set -e; false; echo no ); echo $?; ( set -e; false || true; echo yes )
+###
+set -e; f() { return 1; }; f && echo a; echo b; f || echo c; f; echo no
+###
+set -e; cd nope 2>/dev/null; echo no
+###
+if [[ -n "${CI:-}" || "$(uname)" == Linux ]]; then echo l; fi; [[ x =~ [a-z] ]] && echo m
+###
+timeout 1 bash -c 'while :; do sleep 0.1; done'; echo $?
+###
+x=$(exit 3); echo $?; local_x="$(false)"; echo $?; export y=$(false); echo $?
+###
+# differs: /dev/std* name the server's own streams, not the command's
+printf '1\n2\n' | (read x < /dev/stdin; echo "$x")
+###
+# differs: /dev/std* name the server's own streams, not the command's
+echo hi > /dev/stdout
+###
+# differs: /dev/std* name the server's own streams, not the command's
+source /dev/stdin <<< 'echo sourced'
+###
+# differs: $(<file) and `<file` are empty
+echo data > a; x=`<a`; echo "[$x]"
+###
+# differs: $(<file) and `<file` are empty
+echo data > a; echo "v=$(<a)" | /usr/bin/cat
+###
+# differs: $(<file) and `<file` are empty
+echo data > a; x=$(<a); echo "[$x]"
+###
+# differs: a >(...) is not waited for, nor caught by a $(...) around it
+echo hi > >(sleep 0.3; cat)
+###
+# differs: a >(...) is not waited for, nor caught by a $(...) around it
+x=$(echo hi > >(sleep 0.3; tr a-z A-Z)); echo "[$x]"
+###
+# differs: $0 is gosh
+echo "$0 $# $@"; set -- a "b c"; echo $# "$2"; shift; echo $1
+###
+# differs: set -o knows few options, and $- is empty
+set -o | grep -c .; echo $-
+###
+# differs: let without an expression does not parse
+let; echo $?; let 0; echo $?; ((1)); echo $?
+###
+# differs: an assignment to a readonly variable does not end its shell
+readonly Z=1; (Z=2; echo in); echo out
+###
+# differs: an assignment to a readonly variable does not end its shell
+readonly r=1; r=2; echo "$? $r"
+###
+# differs: shopt lacks failglob
+shopt -s nullglob; echo *.zz end; shopt -u nullglob; echo *.zz; shopt -s failglob; echo *.zz; echo after
+###
+# differs: declare lacks -l and gives -i no arithmetic
+declare -x Q=1; bash -c 'echo $Q'; declare -r R=2; echo $R; declare -l low=ABC; echo $low
+###
+# differs: declare lacks -l and gives -i no arithmetic
+declare -i n=5; n+=3; echo $n; n=2+3; echo $n
+###
+# differs: type lacks -a
+type -t echo ls if f; f() { :; }; type -t f; type -P ls | grep -c ls; type -a echo | head -1
+###
+# differs: arithmetic assigns to no array element
+a=(5 6); i=1; echo $((a[i]+1)) $((a[0]*2)); let "a[0]+=1"; echo ${a[0]}
+###
+# differs: arithmetic assigns to no array element
+declare -A c; for w in a b a; do ((c[$w]++)); done; echo "${c[a]}"
+###
+# differs: arithmetic assigns to no array element
+a=(1 2 3); ((a[1]++)); a[1]+=5; echo "${a[@]}"; unset a[0]; echo ${!a[@]}
+###
+# differs: set -x traces to standard output, nibash's own commands included
+set -x; echo a; x=1
+###
+# differs: shift past the last argument succeeds
+shift 5; echo $?
+###
+# differs: ~+ and ~- stay as they are
+echo ~root ~+ ; echo "~"; echo a:~
+###
+# differs: shopt lacks nocasematch
+shopt -s nocasematch; [[ ABC == abc ]] && echo nc
+###
+# differs: a bare return resets the status
+f() { return; }; false; f; echo $?
+###
+# differs: test gives 1 for an expression it cannot read
+test 1 -eq x; echo $?
+###
+# differs: a number with a leading zero may hold an 8 or a 9
+echo $((08+1)); echo next
+###
+# differs: ${x/#pattern} and ${x/%pattern} are not anchored
+a=(foo bar); echo "${a[@]/#/pre-}" "${a[@]/%/-suf}" "${a[@]^}" "${a[@]%o}"
+###
+# differs: ${x/#pattern} and ${x/%pattern} are not anchored
+x=abc; echo ${x: -2} ${x:0:-1} ${x/%c/Z} ${x/#a/Z} ${x,,} ${x@U} ${!x*}
+###
+# differs: descriptors past 2 do not work
+{ echo a; echo b >&2; } 3>&1 1>&2 2>&3 | sed 's/^/P:/'
+###
+# differs: descriptors past 2 do not work
+exec 3>f.txt; echo hi >&3; exec 3>&-; /usr/bin/cat f.txt
+###
+# differs: descriptors past 2 do not work
+exec 3<<<"line1"; read -u 3 x; echo $x
+###
+# differs: export -f reaches no bash
+foo() { echo "$@"; }; export -f foo; bash -c 'foo hi'
+###
+# differs: set -C does not keep > from overwriting a file
+set -C; echo a > f; echo b > f; echo $?; echo c >| f; /usr/bin/cat f
+###
+# differs: FUNCNAME, SECONDS, EPOCHSECONDS, HOSTNAME, OSTYPE and the BASH variables are unset
+f() { echo "${FUNCNAME[0]}"; }; f
+###
+# differs: FUNCNAME, SECONDS, EPOCHSECONDS, HOSTNAME, OSTYPE and the BASH variables are unset
+SECONDS=0; sleep 1.1; echo $SECONDS
+###
+# differs: FUNCNAME, SECONDS, EPOCHSECONDS, HOSTNAME, OSTYPE and the BASH variables are unset
+echo $LINENO; echo $SECONDS; echo ${EPOCHSECONDS:0:2}; echo $UID $EUID; [ -n "$PPID" ] && echo pp; echo ${HOSTNAME:+h} ${OSTYPE} ${BASH_VERSINFO[0]}
+###
+# differs: FUNCNAME, SECONDS, EPOCHSECONDS, HOSTNAME, OSTYPE and the BASH variables are unset
+echo "$BASH_VERSION" | cut -c1; echo $BASHPID | grep -c .; echo $RANDOM | grep -c .
+###
+# differs: FUNCNAME, SECONDS, EPOCHSECONDS, HOSTNAME, OSTYPE and the BASH variables are unset
+kill -TERM $BASHPID; echo survived
+###
+# differs: [ lacks < and >
+x=5; [[ $x -gt 3 && $x < 6 ]] && echo y; [ a \< b ] && echo lt; [[ -v x ]] && echo set; [[ -z $nope ]] && echo z
+###
+# differs: += on a new element of an associative array does not run
+declare -A m; m["a b"]=1; m[c]+=x; echo "${m[a b]}" "${m[c]}" ${#m[@]}
+###
+# differs: read prompts where there is no terminal, and lacks -t, -n and -d ''
+read -rsp "prompt" x <<< "hello"; echo $x
+###
+# differs: read prompts where there is no terminal, and lacks -t, -n and -d ''
+read -t 1 -r x <<< "hello"; echo $x
+###
+# differs: read prompts where there is no terminal, and lacks -t, -n and -d ''
+read -r -n 2 x <<< "hello"; echo $x
+###
+# differs: read prompts where there is no terminal, and lacks -t, -n and -d ''
+printf 'a\0b\0' | while IFS= read -r -d '' x; do echo "$x"; done
+###
+# differs: an ERR trap runs in functions and for the commands that call them
+f() { false; }; trap 'echo ERR' ERR; f; echo x
+###
+# differs: $(...) keeps set -e, which bash turns off there
+set -e; x=$(echo a; false; echo b); echo "$x"
+###
+# differs: IFS drops empty fields
+x="a::b"; IFS=:; set -- $x; echo $#; for i in $x; do echo "<$i>"; done
+###
+# differs: IFS drops empty fields
+IFS=, read -r a b c <<< "1,,3"; echo "$a|$b|$c"
+###
+# differs: a shell that a failed expansion ends exits 1, not 127
+unset x; set -u; echo $x; echo no
+###
+# differs: a shell that a failed expansion ends exits 1, not 127
+echo ${nope:-def} ${nope:=set} $nope ${nope:+alt}; echo ${bad:?msg}; echo unreached
+###
+# differs: there is no ulimit
+ulimit -n | grep -c .
+###
+# differs: a file that is not executable is not found, 127 rather than 126
+touch x; ./x; echo $?
+###
+# differs: umask does nothing
+umask; umask 077; touch s; stat -c %a s
+###
+# differs: there is no coproc
+coproc cat; echo hi >&${COPROC[1]}; read -u ${COPROC[0]} x; echo $x
+###
+# differs: ${x@Q} quotes less than bash's
+x=hello; echo ${x^} ${x^^} ${x:1:3} ${x/l/L} ${x//l/L} ${x%l*} ${x##*l} ${#x} ${x@Q}
+###
+# differs: a division by zero does not end the shell
+echo $((1/0)); echo after
+###
+# differs: mapfile lacks -s and -n
+mapfile -t -s 1 -n 1 l < <(printf '1\n2\n3\n'); echo "${l[@]}"
+###
+# differs: declare -f prints functions in another layout, and there is no declare -F
+declare -f nofn; echo $?; fn() { echo hi; }; declare -f fn | head -1; declare -F
+###
+# differs: a while's status is 0 whatever its body's was
+i=0; while [ $i -lt 2 ]; do i=$((i+1)); false; done || echo loop-failed
+###
+# differs: a while's status is 0 whatever its body's was
+i=0; while [ $i -lt 3 ]; do echo $i; i=$((i+1)); false; done; echo end $?
+###
+# differs: a C-style for ends after a body that fails
+for ((i=0;i<3;i++)); do echo $i; false; done; echo end $?
+###
+# differs: a C-style for ends after a body that fails
+for ((i=0;i<3;i++)); do echo "try $i"; ls nofile 2>/dev/null; done; echo end
+###
+# differs: nib's own commands read only regular files
+echo a > a.txt; grep a a.txt /dev/null; echo $?
+###
+# differs: nib's own commands read only regular files
+echo a > a.txt; cat a.txt /dev/null; echo $?
+###
+# differs: $(...) does not wait for what a job in it prints
+x=$( (sleep 0.2; echo a) & echo b); echo "$x"

@@ -320,6 +320,14 @@ see `git-each ARGS` as `git ARGS` too, and add every repository it runs in to th
   `%(...)T`, the `'` flag and glibc's `%#g` after a carry (`1.e+06`). `printf -v NAME` assigns through `eval` in the
   caller's scope. `printf_test.go` compares 1,700 written forms in three locales and 66,000 seeded random numbers with
   bash byte for byte, and pins which forms nibash formats itself.
+- **`PIPESTATUS`**, which mvdan does not set, nibash sets itself (`pipestatus.go`): a command line that names it is
+  rewritten so that each stage of a pipeline notes its failure in a record of the pipeline's own, and the array is
+  assigned after each pipeline and each simple command, `(...)`, `[[ ]]` or `(( ))`, where bash assigns it, with `$?`
+  kept. A command line that never names it runs as written; a script read with `source` or `eval` that names it finds
+  it unset.
+- **`time`** is nibash's own (`timing.go`): mvdan's prints no processor time, prints to standard output and knows no
+  `TIMEFORMAT`. nibash adds up the user and system time of the programs that ended under it. nib's own commands run
+  inside nib, so their processor time goes uncounted, and a note names them.
 - **Deleting commands** (`rm`, `unlink`, `git rm`, `git clean`, `find -delete`) and nibash's `trash list` /
   `trash restore` are caught in the exec handler before classification matters, wherever their output goes, so what they
   delete goes to the user's trash (`internal/trash`, shared with `edit`'s `REM`; the record of what this server
@@ -374,6 +382,9 @@ When the command finishes or its time runs out, the sink is rendered once:
   hunks, with what each file leaves out named under its header.
   - The whole output goes to a log in `$XDG_RUNTIME_DIR/nib/` (falling back to a folder of the user's own under
     `os.TempDir()`). The directory is `0700`, and a log is capped at 64 MiB [m5].
+  - Output past 16 MiB or 200,000 lines is written to its log as it comes, and memory keeps only its first and last
+    256 KiB (`spill.go`), so a program that prints without end cannot take the machine's memory; no decider or
+    summarizer reads it.
   - The fixed cut names its one gap with the log lines it leaves out (`[nibash: ...; log lines 101-4612 left out; ...]`),
     counted in the log, not in rows, so `sed -n 101,4612p LOG` shows exactly that; a cut whose middle a decider chose
     numbers each row with its log line as `N|TEXT`, so the numbers show every gap. The closing note says how many rows
@@ -686,6 +697,17 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
   - a skill's `!` command lines fail the permission check ("Shell command permission check failed");
   - subagents inherit the deny;
   - nibash is the shell for both.
+- **`nib doctor`** (`cmd/nib/doctor.go`) checks rather than changes. What setup would add comes from setup's own dry
+  run, so the two never disagree; the environment is that of the registration Claude Code uses first
+  (`setup.Registrations`, with `${NAME}` filled in); the key's limit is OpenRouter's answer; how long no model
+  answered is read from the ledger. The running servers are asked over their session sockets (`server.Running`): each
+  tells its version, folder, alerts and whether its program file was replaced since it started, and one from before
+  doctor refuses the question, which tells its age.
+- **Alerts** are what is wrong with nib that only the user can put right: a refused model, a provider that did not
+  start, a hook that told nothing in ten calls. `nibash_status` gives them (`Alert`, with an id that stays while the
+  trouble does), and the mod toasts each id once. A new process takes up the refusals at the end of the ledger, so a
+  session that starts with a spent key tells so at its first call; it still asks the models, as the key may have been
+  topped up.
 - **Built-in `Read`** stays enabled in Claude Code for PDFs and notebooks.
   - `nib hook` now only refuses `Read` of anything else, naming the exact `mcp__nib__read` call. Any other tool passes
     untouched, so an older install whose matcher still lists `Bash` behaves correctly [missing].
@@ -708,6 +730,11 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
     empties), each nib command's semantics against GNU on the implemented options;
   - the renderer (budgets, facts, collapsing, binary output);
   - process-group kill, `WaitDelay`, jobs (`&`, `$!`, `kill`, `jobs`, `wait`), the sandbox.
+- **Against bash:** `TestNibashRunsScriptsAsBashDoes` runs each script of `testdata/bash/shell.txt` and `commands.txt`
+  (some 590, parted by `###`) in real bash and in nibash, each in a folder of its own that `setup.sh` fills, and
+  compares standard output, taken as nibash's commands wrote it before it is laid out as rows, and the exit status. A
+  known difference stands under `# differs: REASON` and fails the test once it is gone, so the list of them stays
+  true; `# bash 5.3` marks a script that needs that version. It runs on Linux with bash 5.
 - **Corpus:** the 197k real commands from `research/` are parsed with mvdan's parser, and the share that parses and the
   share run as nib commands are reported. It is a measurement, not a gate.
 - **Benchmark** [M5]:
