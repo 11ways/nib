@@ -177,3 +177,12 @@ func TestTemplateSymbolsAreBlocksAndSnippets(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestASectionRunsPastTheHeadingsInItsCode(t *testing.T) {
+	lines := strings.Split("## One\n````md\n```sh\n# a comment\n```\n## not a heading\n````\nend of one\n## Two\n~~~\n```\n## nor this\n~~~\n```js run\n## nor this\n``` js\n## nor this\n```\n## Three\n``` not `a` fence\n## Four", "\n")
+	for wanted, want := range map[string]lineRange{"## One": {1, 8}, "## Two": {9, 18}, "## Three": {19, 20}, "## Four": {21, 21}} {
+		if got, err := symbolRanges(context.Background(), "r.md", lines, wanted); err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%s: %v %v, want %v", wanted, got, err, want)
+		}
+	}
+}

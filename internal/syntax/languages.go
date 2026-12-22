@@ -344,8 +344,9 @@ func baseType(text string) string {
 	return strings.TrimSpace(text)
 }
 
-// declarator names a C or C++ declaration through its declarator chain (pointers, references, arrays, function declarators), with a
-// Class:: qualifier as owner. A declaration whose innermost declarator is a function declarator declares a function prototype.
+// declarator names a C or C++ declaration through its declarator chain (pointers, references, arrays, function declarators, the parentheses
+// of a function pointer), with the last Class:: of a qualifier as owner. A declaration whose innermost declarator is a function declarator
+// declares a function prototype.
 func declarator(n *ts.Node, l *ts.Language, src []byte) ([]string, string) {
 	var names []string
 	owner := ""
@@ -354,24 +355,38 @@ func declarator(n *ts.Node, l *ts.Language, src []byte) ([]string, string) {
 			continue
 		}
 		d := n.Child(i)
-		for {
-			next := d.ChildByFieldName("declarator", l)
-			if next == nil {
-				break
-			}
+		for next := declared(d, l); next != nil; next = declared(d, l) {
 			d = next
 		}
-		switch d.Type(l) {
-		case "identifier", "field_identifier", "type_identifier", "destructor_name", "operator_name":
-			names = append(names, d.Text(src))
-		case "qualified_identifier":
-			if name := d.ChildByFieldName("name", l); name != nil {
-				names = append(names, name.Text(src))
-			}
+		for d != nil && d.Type(l) == "qualified_identifier" {
 			if scope := d.ChildByFieldName("scope", l); scope != nil {
 				owner = baseType(scope.Text(src))
 			}
+			d = d.ChildByFieldName("name", l)
+		}
+		if d != nil && declaratorNames[d.Type(l)] {
+			names = append(names, d.Text(src))
 		}
 	}
 	return names, owner
+}
+
+// declaratorNames are the node types a declarator chain ends in that are a name.
+var declaratorNames = set("identifier", "field_identifier", "type_identifier", "destructor_name", "operator_name")
+
+// declared is the declarator inside d, nil when d is the innermost: the grammar gives it a field, but for a reference's and for one in
+// parentheses.
+func declared(d *ts.Node, l *ts.Language) *ts.Node {
+	if next := d.ChildByFieldName("declarator", l); next != nil {
+		return next
+	}
+	switch d.Type(l) {
+	case "reference_declarator", "parenthesized_declarator":
+		for i := 0; i < d.ChildCount(); i++ {
+			if c := d.Child(i); c.IsNamed() && (declaratorNames[c.Type(l)] || c.Type(l) == "qualified_identifier" || strings.HasSuffix(c.Type(l), "_declarator")) {
+				return c
+			}
+		}
+	}
+	return nil
 }

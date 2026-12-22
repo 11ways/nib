@@ -38,7 +38,7 @@ var (
 	importLine     = regexp.MustCompile(`^(import|from|use|require|#include|using|package|extern crate)\b`)
 	decorator      = regexp.MustCompile(`^` + jsSpace + `*(@|#\[)`)
 	markdown       = regexp.MustCompile(`(?i)\.(md|mdx|markdown)$`)
-	fence          = regexp.MustCompile(`^` + jsSpace + `*(` + "```" + `|~~~)`)
+	fence          = regexp.MustCompile("^" + jsSpace + "*(`{3,}|~{3,})(.*)$")
 	heading        = regexp.MustCompile(`^#{1,6}` + jsSpace)
 	declarationEnd = regexp.MustCompile("[(=:{<\\[,;\"'`]")
 	declarationGrp = regexp.MustCompile(`^` + jsSpace + `*(func|pub)` + jsSpace + `*\([^)]*\)`)
@@ -387,14 +387,22 @@ func resolveBlocks(ctx context.Context, path string, edits []snapshots.LineEdit,
 	return resolved, nil
 }
 
-// headings are Markdown heading lines outside fenced code.
+// headings are Markdown heading lines outside fenced code. A fence ends at one of its own character, at least as long and with nothing after
+// it, so a fence of four backticks holds others of three.
 func headings(lines []string) []int {
 	var found []int
-	fenced := false
+	open := ""
 	for index, content := range lines {
-		if fence.MatchString(content) {
-			fenced = !fenced
-		} else if !fenced && heading.MatchString(content) {
+		mark := fence.FindStringSubmatch(content)
+		switch {
+		case open != "":
+			if mark != nil && mark[1][0] == open[0] && len(mark[1]) >= len(open) && js.Trim(mark[2]) == "" {
+				open = ""
+			}
+		// Backticks after a fence of them are code within a line, not a fence.
+		case mark != nil && !(mark[1][0] == '`' && strings.Contains(mark[2], "`")):
+			open = mark[1]
+		case heading.MatchString(content):
 			found = append(found, index+1)
 		}
 	}

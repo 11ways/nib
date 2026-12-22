@@ -577,3 +577,28 @@ func TestAParseThatTakesTooLongIsGivenUp(t *testing.T) {
 		t.Errorf("a short table: %v %v", found, err)
 	}
 }
+
+func TestACPPDeclaratorIsNamedWhateverWrapsIt(t *testing.T) {
+	src := []byte(`const std::string& Foo::name() const {
+  return name_;
+}
+class Foo {
+  int& at(int i);
+  Foo&& move() { return x; }
+  void (*callback)(int);
+};
+const T& ns::Foo::deep() {
+  return x;
+}
+int ns::Foo::flat() { return 1; }
+template <typename T>
+T& Box<T>::get() { return v; }
+`)
+	for symbol, want := range map[string]Range{
+		"name": {1, 3}, "Foo.name": {1, 3}, "at": {5, 5}, "Foo.move": {6, 6}, "callback": {7, 7}, "Foo.deep": {9, 11}, "flat": {12, 12}, "Box.get": {13, 14},
+	} {
+		if found, err := Find(context.Background(), "a.cpp", src, symbol); err != nil || len(found) != 1 || found[0] != want {
+			t.Errorf("%s: %v %v, want %v", symbol, found, err, want)
+		}
+	}
+}
