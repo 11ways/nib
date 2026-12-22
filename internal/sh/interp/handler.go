@@ -46,6 +46,9 @@ const (
 	handlerKindAccess              // [AccessHandlerFunc]
 )
 
+// Runner is the interpreter the handler runs in: the shell's own, or a subshell's copy of it.
+func (hc HandlerContext) Runner() *Runner { return hc.runner }
+
 // HandlerContext is the data passed to all the handler functions via [context.WithValue].
 // It contains some of the current state of the [Runner].
 type HandlerContext struct {
@@ -78,6 +81,12 @@ type HandlerContext struct {
 	Stdout io.Writer
 	// Stderr is the interpreter's current standard error writer.
 	Stderr io.Writer
+	// Files are the shell's descriptors past 2, each an [*os.File] or an [io.Writer], which a program inherits.
+	Files map[int]any
+	// Umask is the file mode creation mask the shell set, -1 when it is the process's own.
+	Umask int
+	// Functions are the functions export -f gave to programs, by name, each its body as it is written.
+	Functions map[string]string
 
 	// LastExitStatus is the value that "$?" would hold when the handler is called.
 	// A [CallHandlerFunc] or [ExecHandlerFunc] runs as part of its own command,

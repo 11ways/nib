@@ -4,7 +4,6 @@
 package interp
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"maps"
 	"math"
 	mathrand "math/rand/v2"
 	"os"
@@ -47,6 +47,7 @@ func (r *Runner) fillExpandConfig(ctx context.Context) {
 	r.ecfg = &expand.Config{
 		Env: expandEnv{r},
 		CmdSubst: func(w io.Writer, cs *syntax.CmdSubst) error {
+			ctx := r.ectx // the statement's, as a time command gives it one of its own
 			switch len(cs.Stmts) {
 			case 0: // nothing to do
 				return nil
@@ -66,15 +67,22 @@ func (r *Runner) fillExpandConfig(ctx context.Context) {
 			}
 			r2 := r.subshell(false)
 			r2.stdout = w
+			if !r.opts[optInheritErrExit] {
+				r2.opts[optErrExit] = false
+			}
 			r2.stmts(ctx, cs.Stmts)
+			r2.leave(ctx)
+			r2.closeKept()
+			r2.waitProcs(ctx)
 			r2.exit.exiting = false // subshells don't exit the parent shell
 			r.lastExpandExit = r2.exit
 			if r2.exit.fatalExit {
-				return r2.exit.err // surface fatal errors immediately
+				return fatalExpansion{r2.exit.err} // surface fatal errors immediately
 			}
 			return nil
 		},
 		ProcSubst: func(ps *syntax.ProcSubst) (string, error) {
+			ctx := r.ectx
 			if ps.Op == syntax.CmdInTemp { // zsh's =(...)
 				return "", fmt.Errorf("unsupported")
 			}
@@ -106,52 +114,34 @@ func (r *Runner) fillExpandConfig(ctx context.Context) {
 			}
 
 			r2 := r.subshell(true)
-			stdout := r.origStdout
-			// TODO: note that `man bash` mentions that `wait` only waits for the last
-			// process substitution as long as it is $!; the logic here would mean we wait for all of them.
-			bg := bgProc{
-				done: make(chan struct{}),
-				exit: new(exitStatus),
+			// Bash expands a command's words before it redirects, so what is printed here goes where the command line's output goes.
+			if r.outerStdout != nil {
+				r2.stdout, r2.stderr = r.outerStdout, r.outerStderr
 			}
-			r.bgProcs = append(r.bgProcs, bg)
+			p := &procSubst{path: path, reads: ps.Op == syntax.CmdOut, opened: make(chan struct{}), done: make(chan struct{})}
+			r.procs = append(r.procs, p)
 			go func() {
-				defer func() {
-					*bg.exit = r2.exit
-					close(bg.done)
-				}()
-				switch ps.Op {
-				case syntax.CmdIn:
-					f, err := os.OpenFile(path, os.O_WRONLY, 0)
-					if err != nil {
-						r.errf("cannot open fifo for stdout: %v\n", err)
-						return
-					}
-					r2.stdout = f
-					defer func() {
-						if err := f.Close(); err != nil {
-							r.errf("closing stdout fifo: %v\n", err)
-						}
-						os.Remove(path)
-					}()
-				case syntax.CmdOut:
-					f, err := os.OpenFile(path, os.O_RDONLY, 0)
-					if err != nil {
-						r.errf("cannot open fifo for stdin: %v\n", err)
-						return
-					}
+				defer close(p.done)
+				flag := os.O_WRONLY
+				if p.reads {
+					flag = os.O_RDONLY
+				}
+				f, err := os.OpenFile(path, flag, 0)
+				close(p.opened)
+				if err != nil {
+					r2.errf("cannot open fifo: %v\n", err)
+					return
+				}
+				defer p.closeFIFO(f)
+				if p.reads {
 					r2.stdin = f
-					r2.stdout = stdout
-
-					defer func() {
-						f.Close()
-						os.Remove(path)
-					}()
-				default:
-					// Should only happen if we forgot a case above.
-					panic(fmt.Sprintf("unexpected process substitution operator: %q", ps.Op))
+				} else {
+					r2.stdout = f
 				}
 				r2.stmts(ctx, ps.Stmts)
-				r2.exit.exiting = false // subshells don't exit the parent shell
+				r2.leave(ctx)
+				r2.closeKept()
+				r2.waitProcs(ctx)
 			}()
 			return path, nil
 		},
@@ -187,9 +177,13 @@ func (r *Runner) updateExpandOpts() {
 	r.ecfg.DotGlob = r.opts[optDotGlob]
 	r.ecfg.NoCaseGlob = r.opts[optNoCaseGlob]
 	r.ecfg.NullGlob = r.opts[optNullGlob]
+	r.ecfg.FailGlob = r.opts[optFailGlob]
 	r.ecfg.NoUnset = r.opts[optNoUnset]
 	r.ecfg.ExtGlob = r.opts[optExtGlob]
 }
+
+// fatalExpansion is a fatal error a command substitution met, which ends the shell around it too.
+type fatalExpansion struct{ error }
 
 func (r *Runner) expandErr(err error) {
 	if err == nil {
@@ -198,17 +192,34 @@ func (r *Runner) expandErr(err error) {
 	errMsg := err.Error()
 	fmt.Fprintln(r.stderr, errMsg)
 	_, unsetParam := errors.AsType[expand.UnsetParameterError](err)
+	_, arithmetic := errors.AsType[expand.ArithmError](err)
+	_, noMatch := errors.AsType[expand.NoMatchError](err)
+	if fatal, ok := errors.AsType[fatalExpansion](err); ok {
+		r.exit.fatal(fatal.error)
+		return
+	}
+	r.exit.code = 1
 	switch {
 	case unsetParam, errMsg == "invalid indirect expansion":
-		// TODO: These errors are treated as fatal by bash.
-		// Make the error type reflect that.
-		r.exit.code = 1
+		// Bash's own status for it, where it reads no terminal.
+		r.exit.code = 127
+		r.exit.exiting = true
+	case arithmetic && !r.inArithmetic, noMatch:
+		// Bash abandons the command line, which for a -c string is all of it.
 		r.exit.exiting = true
 	case errors.Is(err, errReadOnly):
-		// Like in bash, assigning to a read-only variable fails
-		// the command at hand without exiting the shell.
-		r.exit.code = 1
+		// Assigning to a read-only variable in an expansion fails the command at hand.
 	}
+}
+
+// evaluate is an expression of (( )), let, a for (( )) or [[ ]], where an error is a failure of the command alone; ok is false for one.
+func (r *Runner) evaluate(expr syntax.ArithmExpr) (n int, ok bool) {
+	old := r.inArithmetic
+	r.inArithmetic = true
+	defer func() { r.inArithmetic = old }()
+	n, err := expand.Arithm(r.ecfg, expr)
+	r.expandErr(err)
+	return n, err == nil
 }
 
 func (r *Runner) arithm(expr syntax.ArithmExpr) int {
@@ -225,6 +236,13 @@ func (r *Runner) fields(words ...*syntax.Word) []string {
 
 func (r *Runner) literal(word *syntax.Word) string {
 	str, err := expand.Literal(r.ecfg, word)
+	r.expandErr(err)
+	return str
+}
+
+// assigned is the value of an assignment.
+func (r *Runner) assigned(word *syntax.Word) string {
+	str, err := expand.Assigned(r.ecfg, word)
 	r.expandErr(err)
 	return str
 }
@@ -272,6 +290,16 @@ func (r *Runner) handlerCtx(ctx context.Context, kind handlerKind, pos syntax.Po
 		Stdout:         r.stdout,
 		Stderr:         r.stderr,
 		LastExitStatus: int(r.lastExit.code),
+		Files:          r.files,
+		Umask:          r.umask,
+	}
+	if kind == handlerKindExec && len(r.exported) > 0 {
+		hc.Functions = map[string]string{}
+		for name := range r.exported {
+			if body := r.Funcs[name]; body != nil {
+				hc.Functions[name] = r.functionText(body)
+			}
+		}
 	}
 	if r.stdin != nil { // do not leave hc.Stdin as a typed nil
 		hc.Stdin = r.stdin
@@ -334,7 +362,11 @@ func (r *Runner) stmt(ctx context.Context, st *syntax.Stmt) {
 }
 
 func (r *Runner) stmtSync(ctx context.Context, st *syntax.Stmt) {
-	oldIn, oldOut, oldErr := r.stdin, r.stdout, r.stderr
+	oldIn, oldOut, oldErr, oldFiles := r.stdin, r.stdout, r.stderr, r.files
+	procs, pipeStatus := len(r.procs), r.pipeStatus
+	statementOut, statementErr := r.outerStdout, r.outerStderr
+	r.outerStdout, r.outerStderr = nil, nil // a redirect's own words see the ones before it
+	kept := false
 	var closers []io.Closer
 	for _, rd := range st.Redirs {
 		cls, err := r.redir(ctx, rd)
@@ -346,12 +378,28 @@ func (r *Runner) stmtSync(ctx context.Context, st *syntax.Stmt) {
 			r.exit.code = 1
 			break
 		}
+		if rd.N != nil && strings.HasPrefix(rd.N.Value, "{") {
+			// {name}>file stays open for the rest of the shell.
+			kept = true
+			if cls != nil {
+				r.kept = append(r.kept, cls)
+			}
+			continue
+		}
 		if cls != nil {
 			closers = append(closers, cls)
 		}
 	}
+	r.outerStdout, r.outerStderr = oldOut, oldErr
 	if r.exit.ok() && st.Cmd != nil {
 		r.cmd(ctx, st.Cmd)
+	}
+	r.outerStdout, r.outerStderr = statementOut, statementErr
+	switch {
+	case r.unseen(st.Cmd):
+		r.pipeStatus = pipeStatus
+	case setsPipeStatus(st.Cmd):
+		r.pipeStatus = []int{int(r.exit.code)}
 	}
 	if st.Negated {
 		if r.exit.ok() {
@@ -371,16 +419,94 @@ func (r *Runner) stmtSync(ctx context.Context, st *syntax.Stmt) {
 			r.exit.exiting = true
 		}
 	}
+	for _, p := range r.procs[min(procs, len(r.procs)):] {
+		p.release()
+	}
 	if r.keepRedirs {
 		// The exec builtin made this statement's redirections apply to the
 		// shell itself, so don't undo them and keep their files open.
 		r.keepRedirs = false
+		r.kept = append(r.kept, closers...)
 	} else if len(st.Redirs) > 0 {
 		r.stdin, r.stdout, r.stderr = oldIn, oldOut, oldErr
+		if !kept {
+			r.files = oldFiles
+		}
 		for _, cls := range closers {
 			cls.Close()
 		}
 	}
+}
+
+// setsPipeStatus says whether Bash sets PIPESTATUS to the one status of cm: after a simple command, (...), [[ ]], (( )) or a declaration, and
+// not after a loop, an if, a case or a function's declaration. A pipeline sets its own.
+func setsPipeStatus(cm syntax.Command) bool {
+	switch cm.(type) {
+	case nil, *syntax.CallExpr, *syntax.Subshell, *syntax.TestClause, *syntax.ArithmCmd, *syntax.LetClause, *syntax.DeclClause:
+		return true
+	}
+	return false
+}
+
+// unseen says whether cm is a command that is none of the command line's own, as [TraceName] tells.
+func (r *Runner) unseen(cm syntax.Command) bool {
+	call, ok := cm.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 || r.traceName == nil {
+		return false
+	}
+	name := call.Args[0].Lit()
+	return name != "" && r.traceName(name) == ""
+}
+
+// leave runs the command each subshell runs as its statements end, with $? theirs; one that exited ran it before.
+func (r *Runner) leave(ctx context.Context) {
+	if len(r.subshellEnd) == 0 || r.exit.exiting || r.exit.returning {
+		return
+	}
+	r.lastExit = r.exit
+	r.call(ctx, todoPos, r.subshellEnd)
+}
+
+// closeKept closes the files exec and {name}> opened for the rest of a shell, as its exit does.
+func (r *Runner) closeKept() {
+	for _, file := range r.kept {
+		file.Close()
+	}
+	r.kept = nil
+}
+
+// functionText is a function's body as it is written.
+func (r *Runner) functionText(body *syntax.Stmt) string {
+	if r.funcSource != nil {
+		if written := r.funcSource(body); written != nil {
+			body = written
+		}
+	}
+	printer := syntax.NewPrinter(syntax.Indent(4))
+	var text strings.Builder
+	block, ok := body.Cmd.(*syntax.Block)
+	if !ok || len(body.Redirs) > 0 {
+		printer.Print(&text, body)
+		return text.String()
+	}
+	// Laid out like Bash's: each statement on lines of its own.
+	text.WriteString("{ \n")
+	for i, st := range block.Stmts {
+		var one strings.Builder
+		printer.Print(&one, st)
+		for j, line := range strings.Split(strings.TrimSuffix(one.String(), "\n"), "\n") {
+			if j == 0 || !strings.Contains(one.String(), "<<") {
+				line = "    " + line
+			}
+			text.WriteString(line)
+			if j == strings.Count(strings.TrimSuffix(one.String(), "\n"), "\n") && i < len(block.Stmts)-1 && !strings.HasSuffix(line, "&") && !strings.Contains(one.String(), "<<") {
+				text.WriteByte(';')
+			}
+			text.WriteByte('\n')
+		}
+	}
+	text.WriteByte('}')
+	return text.String()
 }
 
 func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
@@ -396,7 +522,11 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 		r.stmts(ctx, cm.Stmts)
 	case *syntax.Subshell:
 		r2 := r.subshell(false)
+		r2.inLoop = false
 		r2.stmts(ctx, cm.Stmts)
+		r2.leave(ctx)
+		r2.closeKept()
+		r.procs = append(r.procs, r2.procs...)
 		r2.exit.exiting = false // subshells don't exit the parent shell
 		r.exit = r2.exit
 	case *syntax.CallExpr:
@@ -419,7 +549,11 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 		}
 		r.lastExpandExit = exitStatus{}
 		fields := r.fields(args...)
+		if r.exit.exiting || !r.exit.ok() {
+			return // a failed expansion runs no command, and may have ended the shell
+		}
 		if len(fields) == 0 {
+			r.readOnlyExit = false
 			for _, as := range cm.Assigns {
 				name := as.Name.Value
 
@@ -453,6 +587,10 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 			// we need to surface that last exit code.
 			if r.exit.ok() {
 				r.exit = r.lastExpandExit
+			}
+			// Assigning to a read-only variable ends the shell, as in Bash.
+			if r.readOnlyExit {
+				r.exit.exiting = true
 			}
 			break
 		}
@@ -504,6 +642,7 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 				return
 			}
 			r2 := r.subshell(true)
+			r2.inLoop = false
 			r2.stdout = pw
 			if cm.Op == syntax.PipeAll {
 				r2.stderr = pw
@@ -515,6 +654,8 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 			var wg sync.WaitGroup
 			wg.Go(func() {
 				r2.stmt(ctx, cm.X)
+				r2.leave(ctx)
+				r2.closeKept()
 				r2.exit.exiting = false // subshells don't exit the parent shell
 				pw.Close()
 			})
@@ -522,6 +663,12 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 			pr.Close()
 			wg.Wait()
 			r.stdin = oldIn
+			r.procs = append(r.procs, r2.procs...)
+			statuses := []int{int(r2.exit.code)}
+			if inner, ok := cm.X.Cmd.(*syntax.BinaryCmd); ok && (inner.Op == syntax.Pipe || inner.Op == syntax.PipeAll) && len(cm.X.Redirs) == 0 && !cm.X.Negated {
+				statuses = r2.pipeStatus
+			}
+			r.pipeStatus = append(slices.Clone(statuses), int(r.exit.code))
 			if r.opts[optPipeFail] && !r2.exit.ok() && r.exit.ok() {
 				r.exit = r2.exit
 			}
@@ -544,6 +691,7 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 			r.cmd(ctx, cm.Else)
 		}
 	case *syntax.WhileClause:
+		var last exitStatus // the loop's is its last body's
 		for !r.stop(ctx) {
 			oldNoErrExit := r.noErrExit
 			r.noErrExit = true
@@ -552,7 +700,13 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 
 			stop := r.exit.ok() == cm.Until
 			r.exit.clear()
-			if stop || r.loopStmtsBroken(ctx, cm.Do) {
+			if stop {
+				r.keepStatus(last)
+				break
+			}
+			broken := r.loopStmtsBroken(ctx, cm.Do)
+			last = r.exit
+			if broken {
 				break
 			}
 		}
@@ -625,16 +779,27 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 				}
 			}
 		case *syntax.CStyleLoop:
+			ok, broken := true, false
 			if y.Init != nil {
-				r.arithm(y.Init)
+				_, ok = r.evaluate(y.Init)
 			}
-			for y.Cond == nil || r.arithm(y.Cond) != 0 {
-				if !r.exit.ok() || r.loopStmtsBroken(ctx, cm.Do) {
-					break
+			var last exitStatus // the loop's is its last body's
+			for ok && !broken && !r.stop(ctx) {
+				if y.Cond != nil {
+					n := 0
+					r.exit.clear()
+					if n, ok = r.evaluate(y.Cond); !ok || n == 0 {
+						break
+					}
 				}
-				if y.Post != nil {
-					r.arithm(y.Post)
+				broken = r.loopStmtsBroken(ctx, cm.Do)
+				last = r.exit
+				if y.Post != nil && !broken && !r.exit.exiting && !r.exit.returning {
+					_, ok = r.evaluate(y.Post)
 				}
+			}
+			if ok {
+				r.keepStatus(last)
 			}
 		}
 	case *syntax.FuncDecl:
@@ -645,7 +810,8 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 		}
 		r.setFunc(cm.Name.Value, cm.Body)
 	case *syntax.ArithmCmd:
-		r.exit.oneIf(r.arithm(cm.X) == 0)
+		n, ok := r.evaluate(cm.X)
+		r.exit.oneIf(!ok || n == 0)
 	case *syntax.LetClause:
 		if tracingEnabled {
 			trace.string("let")
@@ -654,11 +820,13 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 			}
 			trace.newLineFlush()
 		}
-		var val int
+		val, ok := 0, true
 		for _, expr := range cm.Exprs {
-			val = r.arithm(expr)
+			if val, ok = r.evaluate(expr); !ok {
+				break
+			}
 		}
-		r.exit.oneIf(val == 0)
+		r.exit.oneIf(!ok || val == 0)
 	case *syntax.CaseClause:
 		trace.string("case ")
 		trace.expr(cm.Word)
@@ -688,137 +856,19 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 			r.exit.code = 1
 		}
 	case *syntax.DeclClause:
-		local, global := false, false
-		var modes []string
-		valType := ""
-		declQuery := "" // "-f" or "-p" for query mode
-		switch cm.Variant.Value {
-		case "declare":
-			// When used in a function, "declare" acts as "local"
-			// unless the "-g" option is used.
-			local = r.inFunc
-		case "local":
-			if !r.inFunc {
-				r.errf("local: can only be used in a function\n")
-				r.exit.code = 1
-				return
-			}
-			local = true
-		case "export":
-			modes = append(modes, "-x")
-		case "readonly":
-			modes = append(modes, "-r")
-		case "nameref":
-			valType = "-n"
-		}
-	assignLoop:
-		for as := range r.flattenAssigns(cm.Args) {
-			fp := flagParser{remaining: []string{as.Name.Value}}
-			for fp.more() {
-				switch flag := fp.flag(); flag {
-				case "-x", "-r":
-					modes = append(modes, flag)
-				case "-a", "-A", "-n":
-					valType = flag
-				case "-g":
-					global = true
-				case "-f", "-p":
-					declQuery = flag
-				default:
-					r.errf("declare: invalid option %q\n", flag)
-					r.exit.code = 2
-					return
-				}
-				continue assignLoop
-			}
-			name := as.Name.Value
-			if !syntax.ValidName(name) {
-				r.errf("declare: invalid name %q\n", name)
-				r.exit.code = 1
-				return
-			}
-			if declQuery == "-f" {
-				// declare -f name: print function definition.
-				// Bash silently returns exit 1 for missing functions.
-				if body := r.Funcs[name]; body != nil {
-					r.outf("%s()\n", name)
-					printer := syntax.NewPrinter()
-					var buf bytes.Buffer
-					printer.Print(&buf, body)
-					r.outf("%s\n", buf.String())
-				} else {
-					r.exit.code = 1
-				}
-				continue
-			}
-			if declQuery == "-p" {
-				// declare -p name: print variable with attributes.
-				vr := r.lookupVar(name)
-				if !vr.Declared() {
-					r.errf("declare: %s: not found\n", name)
-					r.exit.code = 1
-					continue
-				}
-				flags := vr.Flags()
-				if flags == "" {
-					flags = "-"
-				}
-				switch vr.Kind {
-				case expand.Indexed:
-					r.outf("declare -%s %s=(", flags, name)
-					for i, v := range vr.List {
-						if i > 0 {
-							r.out(" ")
-						}
-						idx := i
-						if vr.Indexes != nil {
-							idx = vr.Indexes[i]
-						}
-						r.outf("[%d]=%q", idx, v)
-					}
-					r.out(")\n")
-				case expand.Associative:
-					r.outf("declare -%s %s=(", flags, name)
-					first := true
-					for k, v := range vr.Map {
-						if !first {
-							r.out(" ")
-						}
-						r.outf("[%s]=%q", k, v)
-						first = false
-					}
-					r.out(")\n")
-				default:
-					r.outf("declare -%s %s=%q\n", flags, name, vr.Str)
-				}
-				continue
-			}
-			vr := r.lookupVar(name)
-			if as.Naked {
-				if valType == "-A" {
-					vr.Kind = expand.Associative
-				} else {
-					vr.Kind = expand.KeepValue
-				}
-			} else {
-				name, vr = r.assignVal(name, vr, as, valType)
-			}
-			if global {
-				vr.Local = false
-			} else if local {
-				vr.Local = true
-			}
-			for _, mode := range modes {
-				switch mode {
-				case "-x":
-					vr.Exported = true
-				case "-r":
-					vr.ReadOnly = true
-				}
-			}
-			r.setVar(name, vr)
-		}
+		r.declare(cm)
 	case *syntax.TimeClause:
+		if r.timeHandler != nil {
+			timed, stop := r.timeHandler(r.handlerCtx(ctx, handlerKindCall, cm.Pos()), cm.PosixFormat)
+			old := r.ectx
+			r.ectx = timed
+			if cm.Stmt != nil {
+				r.stmt(timed, cm.Stmt)
+			}
+			r.ectx = old
+			stop(r.handlerCtx(ctx, handlerKindCall, cm.Pos()))
+			break
+		}
 		start := time.Now()
 		if cm.Stmt != nil {
 			r.stmt(ctx, cm.Stmt)
@@ -918,7 +968,11 @@ func (r *Runner) letArgString(printer *syntax.Printer, expr syntax.ArithmExpr) s
 }
 
 func (r *Runner) match(pat, name string) bool {
-	matcher, err := internal.ExtendedPatternMatcher(pat, pattern.EntireString|pattern.ExtendedOperators)
+	mode := pattern.EntireString | pattern.ExtendedOperators
+	if r.opts[optNoCaseMatch] {
+		mode |= pattern.NoGlobCase
+	}
+	matcher, err := internal.ExtendedPatternMatcher(pat, mode)
 	if err != nil {
 		// A malformed pattern simply does not match, like in bash.
 		// Any other error, such as an unsupported extended pattern, is reported.
@@ -1034,36 +1088,36 @@ func (r *Runner) hdocString(rd *syntax.Redirect) string {
 func (r *Runner) redir(ctx context.Context, rd *syntax.Redirect) (io.Closer, error) {
 	// Note that Hdoc is nil for an empty here-document.
 	if rd.Op == syntax.Hdoc || rd.Op == syntax.DashHdoc {
+		n := 0
+		if rd.N != nil {
+			var err error
+			if n, err = r.redirected(rd); err != nil {
+				return nil, err
+			}
+		}
 		pr, err := r.hdocReader(rd)
 		if err != nil {
 			return nil, err
 		}
-		r.stdin = pr
-		return pr, nil
+		return pr, r.setFile(n, pr)
 	}
 
-	orig := &r.stdout
-	if rd.N != nil {
-		switch rd.N.Value {
-		case "0":
-			// Note that the input redirects below always use stdin (0)
-			// because we don't support anything else right now.
-		case "1":
-			// The default for the output redirects below.
-		case "2":
-			orig = &r.stderr
-		default:
-			return nil, fmt.Errorf("unsupported redirect fd: %v", rd.N.Value)
-		}
+	n, err := r.redirected(rd)
+	if err != nil {
+		return nil, err
 	}
 	arg := r.literal(rd.Word)
-	switch rd.Op {
+	op := rd.Op
+	if op == syntax.DplOut && rd.N == nil && !isDescriptor(arg) {
+		op = syntax.RdrAll // >&file is &>file
+	}
+	mode := 0
+	switch op {
 	case syntax.WordHdoc:
 		pr, pw, err := newPipe()
 		if err != nil {
 			return nil, err
 		}
-		r.stdin = pr
 		// We write to the pipe in a new goroutine,
 		// as pipe writes may block once the buffer gets full.
 		go func() {
@@ -1071,60 +1125,190 @@ func (r *Runner) redir(ctx context.Context, rd *syntax.Redirect) (io.Closer, err
 			io.WriteString(pw, "\n")
 			pw.Close()
 		}()
-		return pr, nil
-	case syntax.DplOut:
-		switch arg {
-		case "1":
-			*orig = r.stdout
-		case "2":
-			*orig = r.stderr
-		case "-":
-			*orig = io.Discard // closing the output writer
-		default:
-			return nil, fmt.Errorf("unhandled %v arg: %q", rd.Op, arg)
+		return pr, r.setFile(n, pr)
+	case syntax.DplOut, syntax.DplIn:
+		if arg == "-" {
+			return nil, r.setFile(n, nil)
+		}
+		from, move := strings.CutSuffix(arg, "-")
+		at, err := strconv.Atoi(from)
+		if err != nil {
+			return nil, fmt.Errorf("%s: ambiguous redirect", arg)
+		}
+		file := r.file(at)
+		if file == nil {
+			return nil, fmt.Errorf("%s: Bad file descriptor", from)
+		}
+		if err := r.setFile(n, file); err != nil {
+			return nil, err
+		}
+		if move && at != n {
+			return nil, r.setFile(at, nil)
 		}
 		return nil, nil
-	case syntax.RdrIn, syntax.RdrOut, syntax.AppOut,
-		syntax.RdrAll, syntax.AppAll:
-		// done further below
-	case syntax.DplIn:
-		switch arg {
-		case "-":
-			r.stdin = nil // closing the input file
-		default:
-			return nil, fmt.Errorf("unhandled %v arg: %q", rd.Op, arg)
-		}
-		return nil, nil
+	case syntax.RdrIn:
+		mode = os.O_RDONLY
+	case syntax.RdrInOut:
+		mode = os.O_RDWR | os.O_CREATE
+	case syntax.AppOut, syntax.AppAll, syntax.AppClob:
+		mode = os.O_WRONLY | os.O_CREATE | os.O_APPEND
+	case syntax.RdrOut, syntax.RdrAll, syntax.RdrClob:
+		mode = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
 	default:
 		return nil, fmt.Errorf("unhandled redirect op: %v", rd.Op)
 	}
-	mode := os.O_RDONLY
-	switch rd.Op {
-	case syntax.AppOut, syntax.AppAll:
-		mode = os.O_WRONLY | os.O_CREATE | os.O_APPEND
-	case syntax.RdrOut, syntax.RdrAll:
-		mode = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	}
-	f, err := r.open(ctx, arg, mode, 0o644, false)
-	if err != nil {
-		return nil, err
-	}
-	switch rd.Op {
-	case syntax.RdrIn:
-		stdin, err := newStdinFile(f)
+	var f any
+	var closer io.Closer
+	if at, ok := deviceDescriptor(arg); ok {
+		if f = r.file(at); f == nil {
+			return nil, fmt.Errorf("%s: No such device or address", arg)
+		}
+	} else {
+		if r.opts[optNoClobber] && (op == syntax.RdrOut || op == syntax.RdrAll) {
+			if info, err := r.stat(ctx, arg); err == nil && info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%s: cannot overwrite existing file", arg)
+			}
+		}
+		opened, err := r.open(ctx, arg, mode, 0o666, false)
 		if err != nil {
 			return nil, err
 		}
-		r.stdin = stdin
-	case syntax.RdrOut, syntax.AppOut:
-		*orig = f
-	case syntax.RdrAll, syntax.AppAll:
-		r.stdout = f
-		r.stderr = f
-	default:
-		return nil, fmt.Errorf("unhandled redirect op: %v", rd.Op)
+		f, closer = opened, opened
 	}
-	return f, nil
+	if op == syntax.RdrAll || op == syntax.AppAll {
+		if err := r.setFile(1, f); err != nil {
+			return closer, err
+		}
+		return closer, r.setFile(2, f)
+	}
+	return closer, r.setFile(n, f)
+}
+
+// redirected is the descriptor a redirect changes: the one it names, 0 for one that reads and 1 for one that writes; {name}> takes the first
+// free one from 10 on and puts its number in the variable.
+func (r *Runner) redirected(rd *syntax.Redirect) (int, error) {
+	if rd.N == nil {
+		switch rd.Op {
+		case syntax.RdrIn, syntax.RdrInOut, syntax.DplIn, syntax.WordHdoc:
+			return 0, nil
+		}
+		return 1, nil
+	}
+	if name, ok := strings.CutPrefix(rd.N.Value, "{"); ok {
+		name = strings.TrimSuffix(name, "}")
+		if rd.Word.Lit() == "-" {
+			n, err := strconv.Atoi(r.envGet(name))
+			if err != nil {
+				return 0, fmt.Errorf("%s: ambiguous redirect", name)
+			}
+			return n, nil
+		}
+		n := 10
+		for r.files[n] != nil {
+			n++
+		}
+		r.setVarString(name, strconv.Itoa(n))
+		return n, nil
+	}
+	n, err := strconv.Atoi(rd.N.Value)
+	if err != nil {
+		return 0, fmt.Errorf("%s: Bad file descriptor", rd.N.Value)
+	}
+	return n, nil
+}
+
+// isDescriptor says whether the word after >& names a descriptor, one to move, or - to close.
+func isDescriptor(arg string) bool {
+	_, err := strconv.Atoi(strings.TrimSuffix(arg, "-"))
+	return arg == "-" || err == nil
+}
+
+// deviceDescriptor is the descriptor of the shell a path under /dev stands for, which another process could not open by it.
+func deviceDescriptor(path string) (int, bool) {
+	switch path {
+	case "/dev/stdin":
+		return 0, true
+	case "/dev/stdout":
+		return 1, true
+	case "/dev/stderr":
+		return 2, true
+	}
+	for _, prefix := range []string{"/dev/fd/", "/proc/self/fd/"} {
+		if rest, ok := strings.CutPrefix(path, prefix); ok {
+			n, err := strconv.Atoi(rest)
+			return n, err == nil && n >= 0
+		}
+	}
+	return 0, false
+}
+
+// file is what descriptor n of the shell is, nil when it is closed.
+func (r *Runner) file(n int) any {
+	switch n {
+	case 0:
+		if r.stdin == nil {
+			return nil
+		}
+		return r.stdin
+	case 1:
+		return r.stdout
+	case 2:
+		return r.stderr
+	}
+	return r.files[n]
+}
+
+// setFile makes descriptor n of the shell f, a file or a writer, or closes it for nil.
+func (r *Runner) setFile(n int, f any) error {
+	switch n {
+	case 0:
+		if f == nil {
+			r.stdin = nil
+			return nil
+		}
+		reader, ok := f.(io.Reader)
+		if !ok {
+			return fmt.Errorf("%d: Bad file descriptor", n)
+		}
+		stdin, err := newStdinFile(reader)
+		if err != nil {
+			return err
+		}
+		r.stdin = stdin
+		return nil
+	case 1, 2:
+		w, ok := f.(io.Writer)
+		if f == nil {
+			w, ok = io.Discard, true
+		}
+		if !ok {
+			return fmt.Errorf("%d: Bad file descriptor", n)
+		}
+		if n == 1 {
+			r.stdout = w
+		} else {
+			r.stderr = w
+		}
+		return nil
+	}
+	files := maps.Clone(r.files)
+	if files == nil {
+		files = map[int]any{}
+	}
+	if f == nil {
+		delete(files, n)
+	} else {
+		files[n] = f
+	}
+	r.files = files
+	return nil
+}
+
+// keepStatus makes a loop's exit status its last body's, unless the shell is on its way out.
+func (r *Runner) keepStatus(last exitStatus) {
+	if !r.exit.exiting && !r.exit.returning && !r.exit.fatalExit {
+		r.exit.code, r.exit.err = last.code, last.err
+	}
 }
 
 func (r *Runner) loopStmtsBroken(ctx context.Context, stmts []*syntax.Stmt) bool {
@@ -1165,6 +1349,16 @@ func (r *Runner) call(ctx context.Context, pos syntax.Pos, args []string) {
 		r.Params = args[1:]
 		oldInFunc := r.inFunc
 		r.inFunc = true
+		source := "environment"
+		if len(r.frames) > 0 {
+			source = r.frames[len(r.frames)-1].source
+		}
+		r.frames = append(r.frames, frame{name, source, pos.Line()})
+		// A function does not inherit the ERR trap, unless set -E.
+		oldErr := r.callbackErr
+		if !r.opts[optErrTrace] {
+			r.callbackErr = ""
+		}
 
 		// Functions run in a nested scope.
 		// Note that [Runner.exec] below does something similar.
@@ -1177,6 +1371,10 @@ func (r *Runner) call(ctx context.Context, pos syntax.Pos, args []string) {
 
 		r.Params = oldParams
 		r.inFunc = oldInFunc
+		r.frames = r.frames[:len(r.frames)-1]
+		if r.callbackErr == "" {
+			r.callbackErr = oldErr
+		}
 		r.exit.returning = false
 		return
 	}
@@ -1205,7 +1403,22 @@ func (r *Runner) open(ctx context.Context, path string, flags int, mode os.FileM
 		return os.OpenFile(path, flags, mode)
 	}
 
+	if at, ok := deviceDescriptor(path); ok {
+		if file := r.file(at); file != nil {
+			return shared{file}, nil
+		}
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+	}
+	// The process's own mask applies to every file it creates, so one the shell made wider is given back after.
+	created := false
+	if r.umask >= 0 && flags&os.O_CREATE != 0 {
+		_, err := r.lstat(ctx, path)
+		created = err != nil
+	}
 	f, err := r.openHandler(r.handlerCtx(ctx, handlerKindOpen, todoPos), path, flags, mode)
+	if file, ok := f.(*os.File); ok && err == nil && created {
+		file.Chmod(mode &^ os.FileMode(r.umask))
+	}
 	// TODO: support wrapped PathError returned from openHandler.
 	switch err.(type) {
 	case nil:
@@ -1219,6 +1432,25 @@ func (r *Runner) open(ctx context.Context, path string, flags int, mode os.FileM
 	}
 	return nil, err
 }
+
+// shared is a descriptor of the shell opened by its path under /dev, which closing leaves open.
+type shared struct{ file any }
+
+func (s shared) Read(p []byte) (int, error) {
+	if reader, ok := s.file.(io.Reader); ok {
+		return reader.Read(p)
+	}
+	return 0, os.ErrInvalid
+}
+
+func (s shared) Write(p []byte) (int, error) {
+	if writer, ok := s.file.(io.Writer); ok {
+		return writer.Write(p)
+	}
+	return 0, os.ErrInvalid
+}
+
+func (s shared) Close() error { return nil }
 
 func (r *Runner) stat(ctx context.Context, name string) (fs.FileInfo, error) {
 	path := absPath(r.Dir, name)

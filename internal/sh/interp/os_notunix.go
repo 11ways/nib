@@ -8,6 +8,7 @@ package interp
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -58,3 +59,7 @@ func isETXTBSY(err error) bool { return false }
 
 func (waitStatus) Signaled() bool { return false }
 func (waitStatus) Signal() int    { return 0 }
+
+func openFIFO(string, bool) (*os.File, error) { return nil, fmt.Errorf("unsupported") }
+
+func readable(*os.File) bool { return true }

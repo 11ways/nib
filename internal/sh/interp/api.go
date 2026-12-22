@@ -11,6 +11,7 @@
 package interp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -103,6 +104,41 @@ type Runner struct {
 	stdin  stdinFile // e.g. the read end of a pipe
 	stdout io.Writer
 	stderr io.Writer
+	// files are the descriptors past 2, each a [stdinFile] or an [io.Writer]; a change replaces the map, as subshells and statements share it.
+	files map[int]any
+
+	// umask is the file mode creation mask the shell set, -1 while it has the process's.
+	umask int
+
+	// subshellEnd are the words of the command run as each subshell's statements end, for what a shell does as it exits; none run when empty.
+	subshellEnd []string
+	// timeHandler runs around the statement of a time command; see [TimeHandler].
+	timeHandler TimeHandlerFunc
+	// funcSource and traceName are how functions and command names read as written; see [FuncSource] and [TraceName].
+	funcSource func(*syntax.Stmt) *syntax.Stmt
+	traceName  func(string) string
+
+	// pipeStatus is PIPESTATUS, the exit statuses of the last pipeline's stages.
+	pipeStatus []int
+	// frames are the functions being called and the files being sourced, the innermost last.
+	frames []frame
+	// started is when SECONDS was 0, and depth how many subshells deep the shell is.
+	started time.Time
+	depth   int
+	// procs are the >(...) processes started that nothing waited for yet.
+	procs []*procSubst
+	// outerStdout and outerStderr are the statement's output before its redirects, nil while those are made.
+	outerStdout, outerStderr io.Writer
+	// kept are the files exec and {name}> opened for the rest of the shell.
+	kept []io.Closer
+	// exported are the functions export -f gave to the programs the shell starts.
+	exported map[string]bool
+	// readOnlyExit is set when an assignment met a read-only variable, which ends the shell when it is a statement of its own.
+	readOnlyExit bool
+	// inArithmetic is set inside (( )) and its like, where an arithmetic error fails the command and no more.
+	inArithmetic bool
+	// testFailed is set when an operand of test is no number.
+	testFailed bool
 
 	ecfg *expand.Config
 	ectx context.Context // just so that Runner.Subshell can use it again
@@ -275,8 +311,11 @@ func New(opts ...RunnerOption) (*Runner, error) {
 		readDirHandler: DefaultReadDirHandler2(),
 		statHandler:    DefaultStatHandler(),
 		accessHandler:  DefaultAccessHandler(),
+		umask:          -1,
 	}
 	r.dirStack = r.dirBootstrap[:0]
+	r.opts[optBraceExpand], r.opts[optHashAll] = true, true
+	*r.posixOptByName("interactive-comments") = true
 	// turn "on" the default Bash options
 	for i, opt := range bashOptsTable {
 		r.opts[len(posixOptsTable)+i] = opt.defaultState
@@ -614,6 +653,52 @@ func AccessHandler(f AccessHandlerFunc) RunnerOption {
 // On js/wasm, where there are no subprocesses nor OS pipes, any reader is used
 // directly, and read deadlines are not supported: cancelling the runner's
 // context cannot stop a blocked standard input read.
+// Umask is the mask the shell creates files with instead of the process's own.
+func Umask(mask int) RunnerOption {
+	return func(r *Runner) error {
+		r.umask = mask
+		return nil
+	}
+}
+
+// SubshellEnd sets the words of a command each subshell, $(...) and <(...) runs after its last statement, unless it exited before, with $?
+// that statement's status.
+func SubshellEnd(words ...string) RunnerOption {
+	return func(r *Runner) error {
+		r.subshellEnd = words
+		return nil
+	}
+}
+
+// TimeHandlerFunc is called as a time command begins, and returns the context its statement runs in and what to call once it ended; posix is
+// for time -p.
+type TimeHandlerFunc func(ctx context.Context, posix bool) (context.Context, func(ctx context.Context))
+
+// TimeHandler sets what measures and prints the times of a time command, in place of the elapsed time alone.
+func TimeHandler(f TimeHandlerFunc) RunnerOption {
+	return func(r *Runner) error {
+		r.timeHandler = f
+		return nil
+	}
+}
+
+// FuncSource sets how a function's body prints, for a syntax tree that was changed after it was parsed: f gives the body as it was written, or
+// nil for one it does not know.
+func FuncSource(f func(body *syntax.Stmt) *syntax.Stmt) RunnerOption {
+	return func(r *Runner) error {
+		r.funcSource = f
+		return nil
+	}
+}
+
+// TraceName sets how set -x names a command, "" for one it leaves out.
+func TraceName(f func(name string) string) RunnerOption {
+	return func(r *Runner) error {
+		r.traceName = f
+		return nil
+	}
+}
+
 func StdIO(in io.Reader, out, err io.Writer) RunnerOption {
 	return func(r *Runner) error {
 		stdin, _err := newStdinFile(in)
@@ -646,13 +731,15 @@ func (r *Runner) posixOptByName(name string) *bool {
 // as held by the "$-" special parameter.
 func (r *Runner) posixOptFlags() string {
 	// Note that some options, such as pipefail, have no one-character flag.
-	flags := make([]byte, 0, len(posixOptsTable))
+	flags := make([]byte, 0, len(posixOptsTable)+1)
 	for i, opt := range &posixOptsTable {
 		if opt.flag != ' ' && r.opts[i] {
 			flags = append(flags, opt.flag)
 		}
 	}
-	slices.Sort(flags) // posixOptsTable is sorted by name rather than by flag
+	// As Bash orders them: small letters before capitals.
+	slices.SortFunc(flags, func(a, b byte) int { return cmp.Compare(a^0x20, b^0x20) })
+	flags = append(flags, 'c') // the command line came as bash -c's does
 	return string(flags)
 }
 
@@ -690,7 +777,7 @@ type bashOpt struct {
 }
 
 var posixOptsTable = [...]posixOpt{
-	// sorted alphabetically by name
+	// the first ones, up to hashall, in the order of the constants below
 	{'a', "allexport"},
 	{'e', "errexit"},
 	{'n', "noexec"},
@@ -698,6 +785,27 @@ var posixOptsTable = [...]posixOpt{
 	{'u', "nounset"},
 	{'x', "xtrace"},
 	{' ', "pipefail"},
+	{'C', "noclobber"},
+	{'E', "errtrace"},
+	// Kept as set, and without effect here: what they change does not come up in a shell that runs no one's keyboard.
+	{'T', "functrace"},
+	{'B', "braceexpand"},
+	{'h', "hashall"},
+	{'H', "histexpand"},
+	{'P', "physical"},
+	{'b', "notify"},
+	{'k', "keyword"},
+	{'m', "monitor"},
+	{'p', "privileged"},
+	{'t', "onecmd"},
+	{'v', "verbose"},
+	{' ', "history"},
+	{' ', "ignoreeof"},
+	{' ', "interactive-comments"},
+	{' ', "nolog"},
+	{' ', "posix"},
+	{' ', "emacs"},
+	{' ', "vi"},
 }
 
 var bashOptsTable = [...]bashOpt{
@@ -732,6 +840,10 @@ var bashOptsTable = [...]bashOpt{
 		defaultState: false,
 		supported:    true,
 	},
+	{name: "failglob", supported: true},
+	{name: "nocasematch", supported: true},
+	{name: "inherit_errexit", supported: true},
+	{name: "lastpipe", defaultState: true, supported: true},
 	// unsupported options, sorted alphabetically by name
 	{name: "assoc_expand_once"},
 	{name: "autocd"},
@@ -766,7 +878,6 @@ var bashOptsTable = [...]bashOpt{
 		name:         "extquote",
 		defaultState: true,
 	},
-	{name: "failglob"},
 	{
 		name:         "force_fignore",
 		defaultState: true,
@@ -782,21 +893,15 @@ var bashOptsTable = [...]bashOpt{
 	},
 	{name: "huponexit"},
 	{
-		name:         "inherit_errexit",
-		defaultState: true,
-	},
-	{
 		name:         "interactive_comments",
 		defaultState: true,
 	},
-	{name: "lastpipe"},
 	{name: "lithist"},
 	{name: "localvar_inherit"},
 	{name: "localvar_unset"},
 	{name: "login_shell"},
 	{name: "mailwarn"},
 	{name: "no_empty_cmd_completion"},
-	{name: "nocasematch"},
 	{
 		name:         "progcomp",
 		defaultState: true,
@@ -827,15 +932,24 @@ const (
 	optNoUnset
 	optXTrace
 	optPipeFail
+	optNoClobber
+	optErrTrace
+	optFuncTrace
+	optBraceExpand
+	optHashAll
+)
 
-	// These correspond to indexes (offset by the above seven items) of
-	// supported options in [bashOptsTable]
-	optDotGlob
+// These correspond to indexes, after the shell options, of supported options in [bashOptsTable].
+const (
+	optDotGlob = len(posixOptsTable) + iota
 	optExpandAliases
 	optExtGlob
 	optGlobStar
 	optNoCaseGlob
 	optNullGlob
+	optFailGlob
+	optNoCaseMatch
+	optInheritErrExit
 )
 
 // Reset returns a runner to its initial state, right before the first call to
@@ -887,6 +1001,12 @@ func (r *Runner) Reset() {
 		readDirHandler: r.readDirHandler,
 		statHandler:    r.statHandler,
 		accessHandler:  r.accessHandler,
+		umask:          r.umask,
+		subshellEnd:    r.subshellEnd,
+		timeHandler:    r.timeHandler,
+		funcSource:     r.funcSource,
+		traceName:      r.traceName,
+		started:        time.Now(),
 
 		// These can be set by functions like [Dir] or [Params], but
 		// builtins can overwrite them; reset the fields to whatever the
@@ -1020,6 +1140,8 @@ func (r *Runner) Run(ctx context.Context, node syntax.Node) error {
 	if _, ok := node.(*syntax.File); ok || r.exit.exiting {
 		r.trapCallback(ctx, r.callbackExit, "exit")
 	}
+	r.closeKept()
+	r.waitProcs(ctx)
 	maps.Insert(r.Vars, r.writeEnv.Each)
 	// Return the first of: a fatal error, a non-fatal handler error, or the exit code.
 	if err := r.exit.err; err != nil {
@@ -1088,7 +1210,25 @@ func (r *Runner) subshell(background bool) *Runner {
 		exit:           r.exit,
 		lastExit:       r.lastExit,
 
-		origStdout: r.origStdout, // used for process substitutions
+		origStdout: r.origStdout,
+
+		files:       r.files,
+		umask:       r.umask,
+		subshellEnd: r.subshellEnd,
+		timeHandler: r.timeHandler,
+		funcSource:  r.funcSource,
+		traceName:   r.traceName,
+		pipeStatus:  r.pipeStatus,
+		frames:      slices.Clone(r.frames),
+		started:     r.started,
+		depth:       r.depth + 1,
+		exported:    maps.Clone(r.exported),
+		inFunc:      r.inFunc,
+		inSource:    r.inSource,
+		inLoop:      r.inLoop,
+	}
+	if r.opts[optErrTrace] {
+		r2.callbackErr = r.callbackErr
 	}
 	r2.writeEnv = newOverlayEnviron(r.writeEnv, background)
 	// Funcs are copied, since they might be modified.

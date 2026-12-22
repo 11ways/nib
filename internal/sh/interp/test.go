@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"golang.org/x/term"
 
@@ -45,6 +47,26 @@ func (r *Runner) bashTest(ctx context.Context, expr syntax.TestExpr, classic boo
 			}
 			return ""
 		}
+		if x.Op == syntax.TsReMatch {
+			if r.matches(r.literal(x.X.(*syntax.Word)), x.Y.(*syntax.Word)) {
+				return "1"
+			}
+			return ""
+		}
+		// && and ||, like -a and -o, stop at the first operand that decides them.
+		if x.Op == syntax.AndTest && r.bashTest(ctx, x.X, classic) == "" || x.Op == syntax.OrTest && r.bashTest(ctx, x.X, classic) != "" {
+			return map[bool]string{true: "1"}[x.Op == syntax.OrTest]
+		}
+		if x.Op == syntax.AndTest || x.Op == syntax.OrTest {
+			return r.bashTest(ctx, x.Y, classic)
+		}
+		if number, ok := numberTests[x.Op]; ok {
+			a, b, ok := r.testNumbers(r.bashTest(ctx, x.X, classic), r.bashTest(ctx, x.Y, classic), classic)
+			if ok && number(a, b) {
+				return "1"
+			}
+			return ""
+		}
 		if r.binTest(ctx, x.Op, r.bashTest(ctx, x.X, classic), r.bashTest(ctx, x.Y, classic)) {
 			return "1"
 		}
@@ -58,25 +80,72 @@ func (r *Runner) bashTest(ctx context.Context, expr syntax.TestExpr, classic boo
 	return ""
 }
 
+// numberTests are the operators that compare numbers.
+var numberTests = map[syntax.BinTestOperator]func(a, b int) bool{
+	syntax.TsEql: func(a, b int) bool { return a == b },
+	syntax.TsNeq: func(a, b int) bool { return a != b },
+	syntax.TsLeq: func(a, b int) bool { return a <= b },
+	syntax.TsGeq: func(a, b int) bool { return a >= b },
+	syntax.TsLss: func(a, b int) bool { return a < b },
+	syntax.TsGtr: func(a, b int) bool { return a > b },
+}
+
+// testNumbers are the operands of a comparison of numbers: expressions inside [[ ]], and nothing but numbers for test.
+func (r *Runner) testNumbers(x, y string, classic bool) (a, b int, ok bool) {
+	for i, text := range []string{x, y} {
+		n, err := 0, error(nil)
+		if classic {
+			var parsed int64
+			parsed, err = strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+			if n = int(parsed); err != nil {
+				r.errf("test: %s: integer expression expected\n", text)
+				r.testFailed = true
+				return 0, 0, false
+			}
+		} else {
+			old := r.inArithmetic
+			r.inArithmetic = true
+			n, err = expand.ArithmString(r.ecfg, text)
+			r.expandErr(err)
+			r.inArithmetic = old
+			if err != nil {
+				return 0, 0, false
+			}
+		}
+		if i == 0 {
+			a = n
+		} else {
+			b = n
+		}
+	}
+	return a, b, true
+}
+
+// matches is [[ str =~ word ]]: an extended regular expression in which quoted characters stand for themselves, leftmost and longest as
+// POSIX has it, whose groups BASH_REMATCH gets.
+func (r *Runner) matches(str string, word *syntax.Word) bool {
+	expr, err := expand.Regexp(r.ecfg, word)
+	r.expandErr(err)
+	if r.opts[optNoCaseMatch] {
+		expr = "(?i)" + expr
+	}
+	re, err := regexp.Compile("(?s)" + expr)
+	if err != nil {
+		r.errf("[[: invalid regular expression `%s'\n", expr)
+		r.exit.code = 2
+		return false
+	}
+	re.Longest()
+	groups := re.FindStringSubmatch(str)
+	if groups == nil {
+		groups = []string{}
+	}
+	r.setVar("BASH_REMATCH", expand.Variable{Set: true, Kind: expand.Indexed, List: groups})
+	return len(groups) > 0
+}
+
 func (r *Runner) binTest(ctx context.Context, op syntax.BinTestOperator, x, y string) bool {
 	switch op {
-	case syntax.TsReMatch:
-		re, err := regexp.Compile(y)
-		if err != nil {
-			r.exit.code = 2
-			return false
-		}
-		m := re.FindStringSubmatch(x)
-		if m == nil {
-			return false
-		}
-		vr := expand.Variable{
-			Set:  true,
-			Kind: expand.Indexed,
-			List: m,
-		}
-		r.setVar("BASH_REMATCH", vr)
-		return true
 	case syntax.TsNewer, syntax.TsOlder:
 		info1, err1 := r.stat(ctx, x)
 		info2, err2 := r.stat(ctx, y)
@@ -100,22 +169,6 @@ func (r *Runner) binTest(ctx context.Context, op syntax.BinTestOperator, x, y st
 			return false
 		}
 		return os.SameFile(info1, info2)
-	case syntax.TsEql:
-		return atoi(x) == atoi(y)
-	case syntax.TsNeq:
-		return atoi(x) != atoi(y)
-	case syntax.TsLeq:
-		return atoi(x) <= atoi(y)
-	case syntax.TsGeq:
-		return atoi(x) >= atoi(y)
-	case syntax.TsLss:
-		return atoi(x) < atoi(y)
-	case syntax.TsGtr:
-		return atoi(x) > atoi(y)
-	case syntax.AndTest:
-		return x != "" && y != ""
-	case syntax.OrTest:
-		return x != "" || y != ""
 	case syntax.TsBefore:
 		return x < y
 	case syntax.TsAfter:
@@ -177,15 +230,7 @@ func (r *Runner) unTest(ctx context.Context, op syntax.UnTestOperator, x string)
 		return err == nil && info.Size() > 0
 	case syntax.TsFdTerm:
 		fd := atoi(x)
-		var f any
-		switch fd {
-		case 0:
-			f = r.stdin
-		case 1:
-			f = r.stdout
-		case 2:
-			f = r.stderr
-		}
+		f := r.file(int(fd))
 		if f, ok := f.(interface{ Fd() uintptr }); ok {
 			// Support [os.File.Fd] methods such as the one on [*os.File].
 			return term.IsTerminal(int(f.Fd()))
@@ -203,7 +248,20 @@ func (r *Runner) unTest(ctx context.Context, op syntax.UnTestOperator, x string)
 		}
 		return false
 	case syntax.TsVarSet:
-		return r.lookupVar(x).IsSet()
+		if name, sub, ok := cutElemSubscript(x); ok {
+			vr := r.lookupVar(name)
+			if sub == "@" || sub == "*" {
+				return len(vr.List)+len(vr.Map) > 0 || vr.Kind == expand.String
+			}
+			index, err := syntax.NewParser().Arithmetic(strings.NewReader(sub))
+			if err != nil {
+				return false
+			}
+			set, err := expand.IsElement(r.ecfg, vr, index)
+			r.expandErr(err)
+			return set
+		}
+		return syntax.ValidName(x) && r.lookupVar(x).IsSet()
 	case syntax.TsRefVar:
 		return r.lookupVar(x).Kind == expand.NameRef
 	case syntax.TsNot:

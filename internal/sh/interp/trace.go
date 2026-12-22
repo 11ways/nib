@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/11ways/nib/internal/sh/expand"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -16,6 +17,9 @@ type tracer struct {
 	printer   *syntax.Printer
 	output    io.Writer
 	needsPlus bool
+	name      func(string) string
+	// hidden is set for a command the trace leaves out, whose line is not printed.
+	hidden bool
 }
 
 func (r *Runner) tracer() *tracer {
@@ -27,6 +31,7 @@ func (r *Runner) tracer() *tracer {
 		printer:   syntax.NewPrinter(),
 		output:    r.stderr,
 		needsPlus: true,
+		name:      r.traceName,
 	}
 }
 
@@ -84,6 +89,10 @@ func (t *tracer) newLineFlush() {
 		return
 	}
 
+	if t.hidden {
+		t.hidden = false
+		return
+	}
 	t.buf.WriteString("\n")
 	t.flush()
 	// reset state
@@ -107,13 +116,19 @@ func (t *tracer) call(cmd string, args ...string) {
 		return
 	}
 
-	s := strings.Join(args, " ")
-	if strings.TrimSpace(s) == "" {
-		// fields may be empty for function () {} declarations
-		t.string(cmd)
-	} else if IsBuiltin(cmd) {
-		t.stringf("%s %s", cmd, quoteBash(s))
-	} else {
-		t.stringf("%s %s", cmd, s)
+	if t.name != nil {
+		if cmd = t.name(cmd); cmd == "" {
+			t.hidden = true
+			return
+		}
 	}
+	words := make([]string, 0, len(args)+1)
+	for _, word := range append([]string{cmd}, args...) {
+		// Bash quotes a word that needs it, each on its own.
+		if word == "" || strings.ContainsAny(word, " \t\n'\"\\|&;()<>*?[]!$`{}~#") {
+			word = expand.QuoteReusable(word)
+		}
+		words = append(words, word)
+	}
+	t.string(strings.Join(words, " "))
 }

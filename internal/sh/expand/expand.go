@@ -85,6 +85,10 @@ type Config struct {
 	// as errors.
 	NoUnset bool
 
+	// FailGlob corresponds to the shell option which makes a globbing pattern
+	// that matches nothing an error.
+	FailGlob bool
+
 	// ExtGlob corresponds to the shell option which allows using extended
 	// pattern matching features when performing pathname expansion (globbing).
 	ExtGlob bool
@@ -97,7 +101,21 @@ type Config struct {
 	// A pointer to a parameter expansion node, if we're inside one.
 	// Necessary for ${LINENO}.
 	curParam *syntax.ParamExp
+
+	// quoted is the quoting around the parameter expansion being expanded, which its words follow.
+	quoted quoteLevel
+
+	// assigning is set while the value of an assignment is expanded.
+	assigning bool
+
+	// arithDepth is how many expressions deep the evaluation of variables' values is.
+	arithDepth int
 }
+
+// NoMatchError is a globbing pattern that matched nothing while [Config.FailGlob] is set.
+type NoMatchError struct{ Pattern string }
+
+func (e NoMatchError) Error() string { return "no match: " + e.Pattern }
 
 // UnexpectedCommandError is returned if a command substitution is encountered
 // when [Config.CmdSubst] is nil.
@@ -194,6 +212,15 @@ func Literal(cfg *Config, word *syntax.Word) (string, error) {
 	return cfg.fieldJoin(field), nil
 }
 
+// Assigned is [Literal] for the value of an assignment, where a ~ after a colon expands as one at the start does.
+func Assigned(cfg *Config, word *syntax.Word) (string, error) {
+	cfg = prepareConfig(cfg)
+	old := cfg.assigning
+	cfg.assigning = true
+	defer func() { cfg.assigning = old }()
+	return Literal(cfg, word)
+}
+
 // Document expands a single shell word as if it were a here-document body.
 // It is similar to [Literal], but without brace expansion, tilde expansion, and
 // globbing.
@@ -236,6 +263,58 @@ func Pattern(cfg *Config, word *syntax.Word) (string, error) {
 		}
 	}
 	return sb.String(), nil
+}
+
+// Regexp expands a word as the extended regular expression of [[ x =~ word ]], in Go's syntax, where what was quoted stands for itself.
+func Regexp(cfg *Config, word *syntax.Word) (string, error) {
+	cfg = prepareConfig(cfg)
+	field, err := cfg.wordField(word.Parts, quoteNone)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	class := false
+	for _, part := range field {
+		if part.quote > quoteNone {
+			b.WriteString(regexp.QuoteMeta(part.val))
+			continue
+		}
+		// Inside a bracket expression a backslash is itself, and a [ that begins no class is too.
+		for i := 0; i < len(part.val); i++ {
+			c := part.val[i]
+			switch {
+			case !class && c == '\\' && i+1 < len(part.val):
+				b.WriteString(part.val[i : i+2])
+				i++
+			case !class && c == '[':
+				class = true
+				b.WriteByte(c)
+				if i+1 < len(part.val) && part.val[i+1] == '^' {
+					i++
+					b.WriteByte('^')
+				}
+				if i+1 < len(part.val) && part.val[i+1] == ']' {
+					i++
+					b.WriteString(`\]`)
+				}
+			case class && c == '[' && i+1 < len(part.val) && part.val[i+1] == ':':
+				end := strings.Index(part.val[i:], ":]")
+				if end < 0 {
+					b.WriteString(`\[`)
+					continue
+				}
+				b.WriteString(part.val[i : i+end+2])
+				i += end + 1
+			case class && (c == '[' || c == '\\'):
+				b.WriteByte('\\')
+				b.WriteByte(c)
+			default:
+				class = class && c != ']'
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String(), nil
 }
 
 // Format expands a format string with a number of arguments, following the
@@ -500,6 +579,9 @@ func FieldsSeq(cfg *Config, words ...*syntax.Word) iter.Seq2[string, error] {
 							}
 						}
 						continue
+					} else if cfg.FailGlob {
+						yield("", NoMatchError{cfg.fieldJoin(field)})
+						return true
 					}
 				}
 				if !yield(cfg.fieldJoin(field), nil) {
@@ -534,6 +616,21 @@ type fieldPart struct {
 	quote quoteLevel
 }
 
+// unescaped is unquoted text as parts, each character after a backslash quoted, so that it isn't treated as a metacharacter; a backslash at
+// the end is kept as it is.
+func unescaped(s string) []fieldPart {
+	var parts []fieldPart
+	for {
+		i := strings.IndexByte(s, '\\')
+		if i < 0 || i == len(s)-1 {
+			return append(parts, fieldPart{val: s})
+		}
+		_, size := utf8.DecodeRuneInString(s[i+1:])
+		parts = append(parts, fieldPart{val: s[:i]}, fieldPart{quote: quoteSingle, val: s[i+1 : i+1+size]})
+		s = s[i+1+size:]
+	}
+}
+
 type quoteLevel uint
 
 const (
@@ -551,10 +648,27 @@ func (cfg *Config) wordField(wps []syntax.WordPart, ql quoteLevel) ([]fieldPart,
 			s := wp.Value
 			if i == 0 && ql == quoteNone {
 				if prefix, rest := cfg.expandUser(s, len(wps) > 1); prefix != "" {
-					// TODO: return two separate fieldParts,
-					// like in wordFields?
-					s = prefix + rest
+					field = append(field, fieldPart{quote: quoteSingle, val: prefix})
+					s = rest
 				}
+			}
+			// In an assignment a ~ after an unquoted colon expands too, as in PATH=~/a:~/b.
+			for cfg.assigning && ql == quoteNone {
+				before, after, found := strings.Cut(s, ":~")
+				if !found {
+					break
+				}
+				prefix, rest := cfg.expandUser("~"+after[:strings.IndexByte(after+":", ':')], i < len(wps)-1 && !strings.Contains(after, ":"))
+				if prefix == "" {
+					break
+				}
+				field = append(field, unescaped(before+":")...)
+				field = append(field, fieldPart{quote: quoteSingle, val: prefix})
+				s = rest + after[strings.IndexByte(after+":", ':'):]
+			}
+			if ql == quoteNone {
+				field = append(field, unescaped(s)...)
+				continue
 			}
 			if (ql == quoteDouble || ql == quoteHeredoc) && strings.Contains(s, "\\") {
 				sb := cfg.strBuilder()
@@ -562,6 +676,12 @@ func (cfg *Config) wordField(wps []syntax.WordPart, ql quoteLevel) ([]fieldPart,
 					b := s[i]
 					if b == '\\' && i+1 < len(s) {
 						switch s[i+1] {
+						case '}':
+							// Unquoted it would end the ${x-word} it is in.
+							if cfg.quoted != quoteNone {
+								i++
+								b = s[i]
+							}
 						case '"':
 							if ql != quoteDouble {
 								break
@@ -576,7 +696,6 @@ func (cfg *Config) wordField(wps []syntax.WordPart, ql quoteLevel) ([]fieldPart,
 				}
 				s = sb.String()
 			}
-			s, _, _ = strings.Cut(s, "\x00") // TODO: why is this needed?
 			field = append(field, fieldPart{val: s})
 		case *syntax.SglQuoted:
 			fp := fieldPart{quote: quoteSingle, val: wp.Value}
@@ -595,7 +714,10 @@ func (cfg *Config) wordField(wps []syntax.WordPart, ql quoteLevel) ([]fieldPart,
 				field = append(field, part)
 			}
 		case *syntax.ParamExp:
+			old := cfg.quoted
+			cfg.quoted = ql
 			val, err := cfg.paramExp(wp)
+			cfg.quoted = old
 			if err != nil {
 				return nil, err
 			}
@@ -654,20 +776,33 @@ func (cfg *Config) wordFields(wps []syntax.WordPart) ([][]fieldPart, error) {
 		fields = append(fields, curField)
 		curField = nil
 	}
+	// afterSpace is set when IFS white space ended the last field, which one more IFS character may follow as part of the same delimiter.
+	afterSpace := false
 	splitAdd := func(val string) {
 		fieldStart := -1
 		for i, r := range val {
-			if cfg.ifsRune(r) {
-				if fieldStart >= 0 { // ending a field
-					curField = append(curField, fieldPart{val: val[fieldStart:i]})
-					fieldStart = -1
-				}
-				flush()
-			} else {
+			if !cfg.ifsRune(r) {
 				if fieldStart < 0 { // starting a new field
 					fieldStart = i
 				}
+				afterSpace = false
+				continue
 			}
+			if fieldStart >= 0 { // ending a field
+				curField = append(curField, fieldPart{val: val[fieldStart:i]})
+				fieldStart = -1
+			}
+			started := len(curField) > 0
+			switch {
+			case cfg.ifsWhitespace(r):
+				afterSpace = afterSpace || started
+			case !started && !afterSpace:
+				// Two delimiters in a row, or one before anything, delimit an empty field.
+				fields = append(fields, []fieldPart{{}})
+			default:
+				afterSpace = false
+			}
+			flush()
 		}
 		if fieldStart >= 0 { // ending a field without IFS
 			curField = append(curField, fieldPart{val: val[fieldStart:]})
@@ -685,21 +820,7 @@ func (cfg *Config) wordFields(wps []syntax.WordPart) ([][]fieldPart, error) {
 				})
 				s = rest
 			}
-			// Escaped characters are quoted, so that they aren't
-			// treated as metacharacters when globbing.
-			for {
-				i := strings.IndexByte(s, '\\')
-				if i < 0 || i == len(s)-1 {
-					break // a trailing backslash is kept as-is
-				}
-				_, size := utf8.DecodeRuneInString(s[i+1:])
-				curField = append(curField,
-					fieldPart{val: s[:i]},
-					fieldPart{quote: quoteSingle, val: s[i+1 : i+1+size]},
-				)
-				s = s[i+1+size:]
-			}
-			curField = append(curField, fieldPart{val: s})
+			curField = append(curField, unescaped(s)...)
 		case *syntax.SglQuoted:
 			allowEmpty = true
 			fp := fieldPart{quote: quoteSingle, val: wp.Value}
@@ -738,7 +859,9 @@ func (cfg *Config) wordFields(wps []syntax.WordPart) ([][]fieldPart, error) {
 				curField = append(curField, part)
 			}
 		case *syntax.ParamExp:
-			if elems, ok := cfg.unquotedElemFields(wp); ok {
+			if elems, ok, err := cfg.unquotedElemFields(wp); err != nil {
+				return nil, err
+			} else if ok {
 				// Unquoted "*" or "@" expansions produce one field per
 				// element; joining and re-splitting them would lose
 				// fields when IFS is empty.
@@ -821,12 +944,24 @@ func (cfg *Config) listElems(pe *syntax.ParamExp) (elems []string, star, ok bool
 
 // unquotedElemFields returns the elements of an unquoted "*" or "@" list
 // expansion like $* or ${foo[@]}; ok is false for any other expansion.
-func (cfg *Config) unquotedElemFields(pe *syntax.ParamExp) ([]string, bool) {
-	if pe.Excl || pe.Length || pe.Width || pe.IsSet || pe.Repl != nil || pe.Exp != nil {
-		return nil, false
+func (cfg *Config) unquotedElemFields(pe *syntax.ParamExp) ([]string, bool, error) {
+	if pe.Excl || pe.Length || pe.Width || pe.IsSet {
+		return nil, false, nil
+	}
+	if pe.Exp != nil {
+		switch pe.Exp.Op {
+		case syntax.RemSmallPrefix, syntax.RemLargePrefix, syntax.RemSmallSuffix, syntax.RemLargeSuffix,
+			syntax.UpperFirst, syntax.UpperAll, syntax.LowerFirst, syntax.LowerAll:
+		default:
+			return nil, false, nil
+		}
 	}
 	elems, _, ok := cfg.listElems(pe)
-	return elems, ok
+	if !ok {
+		return nil, false, nil
+	}
+	elems, err := cfg.perElemOps(pe, elems)
+	return elems, true, err
 }
 
 // quotedElemFields returns the list of elements resulting from a quoted
@@ -959,6 +1094,15 @@ func (cfg *Config) expandUser(field string, moreFields bool) (prefix, rest strin
 			if vr := cfg.Env.Get("USERPROFILE"); vr.IsSet() {
 				return vr.String(), rest
 			}
+		}
+		return "", field
+	}
+
+	// ~+ and ~- are the shell's directory and the one before it.
+	if name == "+" || name == "-" {
+		variable := map[string]string{"+": "PWD", "-": "OLDPWD"}[name]
+		if vr := cfg.Env.Get(variable); vr.IsSet() {
+			return vr.String(), rest
 		}
 		return "", field
 	}
@@ -1173,72 +1317,75 @@ func (cfg *Config) globDir(base, dir string, matcher func(string) bool, wantDir 
 	return matches, nil
 }
 
-// ReadFields splits and returns n fields from s, like the "read" shell builtin.
-// If raw is set, backslash escape sequences are not interpreted.
+// ReadFields splits s into the values of n variables, like the "read" shell builtin, the last one taking what is left; n of -1 gives every
+// field. If raw is set, backslash escape sequences are not interpreted.
 //
 // The config specifies shell expansion options; nil behaves the same as an
 // empty config.
 func ReadFields(cfg *Config, s string, n int, raw bool) []string {
 	cfg = prepareConfig(cfg)
-	type pos struct {
-		start, end int
+	type char struct {
+		r       rune
+		escaped bool
 	}
-	var fpos []pos
-
-	runes := make([]rune, 0, len(s))
-	infield := false
+	var rest []char
 	esc := false
 	for _, r := range s {
-		if infield {
-			if cfg.ifsRune(r) && (raw || !esc) {
-				fpos[len(fpos)-1].end = len(runes)
-				infield = false
-			}
-		} else {
-			if !cfg.ifsRune(r) && (raw || !esc) {
-				fpos = append(fpos, pos{start: len(runes), end: -1})
-				infield = true
-			}
-		}
-		if r == '\\' {
-			if raw || esc {
-				runes = append(runes, r)
-			}
-			esc = !esc
+		if !raw && !esc && r == '\\' {
+			esc = true
 			continue
 		}
-		runes = append(runes, r)
+		rest = append(rest, char{r, esc})
 		esc = false
 	}
-	if len(fpos) == 0 {
-		return nil
-	}
-	if infield {
-		fpos[len(fpos)-1].end = len(runes)
-	}
-
-	switch {
-	case n == 1:
-		// The single field spans the whole line minus leading and trailing
-		// IFS whitespace; anything outside the fields is already IFS.
-		lo, hi := 0, len(runes)
-		for lo < fpos[0].start && cfg.ifsWhitespace(runes[lo]) {
-			lo++
+	text := func(chars []char) string {
+		var b strings.Builder
+		for _, c := range chars {
+			b.WriteRune(c.r)
 		}
-		for hi > fpos[len(fpos)-1].end && cfg.ifsWhitespace(runes[hi-1]) {
-			hi--
+		return b.String()
+	}
+	space := func(c char) bool { return !c.escaped && cfg.ifsWhitespace(c.r) }
+	// next takes the next field off rest with the delimiter after it: white space, one other IFS character at most, and white space.
+	next := func() string {
+		for len(rest) > 0 && space(rest[0]) {
+			rest = rest[1:]
 		}
-		fpos[0].start, fpos[0].end = lo, hi
-		fpos = fpos[:1]
-	case n != -1 && n < len(fpos):
-		// combine to max n fields
-		fpos[n-1].end = fpos[len(fpos)-1].end
-		fpos = fpos[:n]
+		end := 0
+		for end < len(rest) && (rest[end].escaped || !cfg.ifsRune(rest[end].r)) {
+			end++
+		}
+		field := text(rest[:end])
+		rest = rest[end:]
+		for len(rest) > 0 && space(rest[0]) {
+			rest = rest[1:]
+		}
+		if len(rest) > 0 && !rest[0].escaped && cfg.ifsRune(rest[0].r) {
+			rest = rest[1:]
+			for len(rest) > 0 && space(rest[0]) {
+				rest = rest[1:]
+			}
+		}
+		return field
 	}
-
-	fields := make([]string, len(fpos))
-	for i, p := range fpos {
-		fields[i] = string(runes[p.start:p.end])
+	for len(rest) > 0 && space(rest[0]) {
+		rest = rest[1:]
 	}
-	return fields
+	var fields []string
+	for len(rest) > 0 && (n < 0 || len(fields) < n-1) {
+		fields = append(fields, next())
+	}
+	if n < 0 || len(rest) == 0 {
+		return fields
+	}
+	// The last variable gets one field without its delimiter, or else all that is left without the white space at its end.
+	all := rest
+	field := next()
+	if len(rest) == 0 {
+		return append(fields, field)
+	}
+	for len(all) > 0 && space(all[len(all)-1]) {
+		all = all[:len(all)-1]
+	}
+	return append(fields, text(all))
 }

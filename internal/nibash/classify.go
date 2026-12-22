@@ -47,14 +47,6 @@ const (
 	internalEnd     = "end"
 	internalLeave   = "leave"
 	internalWaited  = "waited"
-	// Around a pipeline, for PIPESTATUS (pipestatus.go): before it, in a stage that may exit, after a stage failed, and after the pipeline.
-	internalPipe    = "pipe"
-	internalInStage = "instage"
-	internalStage   = "stage"
-	internalPiped   = "piped"
-	// Around a command time runs: before and after it (timing.go).
-	internalTime  = "time"
-	internalTimed = "timed"
 )
 
 // jobBuiltins are the builtins nibash runs itself, wherever a command line names them, also through builtin or command.
@@ -123,32 +115,46 @@ func classify(file *syntax.File, written jobCommands) (jobs map[int]background, 
 	return jobs, c.piped
 }
 
-// leaveAll ends the subshells of file and of the statements its jobs run (leaveSubshells), each once, as each job's statement is a tree of
-// its own.
-func leaveAll(file *syntax.File, jobs map[int]background) {
-	leaveSubshells(file)
-	for _, job := range jobs {
-		leaveSubshells(job.stmt)
+// writtenFunctions are the bodies of the functions file declares, each with the one of its command line parsed on its own, which nothing of
+// nibash's changes, so a function prints, and goes to a program, as it was written.
+func writtenFunctions(file *syntax.File, command string) map[*syntax.Stmt]*syntax.Stmt {
+	bodies := func(file *syntax.File) []*syntax.Stmt {
+		var found []*syntax.Stmt
+		syntax.Walk(file, func(node syntax.Node) bool {
+			if f, ok := node.(*syntax.FuncDecl); ok {
+				found = append(found, f.Body)
+			}
+			return true
+		})
+		return found
 	}
+	declared := bodies(file)
+	if len(declared) == 0 {
+		return nil
+	}
+	again, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return nil
+	}
+	written := map[*syntax.Stmt]*syntax.Stmt{}
+	for i, body := range bodies(again) {
+		if i < len(declared) {
+			written[declared[i]] = body
+		}
+	}
+	return written
 }
 
-// leaveSubshells ends the statements of every subshell, $(...) and <(...) under node with nibash's leave command, which runs the EXIT trap
-// the subshell set as it ends, as bash runs it there and mvdan runs a shell's only (see leaving).
-func leaveSubshells(node syntax.Node) {
-	leave := func() *syntax.Stmt {
-		return &syntax.Stmt{Cmd: &syntax.CallExpr{Args: []*syntax.Word{literal(marker + internalLeave)}}}
+// tracedName is how set -x names a command nibash renamed: by its own name, and not at all for one of nibash's around the command line's.
+func tracedName(name string) string {
+	mode, command, ok := parseMarker(name)
+	if ok && mode == "" && !jobBuiltins[command] {
+		return ""
 	}
-	syntax.Walk(node, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.Subshell:
-			n.Stmts = append(n.Stmts, leave())
-		case *syntax.CmdSubst:
-			n.Stmts = append(n.Stmts, leave())
-		case *syntax.ProcSubst:
-			n.Stmts = append(n.Stmts, leave())
-		}
-		return true
-	})
+	if ok {
+		return command
+	}
+	return name
 }
 
 // background is the statement X of an `X &`, and the command line jobs and the user see it by.

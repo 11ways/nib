@@ -21,40 +21,36 @@ func Arithm(cfg *Config, expr syntax.ArithmExpr) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		// recursively fetch vars
-		i := 0
-		for syntax.ValidName(str) {
-			val := cfg.envGet(str)
-			if val == "" {
-				break
-			}
-			if i++; i >= maxNameRefDepth {
-				break
-			}
-			str = val
-		}
-		// default to 0
-		return int(atoi(str)), nil
+		n, err := cfg.arithmString(str)
+		return int(n), err
 	case *syntax.ParenArithm:
 		return Arithm(cfg, expr.X)
 	case *syntax.UnaryArithm:
 		switch expr.Op {
 		case syntax.Inc, syntax.Dec:
-			name := expr.X.(*syntax.Word).Lit()
-			old := atoi(cfg.envGet(name))
-			val := old
-			if expr.Op == syntax.Inc {
-				val++
-			} else {
-				val--
+			step := int64(1)
+			if expr.Op == syntax.Dec {
+				step = -1
 			}
-			if err := cfg.envSet(name, strconv.FormatInt(val, 10)); err != nil {
+			ref, err := cfg.arithRef(expr.X)
+			if err != nil {
+				if expr.Post {
+					return 0, err
+				}
+				// --5 is -(-5), and ++5 is 5.
+				return Arithm(cfg, expr.X)
+			}
+			old, err := cfg.arithGet(ref)
+			if err != nil {
+				return 0, err
+			}
+			if err := cfg.arithSet(ref, old+step); err != nil {
 				return 0, err
 			}
 			if expr.Post {
 				return int(old), nil
 			}
-			return int(val), nil
+			return int(old + step), nil
 		}
 		val, err := Arithm(cfg, expr.X)
 		if err != nil {
@@ -130,85 +126,204 @@ func oneIf(b bool) int {
 	return 0
 }
 
-// atoi is like [strconv.ParseInt](s, BASE, 64), but it handles integer
-// base prefixes according to bash-shell's rules, ignores errors, and
-// trims whitespace.
-//
-// For more information about bash's integer base handling syntax,
-// refer to the bash manual:
-// https://www.man7.org/linux/man-pages/man1/bash.1.html
-func atoi(s string) int64 {
-	s = strings.TrimSpace(s)
-	neg := false
-	switch {
-	case strings.HasPrefix(s, "+"):
-		s = s[1:]
-	case strings.HasPrefix(s, "-"):
-		neg = true
-		s = s[1:]
-	}
-	base := int64(10)
-	switch {
-	case strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X"):
-		base = 16
-		s = s[2:]
-	case strings.HasPrefix(s, "0"):
-		base = 8
-		s = s[1:]
-	default:
-		baseStr, intStr, hasSep := strings.Cut(s, "#")
-		if hasSep {
-			var err error
-			base, err = strconv.ParseInt(baseStr, 10, 8)
-			if err != nil || base < 2 || base > 64 {
-				return 0
-			}
-			s = intStr
-		}
-	}
-	var n int64
-	if base > 36 {
-		n = atoiLargeBase(s, base)
-	} else {
-		n, _ = strconv.ParseInt(s, int(base), 64)
-	}
-	if neg {
-		n = -n
-	}
-	return n
+// ArithmError is an arithmetic expression that cannot be evaluated, which ends the command it is in, and its shell, as in Bash.
+type ArithmError struct{ Message string }
+
+func (e ArithmError) Error() string { return e.Message }
+
+// maxArithDepth is how deep a variable's value may name another expression, as Bash's own limit.
+const maxArithDepth = 1024
+
+// ArithmString evaluates a string as an arithmetic expression, as [[ a -eq b ]], let and an integer variable's value do.
+func ArithmString(cfg *Config, str string) (int, error) {
+	n, err := prepareConfig(cfg).arithmString(str)
+	return int(n), err
 }
 
-// atoiLargeBase parses bases 37 to 64, which [strconv.ParseInt] does not
-// support, using bash's digit set: 0-9, a-z, A-Z, "@", and "_".
-func atoiLargeBase(s string, base int64) int64 {
-	var n int64
-	for i := range len(s) {
-		var d int64
-		switch c := s[i]; {
+// arithmString is the value of a word's text in an arithmetic expression: a number, a variable's value as an expression of its own, or any
+// other expression, as in let "a[0]+=1"; the empty string is 0.
+func (cfg *Config) arithmString(str string) (int64, error) {
+	str = strings.TrimSpace(str)
+	if str == "" {
+		return 0, nil
+	}
+	if n, ok, err := parseNumber(str); ok {
+		return n, err
+	}
+	if cfg.arithDepth++; cfg.arithDepth > maxArithDepth {
+		cfg.arithDepth = 0
+		return 0, ArithmError{str + ": expression recursion level exceeded"}
+	}
+	defer func() { cfg.arithDepth = max(0, cfg.arithDepth-1) }()
+	if syntax.ValidName(str) {
+		vr := cfg.Env.Get(str)
+		if cfg.NoUnset && !vr.IsSet() {
+			return 0, UnsetParameterError{Node: &syntax.ParamExp{Param: &syntax.Lit{Value: str}}, Message: "unbound variable"}
+		}
+		if n, v := vr.Resolve(cfg.Env); n != "" {
+			vr = v
+		}
+		return cfg.arithmString(vr.String())
+	}
+	expr, err := syntax.NewParser().Arithmetic(strings.NewReader(str))
+	if err != nil || expr == nil {
+		return 0, ArithmError{str + ": arithmetic syntax error in expression"}
+	}
+	if word, ok := expr.(*syntax.Word); ok && word.Lit() == str {
+		return 0, ArithmError{str + ": arithmetic syntax error in expression"}
+	}
+	n, err := Arithm(cfg, expr)
+	return int64(n), err
+}
+
+// arithRef is what an arithmetic assignment changes: a variable, or an element of an array.
+type arithRef struct {
+	name  string
+	index syntax.ArithmExpr
+}
+
+func (cfg *Config) arithRef(expr syntax.ArithmExpr) (arithRef, error) {
+	word, ok := expr.(*syntax.Word)
+	if ok {
+		if lit := word.Lit(); syntax.ValidName(lit) {
+			return arithRef{name: lit}, nil
+		}
+		if len(word.Parts) == 1 {
+			if pe, ok := word.Parts[0].(*syntax.ParamExp); ok && pe.Short && !pe.Dollar.IsValid() && pe.Param != nil {
+				return arithRef{pe.Param.Value, pe.Index}, nil
+			}
+		}
+		// $x++ changes the variable x names.
+		str, err := Literal(cfg, word)
+		if err != nil {
+			return arithRef{}, err
+		}
+		if syntax.ValidName(str) {
+			return arithRef{name: str}, nil
+		}
+	}
+	return arithRef{}, ArithmError{"attempted assignment to non-variable"}
+}
+
+func (cfg *Config) arithGet(ref arithRef) (int64, error) {
+	vr := cfg.Env.Get(ref.name)
+	if n, v := vr.Resolve(cfg.Env); n != "" {
+		vr = v
+	}
+	str, _, err := cfg.varInd(vr, ref.index)
+	if err != nil {
+		return 0, err
+	}
+	return cfg.arithmString(str)
+}
+
+func (cfg *Config) arithSet(ref arithRef, val int64) error {
+	name, vr := ref.name, cfg.Env.Get(ref.name)
+	if n, v := vr.Resolve(cfg.Env); n != "" {
+		name, vr = n, v
+	}
+	return cfg.assignElem(name, vr, ref.index, strconv.FormatInt(val, 10))
+}
+
+// keyString is an associative array's subscript as the text it is, which the parser read as an arithmetic expression.
+func (cfg *Config) keyString(expr syntax.ArithmExpr) (string, error) {
+	switch expr := expr.(type) {
+	case *syntax.Word:
+		return Literal(cfg, expr)
+	case *syntax.ParenArithm:
+		inner, err := cfg.keyString(expr.X)
+		return "(" + inner + ")", err
+	case *syntax.UnaryArithm:
+		inner, err := cfg.keyString(expr.X)
+		if expr.Post {
+			return inner + expr.Op.String(), err
+		}
+		return expr.Op.String() + inner, err
+	case *syntax.BinaryArithm:
+		left, err := cfg.keyString(expr.X)
+		if err != nil {
+			return "", err
+		}
+		right, err := cfg.keyString(expr.Y)
+		return left + expr.Op.String() + right, err
+	}
+	return "", ArithmError{"bad array subscript"}
+}
+
+// parseNumber reads an integer constant in Bash's forms: decimal, 0x hexadecimal, 0 octal and BASE#digits, signed; ok is false for text that
+// is no number. Digits past 64 bits wrap around, as Bash's do.
+func parseNumber(s string) (n int64, ok bool, err error) {
+	digits, neg := s, false
+	switch s[0] {
+	case '+':
+		digits = s[1:]
+	case '-':
+		neg, digits = true, s[1:]
+	}
+	if digits == "" || digits[0] < '0' || digits[0] > '9' {
+		return 0, false, nil
+	}
+	tooGreat := ArithmError{s + ": value too great for base (error token is \"" + digits + "\")"}
+	base := uint64(10)
+	switch {
+	case strings.HasPrefix(digits, "0x") || strings.HasPrefix(digits, "0X"):
+		base, digits = 16, digits[2:]
+	case len(digits) > 1 && digits[0] == '0':
+		base, digits = 8, digits[1:]
+	default:
+		if prefix, rest, found := strings.Cut(digits, "#"); found {
+			b, err := strconv.ParseUint(prefix, 10, 8)
+			if err != nil || b < 2 || b > 64 || rest == "" {
+				return 0, true, ArithmError{s + ": invalid arithmetic base"}
+			}
+			base, digits = b, rest
+		}
+	}
+	var value uint64
+	for i := range len(digits) {
+		d := uint64(64)
+		switch c := digits[i]; {
 		case c >= '0' && c <= '9':
-			d = int64(c - '0')
+			d = uint64(c - '0')
 		case c >= 'a' && c <= 'z':
-			d = int64(c-'a') + 10
+			d = uint64(c-'a') + 10
+		case c >= 'A' && c <= 'Z' && base <= 36:
+			d = uint64(c-'A') + 10
 		case c >= 'A' && c <= 'Z':
-			d = int64(c-'A') + 36
+			d = uint64(c-'A') + 36
 		case c == '@':
 			d = 62
 		case c == '_':
 			d = 63
 		default:
-			return 0
+			// 5+3 begins as a number and is an expression.
+			return 0, false, nil
 		}
 		if d >= base {
-			return 0
+			if base == 10 {
+				return 0, false, nil
+			}
+			return 0, true, tooGreat
 		}
-		n = n*base + d
+		value = value*base + d
 	}
-	return n
+	if neg {
+		value = -value
+	}
+	return int64(value), true, nil
 }
 
 func (cfg *Config) assgnArit(b *syntax.BinaryArithm) (int, error) {
-	name := b.X.(*syntax.Word).Lit()
-	val := atoi(cfg.envGet(name))
+	ref, err := cfg.arithRef(b.X)
+	if err != nil {
+		return 0, err
+	}
+	var val int64
+	if b.Op != syntax.Assgn {
+		if val, err = cfg.arithGet(ref); err != nil {
+			return 0, err
+		}
+	}
 	arg_, err := Arithm(cfg, b.Y)
 	if err != nil {
 		return 0, err
@@ -225,12 +340,12 @@ func (cfg *Config) assgnArit(b *syntax.BinaryArithm) (int, error) {
 		val *= arg
 	case syntax.QuoAssgn:
 		if arg == 0 {
-			return 0, fmt.Errorf("division by zero")
+			return 0, ArithmError{"division by 0"}
 		}
 		val /= arg
 	case syntax.RemAssgn:
 		if arg == 0 {
-			return 0, fmt.Errorf("division by zero")
+			return 0, ArithmError{"division by 0"}
 		}
 		val %= arg
 	case syntax.AndAssgn:
@@ -244,7 +359,7 @@ func (cfg *Config) assgnArit(b *syntax.BinaryArithm) (int, error) {
 	case syntax.ShrAssgn:
 		val >>= uint(arg)
 	}
-	if err := cfg.envSet(name, strconv.FormatInt(val, 10)); err != nil {
+	if err := cfg.arithSet(ref, val); err != nil {
 		return 0, err
 	}
 	return int(val), nil
@@ -272,17 +387,17 @@ func binArit(op syntax.BinAritOperator, x, y int) (int, error) {
 		return x * y, nil
 	case syntax.Quo:
 		if y == 0 {
-			return 0, fmt.Errorf("division by zero")
+			return 0, ArithmError{"division by 0"}
 		}
 		return x / y, nil
 	case syntax.Rem:
 		if y == 0 {
-			return 0, fmt.Errorf("division by zero")
+			return 0, ArithmError{"division by 0"}
 		}
 		return x % y, nil
 	case syntax.Pow:
 		if y < 0 {
-			return 0, fmt.Errorf("exponent less than 0")
+			return 0, ArithmError{"exponent less than 0"}
 		}
 		return intPow(x, y), nil
 	case syntax.Eql:

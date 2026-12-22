@@ -565,10 +565,8 @@ cat <(echo hi)
 # differs: nib's own commands read only regular files
 grep hi <(echo hi there)
 ###
-# differs: /dev/std* name the server's own streams, not the command's
 echo hey | cat /dev/stdin
 ###
-# differs: /dev/std* name the server's own streams, not the command's
 echo hey | grep h /dev/stdin
 ###
 # differs: tail +N is taken for a file

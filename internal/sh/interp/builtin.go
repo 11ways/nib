@@ -7,18 +7,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
-
-	"golang.org/x/term"
 
 	"github.com/11ways/nib/internal/sh/expand"
+	"github.com/11ways/nib/internal/sh/internal"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -202,7 +200,9 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 		default:
 			return failf(2, "usage: shift [n]\n")
 		}
-		if n >= len(r.Params) {
+		if n < 0 || n > len(r.Params) {
+			exit.code = 1
+		} else if n == len(r.Params) {
 			r.Params = nil
 		} else {
 			r.Params = r.Params[n:]
@@ -375,11 +375,14 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 	case "type":
 		anyNotFound := false
 		mode := ""
+		all, functions := false, true
 		fp := flagParser{remaining: args}
 		for fp.more() {
 			switch flag := fp.flag(); flag {
-			case "-a", "-f", "--help":
-				return failf(3, "type: NOT IMPLEMENTED\n")
+			case "-a":
+				all = true
+			case "-f":
+				functions = false
 			case "-p", "-P", "-t":
 				mode = flag
 			default:
@@ -396,13 +399,16 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 				}
 				continue
 			}
-			if syntax.IsKeyword(arg) {
+			found := false
+			// show prints one meaning of the name and says whether to look for more.
+			show := func(kind, text string) bool {
+				found = true
 				if mode == "-t" {
-					r.out("keyword\n")
+					r.outf("%s\n", kind)
 				} else {
-					r.outf("%s is a shell keyword\n", arg)
+					r.outf("%s\n", text)
 				}
-				continue
+				return all
 			}
 			if als, ok := r.alias[arg]; ok && r.opts[optExpandAliases] {
 				var buf bytes.Buffer
@@ -415,35 +421,23 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 				if als.blank {
 					buf.WriteByte(' ')
 				}
-				if mode == "-t" {
-					r.out("alias\n")
-				} else {
-					r.outf("%s is aliased to `%s'\n", arg, &buf)
+				if !show("alias", fmt.Sprintf("%s is aliased to `%s'", arg, &buf)) {
+					continue
 				}
+			}
+			if syntax.IsKeyword(arg) && !show("keyword", arg+" is a shell keyword") {
 				continue
 			}
-			if _, ok := r.Funcs[arg]; ok {
-				if mode == "-t" {
-					r.out("function\n")
-				} else {
-					r.outf("%s is a function\n", arg)
-				}
+			if _, ok := r.Funcs[arg]; ok && functions && !show("function", arg+" is a function\n"+strings.TrimSuffix(r.functionShown(arg), "\n")) {
 				continue
 			}
-			if IsBuiltin(arg) {
-				if mode == "-t" {
-					r.out("builtin\n")
-				} else {
-					r.outf("%s is a shell builtin\n", arg)
-				}
+			if IsBuiltin(arg) && !show("builtin", arg+" is a shell builtin") {
 				continue
 			}
 			if path, err := LookPathDir(r.Dir, r.writeEnv, arg); err == nil {
-				if mode == "-t" {
-					r.out("file\n")
-				} else {
-					r.outf("%s is %s\n", arg, path)
-				}
+				show("file", arg+" is "+path)
+			}
+			if found {
 				continue
 			}
 			if mode != "-t" {
@@ -487,6 +481,9 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 		if err != nil {
 			return failf(1, "source: %v\n", err)
 		}
+		if r.opts[optNoExec] {
+			break
+		}
 
 		// Keep the current versions of some fields we might modify.
 		oldParams := r.Params
@@ -504,7 +501,13 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 		// parameters.
 		r.sourceSetParams = false
 		r.inSource = true // know that we're inside a sourced script.
+		named := path
+		if strings.Contains(args[0], "/") {
+			named = args[0]
+		}
+		r.frames = append(r.frames, frame{"source", named, pos.Line()})
 		r.stmts(ctx, file.Stmts)
+		r.frames = r.frames[:len(r.frames)-1]
 
 		// If we modified the parameters and the sourced file didn't
 		// explicitly set them, we restore the old ones.
@@ -537,7 +540,14 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 			exit.code = 2
 			return exit
 		}
-		exit.oneIf(r.bashTest(ctx, expr, true) == "")
+		result := r.bashTest(ctx, expr, true)
+		if r.testFailed {
+			// An operand that is no number, as Bash's own status for it.
+			r.testFailed = false
+			exit.code = 2
+			return exit
+		}
+		exit.oneIf(result == "")
 	case "exec":
 		// TODO: Consider unix.Exec, i.e. actually replacing
 		// the process. It's in theory what a shell should do,
@@ -557,6 +567,10 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 			switch flag := fp.flag(); flag {
 			case "-v":
 				show = true
+			case "-V":
+				return r.builtin(ctx, pos, "type", fp.args())
+			case "-p":
+				// The default PATH finds the same standard commands.
 			default:
 				return failf(2, "command: invalid option %q\n", flag)
 			}
@@ -667,6 +681,7 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 		}
 		switch len(args) {
 		case 0:
+			exit.code = r.lastExit.code
 		case 1:
 			n, err := strconv.Atoi(args[0])
 			if err != nil {
@@ -678,102 +693,7 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 		}
 		exit.returning = true
 	case "read":
-		var prompt string
-		raw := false
-		silent := false
-		readArray := false
-		fp := flagParser{remaining: args}
-		for fp.more() {
-			switch flag := fp.flag(); flag {
-			case "-s":
-				silent = true
-			case "-r":
-				raw = true
-			case "-a":
-				readArray = true
-			case "-p":
-				prompt = fp.value()
-				if prompt == "" {
-					return failf(2, "read: -p: option requires an argument\n")
-				}
-			default:
-				return failf(2, "read: invalid option %q\n", flag)
-			}
-		}
-
-		args := fp.args()
-		for _, name := range args {
-			if !syntax.ValidName(name) {
-				return failf(2, "read: invalid identifier %q\n", name)
-			}
-		}
-
-		if prompt != "" {
-			r.out(prompt)
-		}
-
-		var line []byte
-		var err error
-		fd, terminal := -1, false
-		if silent {
-			fd, terminal = stdinTerminal(r.stdin)
-		}
-		if terminal {
-			// Only a terminal echoes what we read, so it is the only case
-			// where we need to read without echoing.
-			line, err = term.ReadPassword(fd)
-		} else {
-			line, err = r.readLine(ctx, raw)
-		}
-		if readArray {
-			// read -a arrayname: split line into fields and assign to indexed array.
-			arrayName := shellReplyVar
-			if len(args) > 0 {
-				arrayName = args[0]
-			}
-			// Use -1 as max to get all fields without joining the last ones.
-			values := expand.ReadFields(r.ecfg, string(line), -1, raw)
-			r.setVar(arrayName, expand.Variable{
-				Set:  true,
-				Kind: expand.Indexed,
-				List: values,
-			})
-		} else if len(args) == 0 {
-			// Bare "read" assigns the whole line to REPLY without any
-			// trimming, only discarding backslash escapes unless raw.
-			val := string(line)
-			if !raw {
-				var sb strings.Builder
-				esc := false
-				for i := range len(val) {
-					if val[i] == '\\' && !esc {
-						esc = true
-						continue
-					}
-					sb.WriteByte(val[i])
-					esc = false
-				}
-				val = sb.String()
-			}
-			r.setVarString(shellReplyVar, val)
-		} else {
-			values := expand.ReadFields(r.ecfg, string(line), len(args), raw)
-			for i, name := range args {
-				val := ""
-				if i < len(values) {
-					val = values[i]
-				}
-				r.setVarString(name, val)
-			}
-		}
-
-		// We can get data back from readLine and an error at the same time, so
-		// check err after we process the data.
-		if err != nil {
-			exit.code = 1
-			return exit
-		}
-
+		return r.read(ctx, args)
 	case "getopts":
 		if len(args) < 2 {
 			return failf(2, "getopts: usage: getopts optstring name [arg ...]\n")
@@ -818,7 +738,7 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 
 	case "shopt":
 		mode := ""
-		posixOpts := false
+		posixOpts, quiet, reusable := false, false, false
 		fp := flagParser{remaining: args}
 		for fp.more() {
 			switch flag := fp.flag(); flag {
@@ -826,8 +746,10 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 				mode = flag
 			case "-o":
 				posixOpts = true
-			case "-p", "-q":
-				return failf(2, "shopt: unsupported option %q\n", flag)
+			case "-q":
+				quiet = true
+			case "-p":
+				reusable = true
 			default:
 				return failf(2, "shopt: invalid option %q\n", flag)
 			}
@@ -840,7 +762,7 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 				}
 			} else {
 				for i, opt := range bashOptsTable {
-					r.printOptLine(opt.name, r.opts[len(posixOptsTable)+i], opt.supported)
+					r.printOptLine(opt.name, r.opts[len(posixOptsTable)+i], true)
 				}
 			}
 			break
@@ -863,7 +785,14 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 				}
 				*opt = mode == "-s"
 			default: // ""
-				r.printOptLine(arg, *opt, supported)
+				exit.code = max(exit.code, map[bool]uint8{false: 1}[*opt])
+				switch {
+				case quiet:
+				case reusable:
+					r.outf("shopt %s %s\n", map[bool]string{true: "-s", false: "-u"}[*opt], arg)
+				default:
+					r.printOptLine(arg, *opt, true)
+				}
 			}
 		}
 		r.updateExpandOpts()
@@ -976,6 +905,7 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 	case "readarray", "mapfile":
 		dropDelim := false
 		delim := "\n"
+		limit, skip, origin, from := 0, 0, -1, 0
 		fp := flagParser{remaining: args}
 		for fp.more() {
 			switch flag := fp.flag(); flag {
@@ -983,14 +913,31 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 				// Remove the delim from each line read
 				dropDelim = true
 			case "-d":
-				if len(fp.remaining) == 0 {
+				value, ok := fp.optionValue()
+				if !ok {
 					return failf(2, "%s: -d: option requires an argument\n", name)
 				}
-				delim = fp.value()
+				delim = value
 				if delim == "" {
 					// Bash sets the delim to an ASCII NUL if provided with an empty
 					// string.
 					delim = "\x00"
+				}
+			case "-n", "-s", "-O", "-u":
+				value, ok := fp.optionValue()
+				n, err := strconv.Atoi(value)
+				if !ok || err != nil || n < 0 {
+					return failf(1, "%s: %s: invalid number\n", name, value)
+				}
+				switch flag {
+				case "-n":
+					limit = n
+				case "-s":
+					skip = n
+				case "-O":
+					origin = n
+				default:
+					from = n
 				}
 			default:
 				return failf(2, "%s: invalid option %q\n", name, flag)
@@ -1011,17 +958,53 @@ func (r *Runner) builtin(ctx context.Context, pos syntax.Pos, name string, args 
 			return failf(2, "%s: Only one array name may be specified, %v\n", name, args)
 		}
 
-		var vr expand.Variable
-		vr.Kind = expand.Indexed
-		scanner := bufio.NewScanner(r.stdin)
+		in, ok := r.file(from).(io.Reader)
+		if !ok {
+			return failf(1, "%s: %d: invalid file descriptor: Bad file descriptor\n", name, from)
+		}
+		vr := expand.Variable{Set: true, Kind: expand.Indexed, List: []string{}}
+		if origin >= 0 {
+			if old := r.lookupVar(arrayName); old.Kind == expand.Indexed {
+				vr.List, vr.Indexes = slices.Clone(old.List), slices.Clone(old.Indexes)
+			}
+		}
+		at := max(origin, 0)
+		scanner := bufio.NewScanner(in)
+		scanner.Buffer(nil, maxLine)
 		scanner.Split(mapfileSplit(delim[0], dropDelim))
-		for scanner.Scan() {
-			vr.List = append(vr.List, scanner.Text())
+		for n := 0; (limit == 0 || n < skip+limit) && scanner.Scan(); n++ {
+			if n < skip {
+				continue
+			}
+			vr.List, vr.Indexes = internal.SetIndexedElem(vr.List, vr.Indexes, at, scanner.Text())
+			at++
 		}
 		if err := scanner.Err(); err != nil {
 			return failf(2, "%s: unable to read, %v\n", name, err)
 		}
 		r.setVar(arrayName, vr)
+
+	case "umask":
+		return r.umaskBuiltin(args)
+	case "caller":
+		depth := 0
+		if len(args) > 0 {
+			depth, _ = strconv.Atoi(args[0])
+		}
+		if depth < 0 || depth >= len(r.frames) {
+			exit.code = 1
+			return exit
+		}
+		called := r.frames[len(r.frames)-1-depth]
+		if len(args) == 0 {
+			r.outf("%d %s\n", called.line, called.source)
+			break
+		}
+		caller := "main"
+		if depth+1 < len(r.frames) {
+			caller = r.frames[len(r.frames)-2-depth].name
+		}
+		r.outf("%d %s %s\n", called.line, caller, called.source)
 
 	default:
 		return failf(2, "%s: unsupported builtin\n", name)
@@ -1054,59 +1037,7 @@ func mapfileSplit(delim byte, dropDelim bool) bufio.SplitFunc {
 }
 
 func (r *Runner) printOptLine(name string, enabled, supported bool) {
-	state := r.optStatusText(enabled)
-	if supported {
-		r.outf("%s\t%s\n", name, state)
-		return
-	}
-	r.outf("%s\t%s\t(%q not supported)\n", name, state, r.optStatusText(!enabled))
-}
-
-func (r *Runner) readLine(ctx context.Context, raw bool) ([]byte, error) {
-	if r.stdin == nil {
-		return nil, errors.New("interp: can't read, there's no stdin")
-	}
-
-	var line []byte
-	esc := false
-
-	stopc := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		r.stdin.SetReadDeadline(time.Now())
-		close(stopc)
-	})
-	defer func() {
-		if !stop() {
-			// The AfterFunc was started.
-			// Wait for it to complete, and reset the file's deadline.
-			<-stopc
-			r.stdin.SetReadDeadline(time.Time{})
-		}
-	}()
-	for {
-		var buf [1]byte
-		n, err := r.stdin.Read(buf[:])
-		if n > 0 {
-			b := buf[0]
-			switch {
-			case !raw && b == '\\':
-				line = append(line, b)
-				esc = !esc
-			case !raw && b == '\n' && esc:
-				// line continuation; drop the trailing backslash
-				line = line[:len(line)-1]
-				esc = false
-			case b == '\n':
-				return line, nil
-			default:
-				line = append(line, b)
-				esc = false
-			}
-		}
-		if err != nil {
-			return line, err
-		}
-	}
+	r.outf("%-15s\t%s\n", name, r.optStatusText(enabled))
 }
 
 func (r *Runner) changeDir(ctx context.Context, cmd, path string) uint8 {
@@ -1204,6 +1135,19 @@ func (p *flagParser) value() string {
 	arg := p.remaining[0]
 	p.remaining = p.remaining[1:]
 	return arg
+}
+
+// optionValue is the value of the option just read: the rest of its word, or the next one.
+func (p *flagParser) optionValue() (string, bool) {
+	if p.current != "" {
+		value := p.current[1:]
+		p.current = ""
+		return value, true
+	}
+	if len(p.remaining) == 0 {
+		return "", false
+	}
+	return p.value(), true
 }
 
 func (p *flagParser) args() []string { return p.remaining }

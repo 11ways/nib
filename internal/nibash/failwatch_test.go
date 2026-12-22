@@ -24,7 +24,7 @@ func TestAFailureTheExitStatusDoesNotTellIsNamedWhereItCouldGoUnseen(t *testing.
 		{"sh -c 'echo bad >&2; exit 2' 2>/dev/null | cat", "[nibash: sh exited 2 before | cat, its stderr discarded: \"bad\"]"},
 		// nib's own cat writes its error where the system program would.
 		{"cat nosuch 2>/dev/null | head -1", "[nibash: cat exited 1 before | head -1, its stderr discarded: \"cat: nosuch: No such file or directory\"]"},
-		{"nosuchprogram 2>/dev/null; echo after", "after\n[nibash: nosuchprogram exited 127, its stderr discarded: \"\\\"nosuchprogram\\\": executable file not found in $PATH\"]"},
+		{"nosuchprogram 2>/dev/null; echo after", "after\n[nibash: nosuchprogram exited 127, its stderr discarded: \"nibash: nosuchprogram: command not found\"]"},
 		// Anything else after ||, or a command reading $?, handles the failure.
 		{"sh -c 'exit 6' 2>/dev/null || echo handled", "handled"},
 		{"sh -c 'exit 8' 2>/dev/null; echo status=$?", "status=8"},

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,12 +116,6 @@ func (sess *session) callHandler(ctx context.Context, args []string) ([]string, 
 			return c.exitWithTrap(ctx, []string{"exit", strconv.Itoa(status)}, status), nil
 		case marker + internalWaited:
 			return c.saveWaited(ctx, args), nil
-		case marker + internalPipe, marker + internalInStage, marker + internalStage, marker + internalPiped:
-			return c.pipeline(ctx, strings.TrimPrefix(args[0], marker), args[1:]), nil
-		case marker + internalTime:
-			return c.startTimer(ctx), nil
-		case marker + internalTimed:
-			return c.stopTimer(ctx, slices.Contains(args, "-p"), slices.Contains(args, timedFailed)), nil
 		}
 		// A halted call runs nothing more where its halt reaches, wherever the shell would go on.
 		if h := c.haltReaching(ctx); h != nil {
@@ -153,7 +148,6 @@ func (sess *session) callHandler(ctx context.Context, args []string) ([]string, 
 				}
 				status = int(uint8(n))
 			}
-			c.stageExits(ctx, status)
 			return c.exitWithTrap(ctx, []string{"exit", strconv.Itoa(status)}, status), nil
 		}
 	}
@@ -175,6 +169,9 @@ func (sess *session) callHandler(ctx context.Context, args []string) ([]string, 
 			}
 		}
 		return renamed, nil
+	}
+	if args[0] == "ulimit" {
+		return ulimitCall(ctx, args[1:]), nil
 	}
 	if at := printfAt(args); at >= 0 {
 		return printfCall(ctx, args[at+1:]), nil
@@ -349,7 +346,7 @@ func (c *call) runNib(ctx context.Context, mode string, name string, args []stri
 		}
 	}()
 	if !commands[name].renders {
-		c.ranOwn(hc.Env, name)
+		ranOwn(ctx, name)
 	}
 	status := p.run(inv)
 	if inv.in.tooLong {
@@ -415,17 +412,27 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	args = namedScripts(hc.Env, args)
 	path, err := interp.LookPathDir(hc.Dir, hc.Env, args[0])
 	if err != nil {
-		fmt.Fprintln(stderrOf(ctx), err)
-		return interp.ExitStatus(127)
+		why, status := notRun(hc.Dir, args[0])
+		fmt.Fprintf(stderrOf(ctx), "nibash: %s: %s\n", args[0], why)
+		return interp.ExitStatus(status)
 	}
 	// A new process cannot start in a directory that is gone, where bash's child would inherit it; say so rather than a bare ENOENT.
 	if info, err := os.Stat(hc.Dir); err != nil || !info.IsDir() {
 		fmt.Fprintf(stderrOf(ctx), "nibash: %s: not run, since the working directory %s no longer exists; cd to one that does\n", args[0], hc.Dir)
 		return interp.ExitStatus(126)
 	}
-	argv := append([]string{path}, args[1:]...)
+	argv, name, prepared := append([]string{path}, args[1:]...), args[0], false
+	if first := programSetup(hc); first != "" {
+		// Go cannot give a child another mask or limits, which survive an exec, so bash sets them and becomes the program.
+		bash, err := interp.LookPathDir(hc.Dir, hc.Env, "bash")
+		if err != nil {
+			fmt.Fprintf(stderrOf(ctx), "nibash: %s: not run, since the umask and ulimit of the shell take bash to set, which is not on PATH\n", args[0])
+			return interp.ExitStatus(126)
+		}
+		argv, name, prepared = append([]string{bash, "-c", first + `exec -a "$0" "$@"`, args[0]}, argv...), "bash", true
+	}
 	// The program starts with the signals the shell ignores ignored, as bash's inherit them, through nib's own binary.
-	argv, ignoring := ignoringArgv(argv, args[0], c.ignoredHere(ctx))
+	argv, ignoring := ignoringArgv(argv, name, c.ignoredHere(ctx))
 	if c.tools.Sandbox {
 		wrapped, err := c.sandboxed(hc.Dir, argv, ignoring)
 		if err != nil {
@@ -435,11 +442,11 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		argv = wrapped
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	if !c.tools.Sandbox && !ignoring {
+	if !c.tools.Sandbox && !ignoring && !prepared {
 		// The program sees the name it was called by, as under bash.
 		cmd.Args[0] = args[0]
 	}
-	cmd.Env = append(environ(hc.Env), env...)
+	cmd.Env = append(append(environ(hc.Env), exportedFunctions(hc.Functions)...), env...)
 	if ignoring {
 		cmd.Env = append(cmd.Env, ignoringEnv+"=1")
 	}
@@ -504,6 +511,13 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	} else if cmd.Stderr, err = attach(stderr, nil); err != nil {
 		return err
 	}
+	if cmd.ExtraFiles, err = inheritedFiles(hc.Files, func(w io.Writer) (*os.File, error) {
+		attached, err := attach(w, nil)
+		file, _ := attached.(*os.File)
+		return file, err
+	}); err != nil {
+		return err
+	}
 	cmd.WaitDelay = drainDelay
 	if err := cmd.Start(); err != nil {
 		for _, p := range pipes {
@@ -553,7 +567,7 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		return interp.ExitStatus(sigpipe)
 	}
 	if state := cmd.ProcessState; state != nil {
-		c.ranProgram(hc.Env, state.UserTime(), state.SystemTime())
+		ranProgram(ctx, state.UserTime(), state.SystemTime())
 	}
 	var exit *exec.ExitError
 	switch {
@@ -572,6 +586,83 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		return ctx.Err()
 	}
 	return nil
+}
+
+// notRun is why no program starts by name, in bash's words and with its status: 127 for one that is not there, 126 for one that cannot run.
+func notRun(dir, name string) (why string, status uint8) {
+	if !strings.Contains(name, "/") {
+		return "command not found", 127
+	}
+	info, err := os.Stat(absolute(dir, name))
+	switch {
+	case err != nil:
+		return "No such file or directory", 127
+	case info.IsDir():
+		return "Is a directory", 126
+	}
+	return "Permission denied", 126
+}
+
+// limitsVariable holds the ulimit commands the shell ran that set something, as shell code, for the programs it starts.
+const limitsVariable = ownVariables + "LIMITS"
+
+// programSetup is the shell code that gives a program the umask and limits its shell set, "" when it set none.
+func programSetup(hc interp.HandlerContext) string {
+	code := hc.Env.Get(limitsVariable).String()
+	if hc.Umask >= 0 && hc.Umask != platform.Umask {
+		code += fmt.Sprintf("umask %03o; ", hc.Umask)
+	}
+	return code
+}
+
+// ulimitCall is ulimit's words as code real bash runs: what it prints is so, under the limits set before too, and one that sets a limit joins
+// them for the programs started after it, as nib itself keeps its own.
+func ulimitCall(ctx context.Context, args []string) []string {
+	quoted, sets := "ulimit", false
+	for _, arg := range args {
+		quoted += " " + singleQuote(arg)
+		sets = sets || !strings.HasPrefix(arg, "-")
+	}
+	before := interp.HandlerCtx(ctx).Env.Get(limitsVariable).String()
+	code := "bash -c " + singleQuote(quoted)
+	if sets {
+		code += " && " + limitsVariable + "=" + singleQuote(before+quoted+"; ")
+	}
+	return []string{"eval", code}
+}
+
+// exportedFunctions are functions as the environment variables bash imports them from.
+func exportedFunctions(functions map[string]string) []string {
+	var pairs []string
+	for _, name := range slices.Sorted(maps.Keys(functions)) {
+		body := functions[name]
+		if !strings.HasPrefix(body, "{") {
+			body = "{ " + body + "\n}"
+		}
+		pairs = append(pairs, "BASH_FUNC_"+name+"%%=() "+body)
+	}
+	return pairs
+}
+
+// inheritedFiles are the shell's descriptors past 2 as a program gets them, 3 first; attach gives a writer that is no file one.
+func inheritedFiles(files map[int]any, attach func(io.Writer) (*os.File, error)) ([]*os.File, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	extra := make([]*os.File, slices.Max(slices.Collect(maps.Keys(files)))-2)
+	for _, n := range slices.Sorted(maps.Keys(files)) {
+		file, ok := files[n].(*os.File)
+		if w, isWriter := files[n].(io.Writer); !ok && isWriter {
+			var err error
+			if file, err = attach(w); err != nil {
+				return nil, err
+			}
+		}
+		if file != nil {
+			extra[n-3] = file
+		}
+	}
+	return extra, nil
 }
 
 func unwrapStart(err error) error {

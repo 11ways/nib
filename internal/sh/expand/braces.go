@@ -42,9 +42,8 @@ func Braces(word *syntax.Word) []*syntax.Word {
 // Note that the resulting words may share word parts.
 func BracesSeq(cfg *Config, word *syntax.Word) iter.Seq2[*syntax.Word, error] {
 	return func(yield func(*syntax.Word, error) bool) {
-		// 16Ki expanded elements is more than any script should need in practice,
-		// but it's small enough where we don't waste too much memory and CPU.
-		const limit = 16 << 10
+		// Bash has no limit; a million words are more than a script means, and still small enough to hold.
+		const limit = 1 << 20
 		count := 0
 		bracesSeqRec(word, func(w *syntax.Word) bool {
 			count++

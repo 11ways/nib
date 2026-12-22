@@ -293,7 +293,7 @@ func environment(pairs []string) []string {
 }
 
 // newRunner makes a call's interpreter, in directory with the process environment and the caller's named directories.
-func (sess *session) newRunner(directory string, names namer) (*interp.Runner, error) {
+func (sess *session) newRunner(directory string, names namer, functions map[*syntax.Stmt]*syntax.Stmt) (*interp.Runner, error) {
 	return interp.New(
 		interp.Env(named{expand.ListEnviron(environment(os.Environ())...), names}),
 		interp.Dir(directory),
@@ -302,6 +302,11 @@ func (sess *session) newRunner(directory string, names namer) (*interp.Runner, e
 		interp.OpenHandler(sess.openHandler),
 		interp.StatHandler(sess.statHandler),
 		interp.ReadDirHandler2(sess.readDirHandler),
+		interp.TimeHandler(sess.timed),
+		interp.TraceName(tracedName),
+		interp.FuncSource(func(body *syntax.Stmt) *syntax.Stmt { return functions[body] }),
+		// The EXIT trap a subshell set runs as it ends (exitWithTrap).
+		interp.SubshellEnd(marker+internalLeave),
 	)
 }
 
@@ -367,11 +372,6 @@ type call struct {
 	failures []failedStep
 	// commands counts the command line's simple commands, which decides whether its closing line names the one that failed.
 	commands int
-	// pipelines are the statuses of the running pipelines' stages, for PIPESTATUS.
-	pipelines pipelines
-	// timers are the running time commands by number, and nextTimer the last one's; mu guards both.
-	timers    map[int]*stopwatch
-	nextTimer int
 	// answered is set as the call's answer is made: the jobs it started print to their logs alone from then on.
 	answered atomic.Bool
 	// fallbacks counts the forms the call handed to a real program, for the log its end writes; mu guards it.
@@ -490,7 +490,7 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	if err != nil {
 		return engine.Result{Text: fmt.Sprintf("nibash: %v\n[exit 2]", err)}, nil
 	}
-	written := writtenJobs(file)
+	written, functions := writtenJobs(file), writtenFunctions(file, request.Command)
 	waits := onlyWaits(file)
 	timeout := callTimeout(request, waits)
 	check := s.checkRules(ctx, sess, file, request, tools, view)
@@ -508,15 +508,12 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	// After the rules judged the command as written, and before it runs in the foreground or as a job.
 	guardDirectoryChanges(file)
 	reports := append(sess.jobs.finished(), check.notes...)
-	runner, err := sess.newRunner(tools.Directory, view)
+	runner, err := sess.newRunner(tools.Directory, view, functions)
 	if err != nil {
 		return engine.Result{}, err
 	}
 	if request.Background {
 		jobs := startJobs(file, written)
-		leaveAll(file, jobs)
-		timeCommands(file, jobs)
-		setPipeStatus(request.Command, file, jobs)
 		j, err := sess.launch(runner, file, request.Command, tools, view, request.Push, request.Description, nil, jobs, nil, nil)
 		if err != nil {
 			return engine.Result{}, err
@@ -531,11 +528,8 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	savedPatch := savesGitPatch(file)
 	watched := watchFailures(file)
 	jobs, piped := classify(file, written)
-	leaveAll(file, jobs)
 	file.Stmts = append([]*syntax.Stmt{startShell()}, file.Stmts...)
 	watched.mark()
-	timeCommands(file, jobs)
-	setPipeStatus(request.Command, file, jobs)
 	bodies := heredocs(file)
 	before := map[string]held{}
 	others := sess.runningCommands()

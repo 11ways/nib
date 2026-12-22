@@ -132,6 +132,15 @@ func (cfg *Config) paramExp(pe *syntax.ParamExp) (string, error) {
 			callVarInd = false
 			elems = cfg.sliceElems(pe, vr.List, vr.Indexes, name == "@" || name == "*")
 			str = join(elems)
+		case Associative:
+			indexAllElements = true
+			callVarInd = false
+			elems = slices.Sorted(maps.Values(vr.Map))
+			str = join(elems)
+		case String:
+			// A plain variable is an array of one element.
+			callVarInd = false
+			str = vr.Str
 		}
 	}
 	if callVarInd {
@@ -208,7 +217,7 @@ func (cfg *Config) paramExp(pe *syntax.ParamExp) (string, error) {
 		}
 		str = join(elems)
 	case pe.Exp != nil:
-		arg, err := Literal(cfg, pe.Exp.Word)
+		arg, err := cfg.operand(pe.Exp)
 		if err != nil {
 			return "", err
 		}
@@ -264,11 +273,8 @@ func (cfg *Config) paramExp(pe *syntax.ParamExp) (string, error) {
 		case syntax.OtherParamOps:
 			switch arg {
 			case "Q":
-				str, err = syntax.Quote(str, syntax.LangBash)
-				if err != nil {
-					// Is this even possible? If a user runs into this panic,
-					// it's most likely a bug we need to fix.
-					panic(err)
+				if set {
+					str = QuoteReusable(str)
 				}
 			case "E":
 				tail := str
@@ -286,10 +292,7 @@ func (cfg *Config) paramExp(pe *syntax.ParamExp) (string, error) {
 			case "A":
 				// ${var@A} returns a declare statement that recreates the variable.
 				flags := orig.Flags()
-				quoted, err := syntax.Quote(str, syntax.LangBash)
-				if err != nil {
-					return "", err
-				}
+				quoted := QuoteReusable(str)
 				if flags == "" {
 					str = fmt.Sprintf("%s=%s", name, quoted)
 				} else {
@@ -315,6 +318,20 @@ func (cfg *Config) paramExp(pe *syntax.ParamExp) (string, error) {
 		}
 	}
 	return str, nil
+}
+
+// operand is the word of an operator like ${x:-word}, as the pattern it is for one that matches, and quoted as the expansion around it is.
+func (cfg *Config) operand(exp *syntax.Expansion) (string, error) {
+	switch exp.Op {
+	case syntax.RemSmallPrefix, syntax.RemLargePrefix, syntax.RemSmallSuffix, syntax.RemLargeSuffix,
+		syntax.UpperFirst, syntax.UpperAll, syntax.LowerFirst, syntax.LowerAll:
+		return Pattern(cfg, exp.Word)
+	}
+	if cfg.quoted == quoteNone || exp.Word == nil {
+		return Literal(cfg, exp.Word)
+	}
+	field, err := cfg.wordField(exp.Word.Parts, cfg.quoted)
+	return cfg.fieldJoin(field), err
 }
 
 func removePattern(str, pat string, fromEnd, shortest bool) string {
@@ -356,7 +373,7 @@ func (cfg *Config) perElemOps(pe *syntax.ParamExp, elems []string) ([]string, er
 	case pe.Repl != nil:
 		return cfg.replaceElems(pe.Repl, elems)
 	case pe.Exp != nil:
-		arg, err := Literal(cfg, pe.Exp.Word)
+		arg, err := cfg.operand(pe.Exp)
 		if err != nil {
 			return nil, err
 		}
@@ -378,7 +395,12 @@ func (cfg *Config) replaceElems(repl *syntax.Replace, elems []string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	if orig == "" {
+	// A pattern that begins with an unquoted # or % matches at the start or the end only.
+	anchor := byte(0)
+	if !repl.All && orig != "" && (orig[0] == '#' || orig[0] == '%') && !quotedStart(repl.Orig) {
+		anchor, orig = orig[0], orig[1:]
+	}
+	if orig == "" && anchor == 0 {
 		return elems, nil // nothing to replace
 	}
 	with, err := Literal(cfg, repl.With)
@@ -391,7 +413,12 @@ func (cfg *Config) replaceElems(repl *syntax.Replace, elems []string) ([]string,
 	}
 	out := make([]string, len(elems))
 	for i, elem := range elems {
-		locs := findAllIndex(orig, elem, n)
+		var locs [][]int
+		if anchor != 0 {
+			locs = anchoredIndex(orig, elem, anchor == '%')
+		} else {
+			locs = findAllIndex(orig, elem, n)
+		}
 		sb := cfg.strBuilder()
 		last := 0
 		for _, loc := range locs {
@@ -403,6 +430,83 @@ func (cfg *Config) replaceElems(repl *syntax.Replace, elems []string) ([]string,
 		out[i] = sb.String()
 	}
 	return out, nil
+}
+
+// quotedStart says whether a word's first character is quoted.
+func quotedStart(word *syntax.Word) bool {
+	if word == nil || len(word.Parts) == 0 {
+		return false
+	}
+	switch part := word.Parts[0].(type) {
+	case *syntax.SglQuoted, *syntax.DblQuoted:
+		return true
+	case *syntax.Lit:
+		return strings.HasPrefix(part.Value, "\\")
+	}
+	return false
+}
+
+// anchoredIndex is where a pattern matches at the start of str, or at its end, the longest match there.
+func anchoredIndex(pat, str string, end bool) [][]int {
+	expr, err := pattern.Regexp(pat, 0)
+	if err != nil {
+		return nil
+	}
+	if end {
+		expr = "(?s)(?:" + expr + ")$"
+	} else {
+		expr = "(?s)^(?:" + expr + ")"
+	}
+	rx, err := regexp.Compile(expr)
+	if err != nil {
+		return nil
+	}
+	rx.Longest()
+	if loc := rx.FindStringIndex(str); loc != nil {
+		return [][]int{loc}
+	}
+	return nil
+}
+
+// QuoteReusable quotes a string the way Bash's ${x@Q} and set print a value: in single quotes, or as $'...' when it holds a control
+// character.
+func QuoteReusable(str string) string {
+	if strings.IndexFunc(str, unicode.IsControl) < 0 {
+		return "'" + strings.ReplaceAll(str, "'", `'\''`) + "'"
+	}
+	var b strings.Builder
+	b.WriteString("$'")
+	for _, r := range str {
+		switch r {
+		case '\a':
+			b.WriteString(`\a`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\x1b':
+			b.WriteString(`\E`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\v':
+			b.WriteString(`\v`)
+		case '\\', '\'':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		default:
+			if unicode.IsControl(r) {
+				fmt.Fprintf(&b, `\%03o`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 // removePatternElems applies a pattern removal operator to each element.
@@ -445,6 +549,23 @@ func (cfg *Config) caseConvElems(op syntax.ParExpOperator, arg string, elems []s
 		out[i] = string(rs)
 	}
 	return out
+}
+
+// Element is the element of vr at idx, "" for one that is not set.
+func Element(cfg *Config, vr Variable, idx syntax.ArithmExpr) (string, error) {
+	str, _, err := prepareConfig(cfg).varInd(vr, idx)
+	return str, err
+}
+
+// IsElement says whether vr has an element at idx.
+func IsElement(cfg *Config, vr Variable, idx syntax.ArithmExpr) (bool, error) {
+	_, set, err := prepareConfig(cfg).varInd(vr, idx)
+	return set, err
+}
+
+// Key is a subscript of an associative array as the text it is.
+func Key(cfg *Config, idx syntax.ArithmExpr) (string, error) {
+	return prepareConfig(cfg).keyString(idx)
 }
 
 // varInd expands an indexed variable expansion like ${a[i]}, also reporting
@@ -499,7 +620,7 @@ func (cfg *Config) varInd(vr Variable, idx syntax.ArithmExpr) (string, bool, err
 			}
 			return strings.Join(strs, " "), vr.IsSet(), nil
 		}
-		val, err := Literal(cfg, idx.(*syntax.Word))
+		val, err := cfg.keyString(idx)
 		if err != nil {
 			return "", false, err
 		}
@@ -526,14 +647,16 @@ func (cfg *Config) assignElem(name string, vr Variable, idx syntax.ArithmExpr, v
 	}
 	if idx == nil && !arrayWise && vr.Kind != Indexed && vr.Kind != Associative {
 		// A plain scalar assignment like ${x=val}.
-		return wenv.Set(name, Variable{Set: true, Kind: String, Str: val})
+		vr.Set, vr.Kind, vr.Str, vr.Local = true, String, val, false
+		return wenv.Set(name, vr)
 	}
+	vr.Local = false
 	switch vr.Kind {
 	case Associative:
 		key := "0"
 		if idx != nil {
 			var err error
-			if key, err = Literal(cfg, idx.(*syntax.Word)); err != nil {
+			if key, err = cfg.keyString(idx); err != nil {
 				return err
 			}
 		}

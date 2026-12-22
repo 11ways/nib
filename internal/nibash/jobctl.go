@@ -542,3 +542,6 @@ func noJobControl(ctx context.Context, name string) error {
 
 // waitInterrupted is the status of a wait its call stopped: bash's for a wait a signal interrupts, 128 plus SIGINT's number.
 const waitInterrupted = 128 + int(syscall.SIGINT)
+
+// keepStatus is the shell code that leaves $? at status.
+func keepStatus(status int) string { return fmt.Sprintf("(exit %d)", status) }

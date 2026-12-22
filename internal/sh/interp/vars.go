@@ -4,6 +4,7 @@
 package interp
 
 import (
+	"cmp"
 	cryptorand "crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/11ways/nib/internal/sh/expand"
 	"github.com/11ways/nib/internal/sh/internal"
@@ -198,12 +200,39 @@ func (r *Runner) lookupVar(name string) expand.Variable {
 		vr.Kind, vr.Str = expand.String, strconv.FormatUint(uint64(n), 10)
 	case "DIRSTACK":
 		vr.Kind, vr.List = expand.Indexed, r.dirStack
+	case "PIPESTATUS":
+		if r.pipeStatus == nil {
+			break
+		}
+		vr.Kind = expand.Indexed
+		for _, status := range r.pipeStatus {
+			vr.List = append(vr.List, strconv.Itoa(status))
+		}
+	case "SECONDS":
+		vr.Kind, vr.Str = expand.String, strconv.Itoa(int(time.Since(r.started)/time.Second))
+	case "EPOCHSECONDS":
+		vr.Kind, vr.Str = expand.String, strconv.FormatInt(time.Now().Unix(), 10)
+	case "EPOCHREALTIME":
+		now := time.Now()
+		vr.Kind, vr.Str = expand.String, fmt.Sprintf("%d.%06d", now.Unix(), now.Nanosecond()/1000)
+	case "BASHPID":
+		vr.Kind, vr.Str = expand.String, strconv.Itoa(os.Getpid())
+	case "BASH_SUBSHELL":
+		vr.Kind, vr.Str = expand.String, strconv.Itoa(r.depth)
+	case "FUNCNAME", "BASH_SOURCE", "BASH_LINENO":
+		if list := r.frameList(name); list != nil {
+			vr.Kind, vr.List = expand.Indexed, list
+		}
+	case "SHELLOPTS":
+		vr.Kind, vr.Str = expand.String, r.optionNames(0, len(posixOptsTable))
+	case "BASHOPTS":
+		vr.Kind, vr.Str = expand.String, r.optionNames(len(posixOptsTable), len(r.opts))
 	case "0":
 		vr.Kind = expand.String
 		if r.filename != "" {
 			vr.Str = r.filename
 		} else {
-			vr.Str = "gosh"
+			vr.Str = "bash"
 		}
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		if i := int(name[0] - '1'); i < len(r.Params) {
@@ -218,7 +247,91 @@ func (r *Runner) lookupVar(name string) expand.Variable {
 	if vr := r.writeEnv.Get(name); vr.Declared() {
 		return vr
 	}
+	return shellVariable(name)
+}
+
+// shellVersion is the version of Bash whose behavior the interpreter follows.
+var shellVersion = []string{"5", "3", "0", "1", "release", machine()}
+
+func machine() string {
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64", "386": "i686"}[runtime.GOARCH]
+	if arch == "" {
+		arch = runtime.GOARCH
+	}
+	return arch + "-pc-" + osType()
+}
+
+func osType() string {
+	if runtime.GOOS == "linux" {
+		return "linux-gnu"
+	}
+	return runtime.GOOS
+}
+
+// shellVariable is a variable Bash sets as it starts, which the environment did not give and nothing changed.
+func shellVariable(name string) expand.Variable {
+	str := func(s string) expand.Variable { return expand.Variable{Set: true, Kind: expand.String, Str: s} }
+	switch name {
+	case "HOSTNAME":
+		host, _ := os.Hostname()
+		return str(host)
+	case "OSTYPE":
+		return str(osType())
+	case "MACHTYPE":
+		return str(machine())
+	case "HOSTTYPE":
+		arch, _, _ := strings.Cut(machine(), "-")
+		return str(arch)
+	case "BASH":
+		return str("/bin/bash")
+	case "BASH_VERSION":
+		return str(strings.Join(shellVersion[:3], ".") + "(1)-release")
+	case "BASH_VERSINFO":
+		return expand.Variable{Set: true, ReadOnly: true, Kind: expand.Indexed, List: shellVersion}
+	}
 	return expand.Variable{}
+}
+
+// frame is a function being called or a file being sourced: its name, the file its commands are in, and the line that called it.
+type frame struct {
+	name, source string
+	line         uint
+}
+
+// frameList is FUNCNAME, BASH_SOURCE or BASH_LINENO, innermost first; nil where Bash leaves it unset.
+func (r *Runner) frameList(name string) []string {
+	if name == "FUNCNAME" && !r.inFunc || len(r.frames) == 0 {
+		return nil
+	}
+	var list []string
+	for _, f := range slices.Backward(r.frames) {
+		switch name {
+		case "FUNCNAME":
+			list = append(list, f.name)
+		case "BASH_SOURCE":
+			list = append(list, f.source)
+		default:
+			list = append(list, strconv.FormatUint(uint64(f.line), 10))
+		}
+	}
+	return list
+}
+
+// optionNames are the names of the options set among from up to to, joined with colons.
+func (r *Runner) optionNames(from, to int) string {
+	var names []string
+	for i := from; i < to; i++ {
+		if !r.opts[i] {
+			continue
+		}
+		if i < len(posixOptsTable) {
+			names = append(names, posixOptsTable[i].name)
+		} else {
+			names = append(names, bashOptsTable[i-len(posixOptsTable)].name)
+		}
+	}
+	slices.Sort(names)
+	return strings.Join(names, ":")
 }
 
 func (r *Runner) envGet(name string) string {
@@ -233,14 +346,41 @@ func (r *Runner) delVar(name string) {
 	}
 }
 
+// setVarString gives a variable a value and leaves its attributes as they are, as an assignment does.
 func (r *Runner) setVarString(name, value string) {
-	r.setVar(name, expand.Variable{Set: true, Kind: expand.String, Str: value})
+	prev := r.lookupVar(name)
+	if n, v := prev.Resolve(r.writeEnv); n != "" {
+		name, prev = n, v
+	}
+	vr := prev
+	vr.Local = false
+	vr.Set, vr.Kind, vr.Str, vr.List, vr.Indexes, vr.Map = true, expand.String, r.asAttributes(prev, value), nil, nil, nil
+	r.setVarWithIndex(prev, name, nil, vr)
+}
+
+// asAttributes is a value as an assignment to vr stores it, for its declare -i, -l and -u.
+func (r *Runner) asAttributes(vr expand.Variable, value string) string {
+	switch {
+	case vr.Integer:
+		n, err := expand.ArithmString(r.ecfg, value)
+		if err != nil {
+			r.expandErr(err)
+			return value
+		}
+		return strconv.Itoa(n)
+	case vr.Lower:
+		return strings.ToLower(value)
+	case vr.Upper:
+		return strings.ToUpper(value)
+	}
+	return value
 }
 
 func (r *Runner) setVar(name string, vr expand.Variable) {
 	if err := r.setVarErr(name, vr); err != nil {
 		r.errf("%v\n", err)
 		r.exit.code = 1
+		r.readOnlyExit = r.readOnlyExit || errors.Is(err, errReadOnly)
 	}
 }
 
@@ -268,6 +408,9 @@ func (r *Runner) setVarErr(name string, vr expand.Variable) error {
 		var seed [32]byte
 		binary.LittleEndian.PutUint64(seed[:], uint64(atoi(vr.Str)))
 		r.rand = mathrand.New(mathrand.NewChaCha8(seed))
+	}
+	if name == "SECONDS" && vr.Kind == expand.String {
+		r.started = time.Now().Add(-time.Duration(atoi(vr.Str)) * time.Second)
 	}
 	return nil
 }
@@ -308,11 +451,8 @@ func (r *Runner) setVarWithIndex(prev expand.Variable, name string, index syntax
 	case expand.Associative:
 		// if the existing variable is already an AssocArray, try our
 		// best to convert the key to a string
-		w, ok := index.(*syntax.Word)
-		if !ok {
-			return
-		}
-		k := r.literal(w)
+		k, err := expand.Key(r.ecfg, index)
+		r.expandErr(err)
 
 		// TODO: only clone when inside a subshell and getting a var from outside for the first time
 		prev.Map = maps.Clone(prev.Map)
@@ -412,16 +552,12 @@ func (r *Runner) setFunc(name string, body *syntax.Stmt) {
 	r.Funcs[name] = body
 }
 
-func stringIndex(index syntax.ArithmExpr) bool {
-	w, ok := index.(*syntax.Word)
-	if !ok || len(w.Parts) != 1 {
-		return false
+// appended is old with s after it, or for an integer variable their sum, as += stores it.
+func (r *Runner) appended(vr expand.Variable, old, s string) string {
+	if vr.Integer {
+		return r.asAttributes(vr, "("+cmp.Or(old, "0")+")+("+cmp.Or(s, "0")+")")
 	}
-	switch w.Parts[0].(type) {
-	case *syntax.DblQuoted, *syntax.SglQuoted:
-		return true
-	}
-	return false
+	return r.asAttributes(vr, old+s)
 }
 
 // TODO: make assignVal and [setVar] consistent with the [expand.WriteEnviron] interface
@@ -430,30 +566,44 @@ func (r *Runner) assignVal(name string, prev expand.Variable, as *syntax.Assign,
 	if n, v := prev.Resolve(r.writeEnv); n != "" {
 		name, prev = n, v
 	}
+	// An element that grows is set as a whole, from what it holds now.
+	if as.Append && as.Index != nil && as.Value != nil {
+		old, err := expand.Element(r.ecfg, prev, as.Index)
+		r.expandErr(err)
+		grown := prev
+		grown.Set, grown.Kind = true, expand.String
+		grown.Str = r.appended(prev, old, r.assigned(as.Value))
+		return name, grown
+	}
 	prev.Set = true
 	if as.Value != nil {
-		s := r.literal(as.Value)
+		s := r.assigned(as.Value)
 		if !as.Append {
 			prev.Kind = expand.String
 			if valType == "-n" {
 				prev.Kind = expand.NameRef
 			}
-			prev.Str = s
+			prev.Str = r.asAttributes(prev, s)
 			return name, prev
 		}
 		switch prev.Kind {
 		case expand.String, expand.Unknown:
 			prev.Kind = expand.String
-			prev.Str += s
+			prev.Str = r.appended(prev, prev.Str, s)
 		case expand.Indexed:
 			// Appends to the element at index 0, creating it if unset.
+			prev.List, prev.Indexes = slices.Clone(prev.List), slices.Clone(prev.Indexes)
 			if len(prev.List) > 0 && (prev.Indexes == nil || prev.Indexes[0] == 0) {
-				prev.List[0] += s
+				prev.List[0] = r.appended(prev, prev.List[0], s)
 			} else {
-				prev.List, prev.Indexes = internal.SetIndexedElem(prev.List, prev.Indexes, 0, s)
+				prev.List, prev.Indexes = internal.SetIndexedElem(prev.List, prev.Indexes, 0, r.asAttributes(prev, s))
 			}
 		case expand.Associative:
-			// TODO
+			prev.Map = maps.Clone(prev.Map)
+			if prev.Map == nil {
+				prev.Map = map[string]string{}
+			}
+			prev.Map["0"] = r.appended(prev, prev.Map["0"], s)
 		}
 		return name, prev
 	}
@@ -470,22 +620,33 @@ func (r *Runner) assignVal(name string, prev expand.Variable, as *syntax.Assign,
 	elems := as.Array.Elems
 	if valType == "" {
 		valType = "-a" // indexed
-		if len(elems) > 0 && stringIndex(elems[0].Index) {
-			valType = "-A" // associative
+		if prev.Kind == expand.Associative {
+			valType = "-A"
 		}
 	}
 	if valType == "-A" {
 		amap := make(map[string]string, len(elems))
-		for _, elem := range elems {
-			k := r.literal(elem.Index.(*syntax.Word))
-			amap[k] = r.literal(elem.Value)
+		if as.Append {
+			maps.Copy(amap, prev.Map)
 		}
-		if !as.Append {
-			prev.Kind = expand.Associative
-			prev.Map = amap
-			return name, prev
+		for i := 0; i < len(elems); i++ {
+			elem := elems[i]
+			if elem.Index == nil {
+				// m=(k v k2 v2) gives keys and values in turn.
+				k := r.literal(elem.Value)
+				if i++; i < len(elems) && elems[i].Index == nil {
+					amap[k] = r.asAttributes(prev, r.literal(elems[i].Value))
+				} else {
+					amap[k] = ""
+				}
+				continue
+			}
+			k, err := expand.Key(r.ecfg, elem.Index)
+			r.expandErr(err)
+			amap[k] = r.asAttributes(prev, r.literal(elem.Value))
 		}
-		// TODO
+		prev.Kind = expand.Associative
+		prev.Map = amap
 		return name, prev
 	}
 	// The base array which the new elements are set on; empty unless
@@ -502,7 +663,6 @@ func (r *Runner) assignVal(name string, prev expand.Variable, as *syntax.Assign,
 			list = slices.Clone(prev.List)
 			indexes = slices.Clone(prev.Indexes)
 		case expand.Associative:
-			// TODO
 			return name, prev
 		default:
 			// Should only happen if we forgot a case above.
@@ -525,12 +685,12 @@ func (r *Runner) assignVal(name string, prev expand.Variable, as *syntax.Assign,
 					break
 				}
 			}
-			list, indexes = internal.SetIndexedElem(list, indexes, index, r.literal(elem.Value))
+			list, indexes = internal.SetIndexedElem(list, indexes, index, r.asAttributes(prev, r.literal(elem.Value)))
 			index++
 		} else {
 			// Implicit index, advancing for every word.
 			for _, val := range r.fields(elem.Value) {
-				list, indexes = internal.SetIndexedElem(list, indexes, index, val)
+				list, indexes = internal.SetIndexedElem(list, indexes, index, r.asAttributes(prev, val))
 				index++
 			}
 		}

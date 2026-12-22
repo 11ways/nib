@@ -109,6 +109,15 @@ func (inv *invocation) fail(format string, args ...any) {
 	fmt.Fprintf(inv.stderr, inv.name+": "+format+"\n", args...)
 }
 
+// isStdin says whether an operand names the command's own standard input.
+func isStdin(operand string) bool {
+	switch operand {
+	case "-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
+		return true
+	}
+	return false
+}
+
 // path is an operand made absolute against the shell's directory.
 func (inv *invocation) path(operand string) string {
 	if filepath.IsAbs(operand) {
@@ -207,7 +216,7 @@ func (p *catPlan) run(inv *invocation) int {
 		if inv.out.stopped {
 			break
 		}
-		if operand == "-" {
+		if isStdin(operand) {
 			inv.stdin(emit)
 			continue
 		}
@@ -284,12 +293,12 @@ func (p *edgePlan) run(inv *invocation) int {
 				inv.out.emit(record{text: ""})
 			}
 			name := operand
-			if operand == "-" {
+			if isStdin(operand) {
 				name = "standard input"
 			}
 			inv.out.emit(record{text: fmt.Sprintf("==> %s <==", name)})
 		}
-		if operand == "-" {
+		if isStdin(operand) {
 			if p.bytes {
 				status = max(status, p.bytesOfStdin(inv))
 			} else {
@@ -730,7 +739,7 @@ func (p *sedPlan) run(inv *invocation) int {
 		if last != 0 && line >= last {
 			break
 		}
-		if operand == "-" {
+		if isStdin(operand) {
 			inv.stdin(each)
 			continue
 		}
@@ -818,7 +827,7 @@ func (p *wcPlan) run(inv *invocation) int {
 	var total tally
 	for _, operand := range operands {
 		var t tally
-		if operand == "-" {
+		if isStdin(operand) {
 			inv.stdin(func(r record) bool {
 				t.add(r.text, true)
 				return true
@@ -1018,7 +1027,7 @@ func (p *grepPlan) run(inv *invocation) int {
 		if p.quiet && state.matched {
 			break
 		}
-		if operand == "-" {
+		if isStdin(operand) {
 			p.grepRecords(inv, state, "(standard input)", named, func(each func(record) bool) { inv.stdin(each) })
 			continue
 		}
