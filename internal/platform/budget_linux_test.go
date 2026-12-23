@@ -68,8 +68,18 @@ func TestBudgetEndsEverythingInItAtOnce(t *testing.T) {
 func TestBudgetLeavesWhatStaysWithinItAlone(t *testing.T) {
 	b := budgetOf(t, 64<<20)
 	defer b.Close()
-	// The kernel keeps what a program writes and reads of files in memory too, but gives that back before it ends anything.
-	out, err := placed(b, "cat /proc/self/cgroup; cd '"+t.TempDir()+"'; head -c 200000000 /dev/zero >f; cat f f | wc -c")
+	// The kernel keeps what a program writes and reads of files in memory too, but gives that back before it ends anything, unless memory is
+	// the only place the files have, as on a /tmp that is a RAM disk.
+	folder := t.TempDir()
+	if InMemory(folder) {
+		onDisk, err := os.MkdirTemp("/var/tmp", "nib-budget-")
+		if err != nil {
+			t.Skip(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(onDisk) })
+		folder = onDisk
+	}
+	out, err := placed(b, "cat /proc/self/cgroup; cd '"+folder+"'; head -c 200000000 /dev/zero >f; cat f f | wc -c")
 	if err != nil || !strings.Contains(out, filepath.Base(b.path)+"\n") || !strings.HasSuffix(out, "400000000") {
 		t.Errorf("%q, %v", out, err)
 	}
