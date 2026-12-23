@@ -472,6 +472,9 @@ func (p *grepPlan) grepRecords(inv *invocation, state *grepState, name string, n
 			return false
 		}
 		m := r.prefixed(prefix(":", line))
+		if m.isProcess() && !p.invert {
+			m.process = m.process.matched(p.matcher.matches(m.text))
+		}
 		m.match = p.context || m.origin != nil
 		emit(m)
 		return true

@@ -607,3 +607,9 @@ seq 1 100000 > s; set -o pipefail; cat s | head -1; echo $?
 for f in a.txt b.txt; do cat $f; done | rg -n e
 ###
 { echo x; grep foo re.txt; } | rg foo
+###
+ps -o pid,args -p 1 | cut -c1-12
+###
+ps -eo pid,ppid,args | grep -E "^ +1 +0 " | head -1
+###
+ps -ef | sed -n 1p; ps -p 1 -o pid=,comm= | wc -l

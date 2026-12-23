@@ -33,6 +33,8 @@ type record struct {
 	display bool
 	// listed is the path the line names, when the program that printed it read one there.
 	listed *listedLine
+	// process is what the line of ps says, which the terminal prints short while the line is as ps printed it or a cut shortened it.
+	process *processLine
 	// raw is the line's bytes where text does not show them as they are: a byte order mark, a carriage return at the end, invalid UTF-8.
 	raw string
 	// open is set for a last line without a line break, which what the writer writes next goes on.
@@ -247,9 +249,9 @@ func (o *output) unfold() bool {
 	return o.send(record{text: name + ": " + held.text})
 }
 
-// plain is whether r is a line of text alone: no file's line, no grep or diff row, no path a program named, no reshaped git line.
+// plain is whether r is a line of text alone: no file's line, no grep or diff row, no path or process a program named, no reshaped git line.
 func plain(r record) bool {
-	return r.origin == nil && r.listed == nil && r.shape == nil && r.kept == nil && r.raw == "" && r.input == "" &&
+	return r.origin == nil && r.listed == nil && r.process == nil && r.shape == nil && r.kept == nil && r.raw == "" && r.input == "" &&
 		!r.match && !r.context && !r.added && !r.separator && !r.display
 }
 

@@ -128,9 +128,10 @@ The tool description says plainly:
   and `log`, and `show` and `log` in git's default format) when its output goes to the model: it runs the real git and
   prints each folder of a path list once, a stat row's bar as the exact counts it draws, a diff's lines as rows of the
   files as they are now, and each commit header as one line (short hash, the author's email unless it is the user's own,
-  local date to the minute), the one place besides `ls -l` its output differs in content;
+  local date to the minute), the one place besides `ls -l` and `ps` its output differs in content;
 - `find` and `ls` are nib's own the same way for the forms that print one path a line: the real program runs, and each
   folder of its paths prints once; for `ls -l`, so does what most rows of its columns share (section 5.4, "ls -l");
+- `ps` is nib's own the same way for the forms that end in a command line, which prints short (section 5.4, "ps");
 - every other command, and those names in any other position or written as a path (`/usr/bin/grep`), is the real
   program;
 - `type cat` and `command -v cat` name the system program, since that is what runs elsewhere [missing].
@@ -328,7 +329,43 @@ day), and names the columns that are left; a row prints its size, time and name,
   `ls`'s line, so `cut -c1-150`, `head` and `grep` between `ls` and the terminal keep it, and programs, files and the log
   get `ls`'s own lines. A row numbered with its log line stays whole.
 
-**git-each:** the one nib command without a system program of the name, for workspaces that hold many repositories,
+**ps** (`ps.go`, `process.go`): agents mostly read `ps -eo ...,args` through `cut -c1-N`, and of 208 rows of Java
+processes they read in a month, 172 ended before the class, in options every such process has. So the terminal prints
+what tells which program a process is, and leaves out the rest.
+- **A line is read strictly**: the columns are those `-o` asks for, or the ones the header of `ps aux`, `ps -ef` and the
+  like names, each with a known number of words, and the last must be `args`, `cmd` or `command`. Any other form (`comm`,
+  a renamed column, `--forest`, `-H`, `-O`) prints as `ps` wrote it, and so does a line that does not fit its columns.
+- **Left out**: the padding, `/usr/bin/` and the like before a program, and between `java` and its class, `-jar` or `-m`
+  all options, as one `…`, with the folder of the `java`. The user's home folder prints as `~/` where a word starts with
+  it. An option's value may hold spaces, which `ps` does not tell from the ones between words, so on Linux nib takes the
+  words from `/proc/PID/cmdline` when they are the ones `ps` printed.
+- **Added**: `(in FOLDER)` on rows that show the same command for processes working in different folders, from
+  `/proc/PID/cwd`; only rows that reach the terminal count. The sandbox lets a program see the machine's processes but
+  not where they work, so there nib does not tell it either.
+- **Secrets** print as `[redacted]`, by the forms the ledger's texts are cleaned with (`decider.Redact`). The log, and a
+  program that reads `ps`, get them as they are; a model that judges or summarizes the output reads the lines as they
+  print (`sink.reworded`).
+- **Between nib's own commands** a record's text stays `ps`'s line, so `grep`, `rg` and `head` see what they would under
+  bash. A `cut` to a width (`-c1-N`) passes on the cut line, as bash's would, and the width, which the short line then
+  fills; `(in FOLDER)` stays inside it, losing its first parts before the command loses its end. When a `grep` matched
+  only options left out, the first match prints between the marks (`java … -Dapp=shop … org.example.Main`). A line
+  changed any other way (`grep -n`, `cut -c5-`) prints as it is.
+
+**busy** (`busy.go`, `platform/processes_linux.go`): the answer to "what uses the machine", which agents otherwise put
+together from `uptime`, `free` and `ps --sort`. It reads every process's processor time twice, `busySample` (0.5 s) apart,
+so a row tells what is used now, where `ps` gives the average over a process's life, and its memory without files' pages
+and what it shares, so the sums of a folder count nothing twice.
+- **By folder**, since that is what tells one session's work from another's: a process counts for the repository its
+  working folder is in, else for that folder. One that uses less than a twelfth (`busyParts`) of all that is used counts
+  for the folder above it, and so on up to `/`, which prints as `elsewhere` with the processes whose folder is another
+  user's to see. A folder below which another has a row prints as `rest of FOLDER`.
+- **It is a command and no tool**: a tool's definition is in every session's context, which costs more than all `ps`
+  output agents read. The tool description names it; the first `busy` of an agent says that `busy DIR` lists processes.
+- Like `git-each` it has no system program, runs wherever its output goes, and gives way to a program of its name on
+  `PATH`. Only Linux tells nib what it needs, so elsewhere there is no such command, and in the sandbox, which hides
+  where processes work, it is refused.
+
+**git-each:** a nib command without a system program of the name, as `busy` is, for workspaces that hold many repositories,
 where agents otherwise write the same `for r in ...; do git -C $r ...; done` loop again and again. It is an own command
 (`renders`) like `git`, classified the same way, so where its output reaches the model each repository's git is nib's
 `gitPlan` with `-C` and git's output is shaped as git's own is. The repositories are `engine.Repositories`, the walk

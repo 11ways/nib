@@ -86,7 +86,7 @@ func (e *Engine) revisionAt(ctx *Context, path, rev, selector string) (*revision
 	if err != nil {
 		return nil, err
 	}
-	repository := repositoryOf(anchor.canonical)
+	repository := RepositoryOf(anchor.canonical)
 	if repository == "" {
 		return nil, nil
 	}

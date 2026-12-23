@@ -23,7 +23,7 @@ const (
 )
 
 // Event is one decision, rule verdict or summary as the ledger keeps it: what was asked, who answered, what it cost and what came of it.
-// It holds no program output, only its size and what the model made of it, and no text that looks like a secret (redacted).
+// It holds no program output, only its size and what the model made of it, and no text that looks like a secret (Redact).
 type Event struct {
 	Time time.Time `json:"time"`
 	Call string    `json:"call"`
@@ -80,7 +80,7 @@ func (l Ledger) record(e Event, started time.Time) {
 	e.Time = time.Now().UTC()
 	e.Millis = time.Since(started).Milliseconds()
 	for _, text := range []*string{&e.Command, &e.Purpose, &e.Expect, &e.Failure} {
-		*text = redacted(*text)
+		*text = Redact(*text)
 	}
 	if command := []rune(e.Command); len(command) > commandChars {
 		e.Command = fmt.Sprintf("%s... (%d more characters)", string(command[:commandChars]), len(command)-commandChars)

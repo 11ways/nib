@@ -335,6 +335,31 @@ program or redirected to a file. `type cat` names the system program.
   A file's link count prints only where it is not 1 (`2 links`), a folder's never, nor a symlink's `lrwxrwxrwx`. A
   short listing the header would not shorten stays as it is, and a real program, a file and the log get `ls`'s own
   lines.
+- **ps** says which program each process is: rows lose their padding and a Java program its JVM options (shown as `…`),
+  since a line cut to a width otherwise ends before the class. Processes that look the same name the folder they work in
+  (Linux only), and what looks like a password or token prints as `[redacted]`:
+
+  ```
+  PID PPID %CPU RSS COMMAND
+  1140346 2222 104 3866424 java … org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.8.0  (in ~/shop/api)
+  1325946 2222 52.9 1881208 java … org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.8.0  (in ~/shop/web)
+  1786504 1785982 66.3 509244 node ~/shop/tools/dev.js build
+  ```
+
+  `grep` still searches `ps`'s own lines, and an option it matched prints; `cut -c1-N` takes its width from the short
+  line. A real program, a file and the log get `ps`'s own lines.
+- **busy** (Linux only) shows what uses the machine now, by the folder processes work in: a repository, or a folder that
+  uses a good part of the machine. `busy DIR` lists the processes working at or below `DIR`, with their PIDs:
+
+  ```
+  load 29.82 32.75 31.81 on 16 cores, 92% busy now; 18G of 61G memory available; up 2h51m
+  CPU% (100 is a core) MEM PROCESSES FOLDER: MAIN PROGRAMS
+  527 4.6G 24 ~/game: blender, python3 capture.py ×2
+  219 5.2G 6 ~/shop/api: java GradleDaemon ×2, node dev.js
+  43 6.9G 178 rest of ~: firefox, plasmashell
+  ```
+
+  It watches for half a second; memory is what a process holds of its own, without what it shares.
 - **git-each ARGS** runs `git ARGS` in every repository below the current directory, each repository's output under a
   `==> NAME <==` header, or as `NAME: LINE` when it is one plain line, so `git-each status -sb` gives a clean
   repository's branch and how far it is ahead or behind on one line, and `git-each log --oneline --branches --not

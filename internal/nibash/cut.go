@@ -233,7 +233,8 @@ func (p *cutPlan) run(inv *invocation) int {
 }
 
 // cut is what cut prints for r: r itself when it keeps all of it; the file's line with the stretches it keeps when r is that line, without
-// color codes, and the stretches fall between its characters; else plain text.
+// color codes, and the stretches fall between its characters; else plain text. A line of ps cut to a width stays one, for the terminal to
+// print as much of the short line.
 func (p *cutPlan) cut(r record) record {
 	// cut ends every line, also a last one that had no line break.
 	r.open = false
@@ -242,7 +243,14 @@ func (p *cutPlan) cut(r record) record {
 	held := o != nil && !r.display && r.kept == nil && o.source.View != nil && o.line >= 1 && o.line <= len(o.source.View.Lines) &&
 		o.source.View.Lines[o.line-1] == r.text && engine.Visible(r.text) == r.text && strings.HasPrefix(text, r.text)
 	pieces, whole := p.pieces(text)
+	width := 0
+	if len(p.ranges) == 1 && p.ranges[0][0] == 1 && r.isProcess() {
+		width = p.ranges[0][1]
+	}
 	if whole {
+		if width > 0 {
+			r.process = r.process.cut(r.text, width)
+		}
 		return r
 	}
 	var b strings.Builder
@@ -251,6 +259,9 @@ func (p *cutPlan) cut(r record) record {
 	}
 	cut := b.String()
 	plain := lineRecord(cut, true)
+	if width > 0 {
+		plain.process = r.process.cut(plain.text, width)
+	}
 	if !held {
 		return plain
 	}

@@ -42,8 +42,8 @@ var secretForms = sync.OnceValue(func() []struct {
 // longRun is a run long enough to be a random token, which random tells from a name or a hash.
 var longRun = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`[A-Za-z0-9_+=-]{32,}`) })
 
-// redacted is text without what looks like a key, a token or a password.
-func redacted(text string) string {
+// Redact is text without what looks like a key, a token or a password.
+func Redact(text string) string {
 	for _, s := range secretForms() {
 		text = s.form.ReplaceAllString(text, s.kept)
 	}

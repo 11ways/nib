@@ -72,7 +72,9 @@ var ownCommands = []command{
 	{name: "git", prepare: prepareGit, renders: true},
 	{name: "find", prepare: prepareFind, renders: true},
 	{name: "ls", prepare: prepareLs, renders: true},
+	{name: "ps", prepare: preparePs, renders: true},
 	{name: gitEach, prepare: prepareGitEach, renders: true},
+	{name: busyName, prepare: prepareBusy, renders: true},
 }
 
 // commands are nibash's own commands by name.
@@ -272,6 +274,8 @@ type rgEvent struct {
 			Match struct {
 				Text string `json:"text"`
 			} `json:"match"`
+			Start int `json:"start"`
+			End   int `json:"end"`
 		} `json:"submatches"`
 		Stats struct {
 			MatchedLines int `json:"matched_lines"`
@@ -297,15 +301,20 @@ func (p *rgPlan) run(inv *invocation) int {
 	cmd.Dir = inv.dir
 	cmd.Stderr = inv.stderr
 	reads := len(p.operands) == 0 || slices.Contains(p.operands, "-")
+	// processes are the lines of ps among those ripgrep reads, by number, which the terminal prints short as grep's.
+	processes := map[int]*processLine{}
 	if reads && inv.in.reader != nil && inv.in.rows == nil {
 		cmd.Stdin = inv.in.file
 	} else if reads && (inv.in.link != nil || inv.in.rows != nil) {
 		// Records from other nib commands reach ripgrep as their text.
 		var buffer bytes.Buffer
-		for {
+		for line := 1; ; line++ {
 			r, ok := inv.in.next()
 			if !ok {
 				break
+			}
+			if r.isProcess() {
+				processes[line] = r.process
 			}
 			buffer.WriteString(r.bytes() + r.lineBreak())
 		}
@@ -401,6 +410,13 @@ func (p *rgPlan) run(inv *invocation) int {
 			}
 			r := lineRecord(text, true).prefixed(prefix)
 			r.match, r.context, r.input = event.Type == "match", event.Type == "context", path
+			if process := processes[number]; process != nil && path == "<stdin>" {
+				var spans [][]int
+				for _, m := range event.Data.Submatches {
+					spans = append(spans, []int{m.Start, m.End})
+				}
+				r.process = process.matched(spans)
+			}
 			if s := source(path); !p.only && s != nil && s.View != nil {
 				r.origin = &origin{source: s, line: number}
 			}

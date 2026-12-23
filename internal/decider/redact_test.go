@@ -24,7 +24,7 @@ func TestTheLedgerHoldsNoTextThatLooksLikeASecret(t *testing.T) {
 		"check aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF":                                                "check [redacted]",
 		"cat <<E\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\nx/y\n-----END RSA PRIVATE KEY-----\nE": "cat <<E\n[redacted]\nE",
 	} {
-		if got := redacted(sent); got != want {
+		if got := Redact(sent); got != want {
 			t.Errorf("%q\n got %q\nwant %q", sent, got, want)
 		}
 	}
@@ -39,7 +39,7 @@ func TestTheLedgerHoldsNoTextThatLooksLikeASecret(t *testing.T) {
 		"grep -rn 'apiKey' src | head -5",
 		"rg 'token: ' docs",
 	} {
-		if got := redacted(kept); got != kept {
+		if got := Redact(kept); got != kept {
 			t.Errorf("%q became %q", kept, got)
 		}
 	}

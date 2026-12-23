@@ -98,9 +98,9 @@ func (sess *session) execMiddleware(next interp.ExecHandlerFunc) interp.ExecHand
 		if handled, err := c.editsInPlace(ctx, name, args); handled {
 			return err
 		}
-		// git-each is nib's wherever its output goes; where it reaches neither the model nor a nib command, nothing is shaped.
-		if !ok && name == gitEach {
-			if handled, err := c.eachAsProgram(ctx, args); handled {
+		// git-each and busy are nib's wherever their output goes; where it reaches neither the model nor a nib command, nothing is shaped.
+		if !ok && (name == gitEach || name == busyName) {
+			if handled, err := c.asProgram(ctx, args); handled {
 				return err
 			}
 		}

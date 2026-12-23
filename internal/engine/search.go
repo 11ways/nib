@@ -47,8 +47,8 @@ func isRepository(folder string) bool {
 	return err == nil && (!info.IsDir() || exists(filepath.Join(marker, "HEAD")))
 }
 
-// repositoryOf is the folder of the repository holding location, or "" outside git.
-func repositoryOf(location string) string {
+// RepositoryOf is the folder of the repository holding location, or "" outside git.
+func RepositoryOf(location string) string {
 	for directory := location; ; directory = filepath.Dir(directory) {
 		if isRepository(directory) {
 			return directory
@@ -125,14 +125,14 @@ func gitAt(ctx context.Context, repository, directory string, args ...string) *e
 
 // Tracked reports whether git tracks the file at path; without git, or outside a repository, nothing is.
 func Tracked(path string) bool {
-	repository := repositoryOf(filepath.Dir(path))
+	repository := RepositoryOf(filepath.Dir(path))
 	return repository != "" && gitAt(context.Background(), repository, filepath.Dir(path), "ls-files", "--error-unmatch", "--", filepath.Base(path)).Run() == nil
 }
 
 // Ignored reports whether the ignore rules of the repository holding directory, a canonical path, cover it; false outside git, for a
 // repository's own folder, or without git.
 func Ignored(directory string) bool {
-	repository := repositoryOf(directory)
+	repository := RepositoryOf(directory)
 	relative, ok := inside(repository, directory)
 	if repository == "" || !ok {
 		return false
@@ -308,7 +308,7 @@ func repositories(ctx context.Context, root string, most int) (found []string, c
 		}
 		return nil
 	}
-	repository := repositoryOf(root)
+	repository := RepositoryOf(root)
 	if repository != "" && repository != root {
 		within, _ := inside(repository, root)
 		if untracked(ctx, repository, within) {
@@ -403,7 +403,7 @@ func hiddenRepositories(ctx context.Context, roots []string, globs []string) ([]
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		if repository := repositoryOf(root); repository != "" {
+		if repository := RepositoryOf(root); repository != "" {
 			if err := visit(root, repository); err != nil {
 				return nil, nil, err
 			}

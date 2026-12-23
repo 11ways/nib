@@ -93,6 +93,11 @@ func shape(ctx context.Context, rows []row, raw string, log saved, d decision) [
 	summarizer := d.summary()
 	if plain && (model || summarizer != nil) {
 		lines = plainLines([]byte(raw))
+		for at, text := range d.reworded {
+			if at <= len(lines) {
+				lines[at-1] = text
+			}
+		}
 		entries, legend = dedupe(lines)
 	}
 	from, to := chosenSpan(rows, files)

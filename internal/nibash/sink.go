@@ -88,6 +88,9 @@ type sink struct {
 	spill           *spill
 	// printed, when set, gets the output's text as render reads it.
 	printed func(text string)
+	// reworded are the log lines that print in other words than the log has, a line of ps without secrets and its options, which is what a
+	// model reads of them too; collect sets it.
+	reworded map[int]string
 }
 
 // entry is a record, or the bytes written between two; part marks bytes whose others were not held.
@@ -286,6 +289,8 @@ type decision struct {
 	teach func(lesson string) bool
 	// limit is a find listing's target rows; zero uses the shell's normal output policy.
 	limit int
+	// reworded are the log lines whose text a model reads as they print (sink.reworded).
+	reworded map[int]string
 }
 
 // asked names the purpose in notes: the call's description, or what the agent expects when it gave only that or read with skim.
@@ -336,6 +341,7 @@ func (s *sink) render(e *engine.Engine, ctx *engine.Context, logs *logDirectory,
 		if s.printed != nil {
 			s.printed(raw)
 		}
+		d.reworded = s.reworded
 		rows, footer = fit(ctx.Ctx, rows, raw, d, save)
 	}
 	least := foldMin
@@ -439,6 +445,7 @@ func (s *sink) collect(e *engine.Engine, ctx *engine.Context, entries []entry, b
 			reached[r.shape.part]++
 		}
 	}
+	apart := processesApart(entries)
 	var items []item
 	var raw strings.Builder
 	log := &rawLog{w: &raw, newlines: base}
@@ -505,6 +512,13 @@ func (s *sink) collect(e *engine.Engine, ctx *engine.Context, entries []entry, b
 				own = append(own, at)
 			}
 			text = shown
+		}
+		if r.isProcess() {
+			text = r.process.shown(apart)
+			if s.reworded == nil {
+				s.reworded = map[int]string{}
+			}
+			s.reworded[at] = text
 		}
 		if r.origin == nil {
 			plain = append(plain, engine.PlainLine{At: len(plain) + 1, Text: engine.PlainText(text)})

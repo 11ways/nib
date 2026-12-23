@@ -212,15 +212,20 @@ func (h *headedWriter) Write(b []byte) (int, error) {
 	return h.w.Write(b)
 }
 
-// eachAsProgram runs git-each where its output goes neither to the model nor to a nib command, as into a file or a real program, which
-// gets git's own lines under the headers; handled is false when a real program of that name runs instead.
-func (c *call) eachAsProgram(ctx context.Context, args []string) (handled bool, err error) {
+// asProgram runs a command of nib's that no system program has, git-each or busy, where its output goes neither to the model nor to a nib
+// command, as into a file or a real program, which gets git's own lines under git-each's headers; handled is false when a real program of
+// that name runs instead.
+func (c *call) asProgram(ctx context.Context, args []string) (handled bool, err error) {
 	hc := interp.HandlerCtx(ctx)
-	if _, err := interp.LookPathDir(hc.Dir, hc.Env, gitEach); err == nil {
+	if _, err := interp.LookPathDir(hc.Dir, hc.Env, args[0]); err == nil {
 		return false, nil
 	}
-	inv := &invocation{ctx: ctx, call: c, name: gitEach, dir: hc.Dir, stderr: hc.Stderr, in: &input{}, out: &output{ctx: ctx, writer: hc.Stdout}}
-	if status := (&eachPlan{args: args[1:]}).run(inv); status != 0 {
+	p, err := commands[args[0]].prepare(args[0], args[1:])
+	if err != nil {
+		return false, nil
+	}
+	inv := &invocation{ctx: ctx, call: c, name: args[0], dir: hc.Dir, stderr: hc.Stderr, in: &input{}, out: &output{ctx: ctx, writer: hc.Stdout}}
+	if status := p.run(inv); status != 0 {
 		return true, interp.ExitStatus(status)
 	}
 	return true, nil
