@@ -716,9 +716,11 @@ func mirrored(w io.Writer) io.Writer {
 }
 
 // jobsRunningOn are the notes on the jobs the call started that still run as it answers, whose later output only their logs get; a disowned
-// job is no longer the shell's to name. A job a kill is ending gets a moment to end first, as a kill 0 of the call ends what it started.
+// job is no longer the shell's to name.
 func (c *call) jobsRunningOn() []string {
 	var notes []string
+	patience, cancel := context.WithTimeout(context.Background(), settling)
+	defer cancel()
 	table := c.session.jobs
 	for _, j := range table.all() {
 		table.mu.Lock()
@@ -727,24 +729,33 @@ func (c *call) jobsRunningOn() []string {
 		if r := j.runner(); r == nil || r.origin != c || disowned {
 			continue
 		}
-		j.mu.Lock()
-		killed := j.killed != 0 || j.ending
-		j.mu.Unlock()
-		if killed {
-			select {
-			case <-j.done:
-			case <-time.After(killedJobEnds):
-			}
-		}
-		if j.running() {
+		if j.settle(patience); j.running() {
 			notes = append(notes, fmt.Sprintf("[job %%%d runs on; its output from now on goes only to %s]", j.id, j.log))
 		}
 	}
 	return notes
 }
 
-// killedJobEnds is how long a call waits as it answers for a job a kill is ending to end.
-const killedJobEnds = 200 * time.Millisecond
+// settling is how long a call waits at most, as it answers, for its jobs to settle: a busy machine takes its time over it.
+const settling = time.Second
+
+// settle waits for j to be what a call can say of it, done or running a program: one whose last program is gone is done in a moment, as is
+// one that a kill or a want of memory is ending, and one that has only started runs its program in as short a time.
+func (j *job) settle(patience context.Context) {
+	for j.running() && patience.Err() == nil {
+		j.mu.Lock()
+		ending := j.killed != 0 || j.ending
+		j.mu.Unlock()
+		if shell := j.runner(); !ending && shell.halt() == nil && shell.runsPrograms() {
+			return
+		}
+		select {
+		case <-j.done:
+		case <-patience.Done():
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
 
 func errorText(err error) string {
 	text := err.Error()
