@@ -353,6 +353,11 @@ program or redirected to a file. `type cat` names the system program.
   nib, by its client's going, SIGTERM, SIGINT or SIGHUP, ends the calls and jobs that run; a disowned job's program runs
   past it and goes on printing to its log. A log that is full at 64 MiB keeps the output's last lines too, under a line
   saying how much it leaves out.
+- **Memory.** On Linux with systemd, the programs of a call and of the jobs it starts may hold 2 GB together, and no
+  swap. A call that needs more is stopped, every program of it at once, and says so; `memory: "8G"` gives a call more.
+  Files a program only reads or writes do not count, as the kernel gives their memory back first. When the whole machine
+  runs out, what nibash started goes before your other programs. A server a call leaves running keeps to that call's
+  limit; one that must go on whatever happens belongs in a unit of its own (`systemd-run --user`).
 - **Timers.** Where Claude Code was started with nib's channel, the `timer` tool sends the main agent a message later:
   `every: 50` each 50 minutes whatever happens, `idle: 5` only once the session has been idle for 5 minutes, and again
   after each further idle stretch, so `idle: 50` keeps the prompt cache warm without interrupting work; `once` sends
@@ -463,6 +468,10 @@ by the decision model, with the programs the call runs, when `match` hits the co
 `program` (and `args`), only when the call runs it; they are skipped without a model. A refused call runs nothing and
 exits 126. The nearest `nib.json` with rules at or above the call's directory applies.
 
+`{"unlimited": ["zenit-dev"]}` names programs, by base name, that nibash starts without its memory limit and does not
+mark as the first to go, for one that watches over its own memory. The nearest `nib.json` with `unlimited` applies, and
+hides no rules above it.
+
 ## Named directories
 
 nib shortens long paths with names: `~orm/workflow/Repo.java`. Names work in every tool and, unquoted, in nibash;
@@ -520,6 +529,7 @@ hook that never reported. Its slash commands open panes: `/nibash` (commands and
 | --- | --- | --- |
 | `NIB_DIRECTORY` | working directory | the project directory |
 | `NIB_SHELL` | on | `0` turns nibash off |
+| `NIB_MEMORY` | `2G` | what the programs of one nibash call may hold together (Linux with systemd); `off` sets no limit |
 | `NIB_SANDBOX` | unset | `1` confines every tool to the roots |
 | `NIB_SANDBOX_NETWORK` | unset | `1` gives sandboxed programs the network |
 | `NIB_SANDBOX_BIND` | unset | directories (`:` separated) bound read-only in the sandbox |

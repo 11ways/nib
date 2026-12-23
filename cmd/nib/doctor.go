@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"github.com/11ways/nib/internal/decider"
 	"github.com/11ways/nib/internal/hookstate"
 	"github.com/11ways/nib/internal/names"
+	"github.com/11ways/nib/internal/nibash"
+	"github.com/11ways/nib/internal/platform"
 	"github.com/11ways/nib/internal/providers"
 	"github.com/11ways/nib/internal/server"
 	"github.com/11ways/nib/internal/setup"
@@ -51,7 +54,9 @@ type finding struct{ level, text, fix string }
 type doctor struct {
 	directory, home string
 	env             func(string) string
-	findings        []finding
+	// budgets says why the system limits no program's memory, nil when it does; tests stand in for it.
+	budgets  func() error
+	findings []finding
 }
 
 func (d *doctor) ok(format string, args ...any) {
@@ -91,7 +96,7 @@ func runDoctor(args []string) int {
 	}
 	home, _ := os.UserHomeDir()
 	directory, _ := os.Getwd()
-	d := &doctor{directory: directory, home: home, env: os.Getenv}
+	d := &doctor{directory: directory, home: home, env: os.Getenv, budgets: platform.Budgets}
 	d.examine(context.Background())
 	return d.report(os.Stdout)
 }
@@ -216,6 +221,27 @@ func (d *doctor) tools() {
 	if d.env("NIB_SANDBOX") == "1" && d.env("NIB_SHELL") != "0" {
 		if _, err := exec.LookPath("bwrap"); err != nil {
 			d.fail("install bubblewrap (Linux only), or set NIB_SHELL=0 to offer the file tools alone", "NIB_SANDBOX=1 needs bwrap, which is not on PATH, so nib does not start")
+		}
+	}
+	if d.env("NIB_SHELL") != "0" {
+		d.memory()
+	}
+}
+
+// memory checks that one command cannot take all of the machine's memory, which nib sees to on Linux only.
+func (d *doctor) memory() {
+	bytes, err := memoryLimit(d.env)
+	switch {
+	case err != nil:
+		d.fail("set NIB_MEMORY to a size like 2G, or unset it", "%v, so nib does not start", err)
+	case runtime.GOOS != "linux":
+	case bytes == 0:
+		d.warn("unset NIB_MEMORY", "NIB_MEMORY=off leaves nibash's programs without a memory limit, so one can take all of this machine's")
+	default:
+		if err := d.budgets(); err != nil {
+			d.warn("", "nibash's programs run without a memory limit: %v", err)
+		} else {
+			d.ok("a nibash call's programs share %s of memory", nibash.Amount(bytes))
 		}
 	}
 }

@@ -79,6 +79,9 @@ type Shell interface {
 	Description() string
 	// Expects says whether a model reads a call's expect argument, which is offered only then.
 	Expects() bool
+	// Memory is what the programs of a call may hold together unless the call asks for another amount, as its memory argument writes it; ""
+	// where nothing limits them, and the argument is not offered.
+	Memory() string
 	// Hint is a line for the server instructions of a server in directory, "" when none applies.
 	Hint(directory string) string
 	// Run executes one nibash call for the agent under key, one per agent of a client; jobs it starts stay with that key.
@@ -150,6 +153,8 @@ type ShellCall struct {
 	Expect      string
 	Timeout     *int
 	Background  bool
+	// Memory is what the call's programs may hold together, a size like 8G; "" leaves it to the shell.
+	Memory string
 	// Push, when set, puts a message in the calling agent's conversation on its own, waking it; nil when nothing reaches that agent.
 	Push func(content string, meta map[string]string) error
 }
@@ -337,7 +342,7 @@ func New(options Options) *Server {
 	own(&mcp.Tool{Name: "edit", Description: EditDescription, Annotations: writes, Meta: always}, editSchema, s.edit, true)
 	own(&mcp.Tool{Name: "write", Description: writeDescription, Annotations: writes, Meta: always}, writeSchema, s.write, true)
 	if options.Shell != nil {
-		own(&mcp.Tool{Name: "nibash", Description: options.Shell.Description(), Annotations: writes, Meta: always}, nibashSchema(options.Shell.Expects()), s.nibash, false)
+		own(&mcp.Tool{Name: "nibash", Description: options.Shell.Description(), Annotations: writes, Meta: always}, nibashSchema(options.Shell.Expects(), options.Shell.Memory()), s.nibash, false)
 		own(&mcp.Tool{Name: "nibash_status", Description: statusDescription, Annotations: readOnly}, statusSchema, s.nibashStatus, false)
 		own(&mcp.Tool{Name: engine.Skim, Description: skimDescription, Annotations: readOnly, Meta: always}, skimSchema, s.skim, false)
 	}
@@ -1485,6 +1490,9 @@ func (s *Server) nibash(ctx *engine.Context, args arguments, notes *[]string, c 
 		return engine.Result{}, err
 	}
 	if call.Background, _, err = args.flag("background", notes); err != nil {
+		return engine.Result{}, err
+	}
+	if call.Memory, _, err = args.text("memory"); err != nil {
 		return engine.Result{}, err
 	}
 	call.Push = s.pushes(c)

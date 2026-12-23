@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -104,11 +105,16 @@ func (p *patient) register(entry string) {
 	p.write(filepath.Join(p.home, ".claude.json"), `{"mcpServers": {"nib": `+entry+`}}`, 0o644)
 }
 
+// doctor examines the patient, whose system limits its programs' memory.
+func (p *patient) doctor() *doctor {
+	return &doctor{directory: p.project, home: p.home, env: os.Getenv, budgets: func() error { return nil }}
+}
+
 // examined is what doctor finds but for its ok lines, each as "level: text", and the exit status. A .git of the real temporary folder,
 // above the patient's own, is not its.
 func (p *patient) examined() (found []string, status int) {
 	p.t.Helper()
-	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d := p.doctor()
 	d.examine(context.Background())
 	d.findings = slices.DeleteFunc(d.findings, func(f finding) bool {
 		return strings.Contains(f.text, "/.git is no") && !strings.HasPrefix(f.text, p.root)
@@ -137,7 +143,7 @@ func (p *patient) finds(status int, want ...string) {
 func TestDoctorFindsNothingWrongWhereNibSetupRan(t *testing.T) {
 	p := newPatient(t)
 	p.finds(0)
-	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d := p.doctor()
 	d.program()
 	d.registration()
 	var out strings.Builder
@@ -179,6 +185,31 @@ func TestDoctorTellsWhichProgramsAreMissing(t *testing.T) {
 	p.write(filepath.Join(p.bin, "nib"), "#!/bin/sh\n", 0o755)
 	if found, _ := p.examined(); !strings.HasPrefix(found[0], "warn: nib ") || !strings.Contains(found[0], ", but PATH finds another copy at "+p.bin+"/nib") {
 		t.Fatalf("%q", found)
+	}
+}
+
+func TestDoctorTellsWhereNothingLimitsACallsMemory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("nib limits memory on Linux only")
+	}
+	d := newPatient(t).doctor()
+	for _, step := range []struct {
+		value string
+		why   error
+		want  finding
+	}{
+		{"", nil, finding{levelOK, "a nibash call's programs share 2G of memory", ""}},
+		{"512M", nil, finding{levelOK, "a nibash call's programs share 512M of memory", ""}},
+		{"", errors.New("no busctl"), finding{levelWarn, "nibash's programs run without a memory limit: no busctl", ""}},
+		{"off", nil, finding{levelWarn, "NIB_MEMORY=off leaves nibash's programs without a memory limit, so one can take all of this machine's", "unset NIB_MEMORY"}},
+		{"lots", nil, finding{levelFail, "NIB_MEMORY=lots is neither a size like 2G nor off, so nib does not start", "set NIB_MEMORY to a size like 2G, or unset it"}},
+	} {
+		t.Setenv("NIB_MEMORY", step.value)
+		d.findings, d.budgets = nil, func() error { return step.why }
+		d.memory()
+		if len(d.findings) != 1 || d.findings[0] != step.want {
+			t.Errorf("NIB_MEMORY=%q, %v: %+v", step.value, step.why, d.findings)
+		}
 	}
 }
 
@@ -238,7 +269,7 @@ func TestDoctorStartsEachProvider(t *testing.T) {
 		return `{"command": "nib", "args": ["--provider", "fake=` + program + `"]}`
 	}
 	p.register(entry("nib"))
-	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d := p.doctor()
 	d.providers(context.Background(), d.registration())
 	if !slices.ContainsFunc(d.findings, func(f finding) bool {
 		return f.level == levelOK && strings.HasPrefix(f.text, "the provider fake starts and offers ")
@@ -265,7 +296,7 @@ func TestDoctorFindsFoldersNibCannotTrustAndStrayRepositories(t *testing.T) {
 	p.write(filepath.Join(p.root, ".git"), "gitdir: /elsewhere\n", 0o644)
 	p.write(filepath.Join(p.project, "nib.json"), "{", 0o644)
 	p.finds(1, "warn: nib.json is not valid JSON", "fail: "+contact.RuntimeDirectory()+" is not a folder only you may enter", "warn: "+stray+" is no git repository")
-	d := &doctor{directory: p.project, home: p.home, env: os.Getenv}
+	d := p.doctor()
 	d.repositories()
 	if d.findings[0].fix != "rmdir "+stray {
 		t.Fatalf("%+v", d.findings[0])

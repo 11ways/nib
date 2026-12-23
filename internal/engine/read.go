@@ -773,8 +773,8 @@ func formatAge(t time.Time) string {
 var sizePattern = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)` + jsSpace + `*([kmg]?)(?:i?b)?$`)
 var agePattern = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?)` + jsSpace + `*([smhdw])$`)
 
-// parseSize is the bytes in a size like 512, 20k, 1.5M or 2GiB; units count in 1024s.
-func parseSize(input string) (int64, error) {
+// ParseSize is the bytes in a size like 512, 20k, 1.5M or 2GiB; units count in 1024s.
+func ParseSize(input string) (int64, error) {
 	match := sizePattern.FindStringSubmatch(js.Trim(input))
 	if match == nil {
 		return 0, fmt.Errorf("Size %s is not like 512, 20k, 1.5M or 2G", js.Quote(input))

@@ -483,6 +483,7 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	}
 	cmd.Dir = hc.Dir
 	platform.Prepare(cmd)
+	limited := c.watch(cmd, hc.Dir, args[0])
 	if stdin, ok := ctx.Value(stdinKey{}).(*os.File); ok {
 		cmd.Stdin = stdin
 	} else if hc.Stdin != nil {
@@ -570,6 +571,7 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		p.Close()
 	}
 	pgid := cmd.Process.Pid
+	limited.started(pgid)
 	// A program the OS cannot hold as a group could leave what it starts running past a kill, so it is not run at all.
 	if err := platform.Join(cmd); err != nil {
 		_ = cmd.Process.Kill()
@@ -615,6 +617,9 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if status.Signal() == syscall.SIGKILL {
+				limited.killed()
 			}
 			return interp.ExitStatus(128 + int(status.Signal()))
 		}

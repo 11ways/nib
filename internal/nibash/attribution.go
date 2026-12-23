@@ -32,8 +32,9 @@ func (s *Shell) register(c *call) {
 	s.writers[c] = true
 }
 
-// end marks that c's run, a job's included, is over.
+// end marks that c's run, a job's included, is over, and lets go of its budget.
 func (c *call) end() {
+	c.budget.leave(c)
 	c.session.shell.mu.Lock()
 	c.ranTo = time.Now()
 	c.session.shell.mu.Unlock()

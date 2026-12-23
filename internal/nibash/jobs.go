@@ -563,7 +563,7 @@ func (j *job) finish(err error, out *cappedWriter) {
 // agent its end, with purpose as what the call was for. jobs are the statements the command line's & started (startJobs), which the job's own
 // & starts from; origin is the call whose statement node is, nil for a command run with background: true. stdout and stderr, when set, get
 // the job's output too while origin runs, as a bash job shares its shell's.
-func (sess *session) launch(runner *interp.Runner, node syntax.Node, command string, tools *engine.Context, names namer, push func(string, map[string]string) error, purpose string, origin *call, jobs map[int]background, stdout, stderr io.Writer) (*job, error) {
+func (sess *session) launch(runner *interp.Runner, node syntax.Node, command string, tools *engine.Context, names namer, push func(string, map[string]string) error, purpose string, origin *call, limit *budget, jobs map[int]background, stdout, stderr io.Writer) (*job, error) {
 	devnull, err := os.Open(os.DevNull)
 	if err != nil {
 		return nil, err
@@ -590,11 +590,12 @@ func (sess *session) launch(runner *interp.Runner, node syntax.Node, command str
 		return nil, err
 	}
 	jobTools := *tools
-	c := &call{engine: sess.shell.engine, tools: &jobTools, session: sess, runner: runner, names: names, links: &links{}, logs: sess.shell.logs, job: j, groups: map[int]bool{}, written: map[string]bool{}, origin: origin, jobs: jobs, subshell: true}
+	c := &call{engine: sess.shell.engine, tools: &jobTools, session: sess, runner: runner, names: names, links: &links{}, logs: sess.shell.logs, job: j, groups: map[int]bool{}, written: map[string]bool{}, origin: origin, jobs: jobs, subshell: true, budget: limit}
 	if origin != nil {
 		c.inherit(origin)
 	}
 	sess.shell.register(c)
+	limit.join(c)
 	j.attach(c)
 	ctx := context.WithValue(base, callKey{}, c)
 	jobTools.Ctx = ctx
@@ -636,7 +637,7 @@ func (c *call) startJob(ctx context.Context, args []string) (string, error) {
 	if err := interp.Dir(hc.Dir)(runner); err != nil {
 		return "", err
 	}
-	j, err := c.session.launch(runner, job.stmt, job.command, c.tools, c.names, nil, "", c, c.jobs, mirrored(hc.Stdout), mirrored(hc.Stderr))
+	j, err := c.session.launch(runner, job.stmt, job.command, c.tools, c.names, nil, "", c, c.budget, c.jobs, mirrored(hc.Stdout), mirrored(hc.Stderr))
 	if err != nil {
 		fmt.Fprintf(hc.Stderr, "nibash: %v\n", err)
 		return "", interp.ExitStatus(1)

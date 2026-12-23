@@ -538,6 +538,8 @@ type fakeShell struct {
 	// hint is what Hint says, and alerts what Status alerts to.
 	hint   string
 	alerts []Alert
+	// memory is what Memory says.
+	memory string
 }
 
 func (f *fakeShell) ReadLog(_ context.Context, key any, paths []string, expect string, _ *engine.Context) (engine.Result, error) {
@@ -567,6 +569,7 @@ func (f *fakeShell) SetSummaries(on bool) {
 
 func (f *fakeShell) Description() string { return "fake" }
 func (f *fakeShell) Expects() bool       { return f.expects }
+func (f *fakeShell) Memory() string      { return f.memory }
 func (f *fakeShell) Hint(string) string  { return f.hint }
 
 // Status lists one command per key a call ran under, so a test sees which keys a client owns.
@@ -746,6 +749,27 @@ func TestSkimGoesToTheShellAndIsOfferedOnlyWithNibash(t *testing.T) {
 	}
 	if bad := c.call(t, &mcp.CallToolParams{Name: engine.Skim, Arguments: map[string]any{"expect": "x"}}); !bad.IsError || !strings.HasPrefix(text(bad), engine.Skim+" needs paths") {
 		t.Fatalf("skim without paths must be refused under its own name, got %q", text(bad))
+	}
+}
+
+func TestNibashTakesMemoryOnlyWhereSomethingLimitsIt(t *testing.T) {
+	directory := resolvedPath(t, t.TempDir())
+	for _, limit := range []string{"", "2G"} {
+		shell := &fakeShell{memory: limit}
+		c := connect(t, Options{Directory: directory, Shell: shell}, []string{directory}, nil, false)
+		listed, err := c.session.ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range listed.Tools {
+			if schema, _ := json.Marshal(tool.InputSchema); tool.Name == "nibash" && strings.Contains(string(schema), "like 8G; default 2G") != (limit != "") {
+				t.Errorf("with %q the schema is %s", limit, schema)
+			}
+		}
+		got := text(c.call(t, &mcp.CallToolParams{Name: "nibash", Arguments: map[string]any{"command": "ls", "memory": "8G"}}))
+		if limit == "" && (!strings.Contains(got, "nothing limits a call's memory here") || shell.calls[0].Memory != "") || limit != "" && (got != "ok" || shell.calls[0].Memory != "8G") {
+			t.Errorf("with %q the call gave %q and reached the shell as %+v", limit, got, shell.calls)
+		}
 	}
 }
 

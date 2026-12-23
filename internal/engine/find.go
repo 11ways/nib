@@ -35,7 +35,7 @@ type listedFile struct {
 func (e *Engine) Find(ctx *Context, args FindArgs) (Result, error) {
 	var minSize *int64
 	if args.MinSize != nil {
-		size, err := parseSize(*args.MinSize)
+		size, err := ParseSize(*args.MinSize)
 		if err != nil {
 			return Result{}, err
 		}

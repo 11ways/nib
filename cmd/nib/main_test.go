@@ -76,3 +76,17 @@ func TestProvidersAreOffInTheSandboxUnlessAllowed(t *testing.T) {
 		t.Fatalf("a provider that cannot start is left out, got %v", started)
 	}
 }
+
+func TestMemoryLimitReadsNibMemory(t *testing.T) {
+	for value, want := range map[string]int64{"": 2 << 30, "off": 0, "512M": 512 << 20, "8g": 8 << 30, "0": -1, "lots": -1} {
+		got, err := memoryLimit(func(name string) string {
+			if name != "NIB_MEMORY" {
+				t.Errorf("read %s", name)
+			}
+			return value
+		})
+		if want < 0 && err == nil || want >= 0 && (err != nil || got != want) {
+			t.Errorf("NIB_MEMORY=%q is %d, %v", value, got, err)
+		}
+	}
+}

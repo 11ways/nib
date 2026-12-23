@@ -384,7 +384,34 @@ too, and add every repository it runs in to the directories whose rules count.
   one leaving `$(...)` as an expansion error, then goes on. The call or the job's log ends with
   `[cd DIR failed, so nothing after it ran]` and the change's status. The shell's `EXIT` trap still runs, as bash's
   does when `set -e` ends it (section 5.7, Traps). A kill of the shell halts a call the same way (section 5.7). This is
-  another deliberate difference in effect, beside deletion, `nib.json`'s refusals and the kills nibash refuses.
+  another deliberate difference in effect, beside deletion, `nib.json`'s refusals, the kills nibash refuses and the
+  end of a call over its memory.
+- **A call's memory.** The programs of a call, and of the jobs it starts with `&`, share a budget (`budget.go`), which
+  the kernel holds (`platform.Budget`). On 2026-12-23 one script that read 1.5 GB of files into memory stopped a machine
+  of 48 GB for 14 minutes and cost a build and three runs of another session: nothing limited what a call may take, and
+  the kernel ends a program only once swap is full too.
+  - **Where the limit lives:** a control group per call, made for its first program. Only a group handed to nib may hold
+    groups of nib's making, so as it starts nib asks the user's systemd (`busctl`, no D-Bus library) for a scope with
+    `Delegate`, holding nib itself. nib then moves to the leaf `nib` below it, since a group that holds processes hands
+    no limit on. Moving once, instead of keeping a process to hold a scope for the calls, lets a program start straight
+    in its call's group (`CLONE_INTO_CGROUP`) also where nib was started in an ssh session, whose group no process of the
+    user's may leave by itself. It took 0.2 s on a loaded machine, a call's group 0.6 ms.
+  - **What it says:** `memory.max`, no swap, and `memory.oom.group`, so all of the call's programs go at once.
+  - **What the call does:** a program ended by SIGKILL looks at what its group met since it started. `oom` counts the
+    group's own limit, `oom_kill` also a machine out of memory, which the note tells apart. Either halts the call as a
+    failed `cd` does, but handled or not: `gen > file; mv file target` must not go on with half a file. The call's jobs
+    halt with it and it with them, since `big & wait; echo done` would else say done of a job that is gone.
+  - **Who goes first:** each of these programs is marked (`oom_score_adj` 1000) as the first to end when the whole
+    machine runs out. All else in a session, the client included, has one and the same mark, so the kernel would choose
+    by size. Go cannot mark a child before it runs, and on a busy machine a program has started others before nib gets
+    its turn, so nib looks through the call's group until it finds nothing without the mark.
+  - **Who is left out:** nib's own searches, and the programs `unlimited` names in the nearest `nib.json` that has it, as
+    a build tool that admits work by the memory left, and whose daemon would else live in the group of the call that
+    happened to start it.
+  - **Where there is none** (another OS, no systemd, a container that refuses the start) the tool offers no `memory` and
+    its description promises no limit. While systemd has not answered, the limit counts as there: a call that runs before
+    it is, or after systemd refused all the same, says so. nib asks only a systemd that is process 1 where nib runs,
+    since a container that reaches the host's would have it move the stranger who has nib's number there.
 - **The shell's own interpreter.** A call's or a job's runner is its shell; the interpreter runs a subshell, a `$(...)`
   and each pipeline stage but the last in a copy of it. `HandlerContext.Runner` is the one a handler runs in. It tells a
   halt that reaches only the shell (bash's signal to `$$`) from one that reaches its subshells too, a shell's traps

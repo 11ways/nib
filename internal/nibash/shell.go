@@ -32,12 +32,12 @@ const (
 	maxTimeout     = 600 * time.Second
 )
 
-// description is the nibash tool's description, with %s for nib's own commands and for how long output is cut; a test holds every variant
-// under 2048 characters.
+// description is the nibash tool's description, with %s for nib's own commands, for how long output is cut and for what a call's programs may
+// hold in memory; a test holds every variant under 2048 characters.
 const description = `Run a command in nibash, nib's shell: a bash interpreter. Calls start afresh in the project directory, or the one cd --keep DIR set for your nib tools and subagents (no other cd, variable or function persists), in parallel. Programs are real processes, stdin empty.
 %s are nib's own when their output reaches you or another of them and they know each option: file lines print as [PATH#TAG] and N:TEXT rows to edit from, a log's as plain text. Otherwise the system program runs, noted if it printed (not as /usr/bin/grep); type and command -v name it.
 Output is shaped: colors stripped, repeats collapsed, git/find/ls folders named once, git diffs as file rows (+N: added), one-line commits, no git hints, %s, with the whole kept in a log to read. Changed files list new tags.
-Unlike bash: deletes go to the trash (a RAM disk's are final); a failed cd outside if/&&/|| ends the call; programs don't start in a deleted folder; a command past its timeout goes on as a job; $! and jobs -p give a job's %%N, and the next call reports its end; a job in $(...) prints only to its log; kill never signals nib's client; no coproc, no DEBUG or RETURN traps. ~name/ paths expand only unquoted (in sh -c too); hash -d name=dir adds one for later calls and subagents; hash -d and ${!HOME*} list them. A pipeline's last stage runs in the shell (... | read v sets v).`
+Unlike bash: %sdeletes go to the trash (a RAM disk's are final); a failed cd outside if/&&/|| ends the call; programs don't start in a deleted folder; a command past its timeout goes on as a job; $! and jobs -p give a job's %%N, and the next call reports its end; a job in $(...) prints only to its log; kill never signals nib's client; no coproc, no DEBUG or RETURN traps. ~name/ paths expand only unquoted (in sh -c too); hash -d name=dir adds one for later calls and subagents; hash -d and ${!HOME*} list them. A pipeline's last stage runs in the shell (... | read v sets v).`
 
 // Shell is nibash for an MCP server: one session of jobs per key the server passes, one per agent of each client.
 type Shell struct {
@@ -67,6 +67,12 @@ type Shell struct {
 	identify func() identities
 	// printed, when a test sets it, gets the text each call printed, as its commands wrote it.
 	printed func(text string)
+	// memory is what the programs of one call may hold together unless the call asks for another amount, 0 when nib limits none; limits is
+	// whether this system lets nib limit them, nil when it was not asked.
+	memory int64
+	limits *limiting
+	// promised is set once the tool was offered with that limit, which a call that has none then says.
+	promised atomic.Bool
 }
 
 // New makes the shell with the fixed cut; its commands read files through e, the server's engine, so what they show counts for edits, and
@@ -131,7 +137,11 @@ func (s *Shell) Description() string {
 	if s.summarizer != nil {
 		cut += fmt.Sprintf(", or past %d lines or %d KB to a <summary> of it and the log lines that summary points at, and a failed call's last %d", summaryLines, summaryBytes/1024, failedTail)
 	}
-	return fmt.Sprintf(description, ownNames(), cut)
+	held := ""
+	if memory := s.Memory(); memory != "" {
+		held = fmt.Sprintf("a call whose programs together need over %s of memory is stopped (memory gives more); ", memory)
+	}
+	return fmt.Sprintf(description, ownNames(), cut, held)
 }
 
 // Expects says whether a model reads a call's expectation: a decision model or a summarizer.
@@ -387,6 +397,10 @@ type call struct {
 	answered atomic.Bool
 	// fallbacks counts the forms the call handed to a real program, for the log its end writes; mu guards it.
 	fallbacks map[fallbackKey]int
+	// budget is the memory its programs share with those of the jobs it starts, nil when nothing limits them; unlimitedNote says why a call
+	// that has one ran without, and mu guards it.
+	budget        *budget
+	unlimitedNote string
 }
 
 // held is a file the session held a version of before a call: its facts then, and the tag of that version. foreign marks one something
@@ -511,6 +525,10 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	if check.refusal != "" {
 		return engine.Result{Text: check.refusal + "\n[exit 126]"}, nil
 	}
+	budget, unlimited, err := s.budgetOf(request)
+	if err != nil {
+		return engine.Result{Text: fmt.Sprintf("nibash: %v\n[exit 2]", err)}, nil
+	}
 	var refused func(string) bool
 	if tools.Sandbox {
 		refused = func(path string) bool {
@@ -522,13 +540,16 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	// After the rules judged the command as written, and before it runs in the foreground or as a job.
 	guardDirectoryChanges(file)
 	reports := append(sess.jobs.finished(), check.notes...)
+	if unlimited != "" {
+		reports = append(reports, unlimited)
+	}
 	runner, err := sess.newRunner(tools.Directory, view, functions)
 	if err != nil {
 		return engine.Result{}, err
 	}
 	if request.Background {
 		jobs := startJobs(file, written)
-		j, err := sess.launch(runner, file, request.Command, tools, view, request.Push, request.Description, nil, jobs, nil, nil)
+		j, err := sess.launch(runner, file, request.Command, tools, view, request.Push, request.Description, nil, budget, jobs, nil, nil)
 		if err != nil {
 			return engine.Result{}, err
 		}
@@ -560,8 +581,9 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	}
 	// The call's own copy of the tools, as the run may outlive the request when it goes on as a job.
 	callTools := *tools
-	c := &call{engine: s.engine, tools: &callTools, session: sess, runner: runner, names: view, sink: &sink{logs: s.logs, printed: s.printed}, links: &links{}, logs: s.logs, jobs: jobs, groups: map[int]bool{}, written: map[string]bool{}, piped: piped, savedPatch: savedPatch, steps: watched.steps, commands: watched.commands}
+	c := &call{engine: s.engine, tools: &callTools, session: sess, runner: runner, names: view, sink: &sink{logs: s.logs, printed: s.printed}, links: &links{}, logs: s.logs, jobs: jobs, groups: map[int]bool{}, written: map[string]bool{}, piped: piped, savedPatch: savedPatch, steps: watched.steps, commands: watched.commands, budget: budget}
 	s.register(c)
+	budget.join(c)
 	// A call that goes on as a job ends with it.
 	defer func() {
 		c.mu.Lock()
@@ -766,6 +788,9 @@ func (c *call) result(reports []string, text string, tail []string, before map[s
 	}
 	c.mu.Lock()
 	parts = append(parts, c.system...)
+	if c.unlimitedNote != "" {
+		parts = append(parts, c.unlimitedNote)
+	}
 	if c.waitless != "" {
 		parts = append(parts, c.waitless)
 	}

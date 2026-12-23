@@ -60,17 +60,18 @@ func (p *programs) UnmarshalJSON(data []byte) error {
 	}
 	var many []string
 	if err := json.Unmarshal(data, &many); err != nil {
-		return errors.New(`"program" is a name or a list of names`)
+		return errors.New("programs are a name or a list of names")
 	}
 	*p = many
 	return nil
 }
 
-// ruleFile is the rules of one nib.json, or why they cannot be read.
+// ruleFile is the rules of one nib.json, or why they cannot be read, and the programs it leaves without a memory limit.
 type ruleFile struct {
-	path  string
-	rules []rule
-	err   error
+	path      string
+	rules     []rule
+	unlimited programs
+	err       error
 }
 
 // ruleCache keeps parsed rule files by path while their size and modification time stay the same.
@@ -87,7 +88,7 @@ type cachedRules struct {
 
 var rulesRead = ruleCache{files: map[string]cachedRules{}}
 
-// load reads path's rules; nil when the file has none.
+// load reads path's rules; nil when the file has none and names no program without a limit.
 func (c *ruleCache) load(path string, info os.FileInfo) *ruleFile {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -105,13 +106,17 @@ func parseRules(path string) *ruleFile {
 		return &ruleFile{path: path, err: err}
 	}
 	var config struct {
-		Rules []rule `json:"rules"`
+		Rules     []rule   `json:"rules"`
+		Unlimited programs `json:"unlimited"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
 		return &ruleFile{path: path, err: err}
 	}
-	if len(config.Rules) == 0 {
+	if len(config.Rules) == 0 && len(config.Unlimited) == 0 {
 		return nil
+	}
+	for i, p := range config.Unlimited {
+		config.Unlimited[i] = filepath.Base(p)
 	}
 	for i := range config.Rules {
 		r := &config.Rules[i]
@@ -139,11 +144,16 @@ func parseRules(path string) *ruleFile {
 			r.Program[j] = filepath.Base(p)
 		}
 	}
-	return &ruleFile{path: path, rules: config.Rules}
+	return &ruleFile{path: path, rules: config.Rules, unlimited: config.Unlimited}
 }
 
-// governing is the nearest nib.json at or above directory that holds rules; under the sandbox only one inside the roots counts.
+// governing is the nearest nib.json at or above directory that holds rules.
 func governing(directory string, tools *engine.Context) *ruleFile {
+	return nearest(directory, tools, func(f *ruleFile) bool { return f.err != nil || len(f.rules) > 0 })
+}
+
+// nearest is the first nib.json at or above directory that holds what is looked for; under the sandbox only one inside the roots counts.
+func nearest(directory string, tools *engine.Context, holds func(*ruleFile) bool) *ruleFile {
 	for d := directory; ; {
 		path := filepath.Join(d, names.ConfigFile)
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
@@ -153,7 +163,7 @@ func governing(directory string, tools *engine.Context) *ruleFile {
 				allowed = err == nil && why == ""
 			}
 			if allowed {
-				if file := rulesRead.load(path, info); file != nil {
+				if file := rulesRead.load(path, info); file != nil && holds(file) {
 					return file
 				}
 			}

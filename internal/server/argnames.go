@@ -96,6 +96,7 @@ var foreigners = map[string]map[string]foreign{
 		"env":                       {"begin the command with NAME=value", false},
 		"dangerouslydisablesandbox": {"", true},
 		"expect":                    {unread, true},
+		"memory":                    {"nothing limits a call's memory here", true},
 	},
 }
 

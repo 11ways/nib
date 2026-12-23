@@ -42,14 +42,18 @@ const editSchema = `{"type":"object","properties":{"input":{"description":"The c
 
 const writeSchema = `{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"tag":{"description":"Required to overwrite an existing file","type":"string"},"append":{"description":"Add content at the file's end; no tag","type":"boolean"}},"required":["path","content"]}`
 
-// nibashSchema is the nibash tool's schema, with expect only where a decision model or a summarizer reads it.
-func nibashSchema(expect bool) string {
-	arg := ""
+// nibashSchema is the nibash tool's schema, with expect only where a decision model or a summarizer reads it, and memory, which says what a
+// call gets without it, only where the system limits what a call's programs hold.
+func nibashSchema(expect bool, memory string) string {
+	reading, held := "", ""
 	if expect {
-		arg = `"expect":{"description":"For long output: what you expect or want to learn, like all pass; if not, which and why; of a diff, what matters in it","type":"string"},`
+		reading = `"expect":{"description":"For long output: what you expect or want to learn, like all pass; if not, which and why; of a diff, what matters in it","type":"string"},`
 	}
-	return `{"type":"object","properties":{"command":{"type":"string"},"description":{"description":"What it is for, in 5 to 12 words; none for a one-liner","type":"string"},` + arg +
-		`"timeout":{"description":"Milliseconds before it goes on as a job; default 120000, at most 600000","type":"integer"},"background":{"description":"Run as a job; returns its id and log at once","type":"boolean"}},"required":["command"]}`
+	if memory != "" {
+		held = `,"memory":{"description":"Most memory its programs may hold together, like 8G; default ` + memory + `","type":"string"}`
+	}
+	return `{"type":"object","properties":{"command":{"type":"string"},"description":{"description":"What it is for, in 5 to 12 words; none for a one-liner","type":"string"},` + reading +
+		`"timeout":{"description":"Milliseconds before it goes on as a job; default 120000, at most 600000","type":"integer"},"background":{"description":"Run as a job; returns its id and log at once","type":"boolean"}` + held + `},"required":["command"]}`
 }
 
 const statusSchema = `{"type":"object","properties":{"tail":{"description":"Last lines of each one's output; default 0, at most 50","type":"integer"},"view":{"description":"List for a pane: trash, seen, names, tokens","type":"string"},"restore":{"description":"Trashed path to put back","type":"string"},"summaries":{"description":"Summaries of long output on or off","type":"boolean"},"json":{"type":"boolean"}}}`

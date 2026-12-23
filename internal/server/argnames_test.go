@@ -65,7 +65,7 @@ func check(t *testing.T, tool, sent, read, told string) {
 	if err := json.Unmarshal([]byte(sent), &args); err != nil {
 		t.Fatal(err)
 	}
-	schemas := map[string]string{"read": readSchema, "skim": skimSchema, "grep": grepSchema, "find": findSchema(false), "edit": editSchema, "write": writeSchema, "nibash": nibashSchema(false)}
+	schemas := map[string]string{"read": readSchema, "skim": skimSchema, "grep": grepSchema, "find": findSchema(false), "edit": editSchema, "write": writeSchema, "nibash": nibashSchema(false, "")}
 	var notes []string
 	err := fit(tool, taken(schemas[tool]), args, &notes)
 	got := strings.Join(notes, "\n")
