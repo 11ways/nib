@@ -38,7 +38,7 @@ const (
 const description = `Run a command in nibash, nib's shell: a bash interpreter. Calls start afresh in the project directory, or the one cd --keep DIR set for your nib tools and subagents (no other cd, variable or function persists), in parallel. Programs are real processes, stdin empty.%s
 %s are nib's own when their output reaches you or another of them and they know each option: file lines print as [PATH#TAG] and N:TEXT rows to edit from, a log's as plain text. Otherwise the system program runs, noted if it printed (not as /usr/bin/grep); type and command -v name it.
 Output is shaped: colors stripped, repeats collapsed, git/find/ls folders named once, java's options and secrets left out of ps, git diffs as file rows (+N: added), one-line commits, no git hints, %s, with the whole kept in a log to read. Changed files list new tags.
-Unlike bash: %sdeletes go to the trash (a RAM disk's are final); a failed cd outside if/&&/|| ends the call; programs don't start in a deleted folder; a command past its timeout goes on as a job; $! and jobs -p give a job's %%N, and the next call reports its end; a job in $(...) prints only to its log; kill never signals nib's client; no coproc, no DEBUG or RETURN traps. ~name/ paths expand only unquoted (in sh -c too); hash -d name=dir adds one for later calls and subagents; hash -d and ${!HOME*} list them. A pipeline's last stage runs in the shell (... | read v sets v).`
+Unlike bash: %sdeletes go to the trash (final on a RAM disk and in disposable folders); a failed cd outside if/&&/|| ends the call; no program starts in a deleted folder; past its timeout a call becomes a job; $! and jobs -p give a job's %%N; the next call reports its end; a job in $(...) prints only to its log; kill never signals nib's client; no coproc, no DEBUG or RETURN traps. ~name/ paths expand only unquoted (in sh -c too); hash -d name=dir adds one for later calls and subagents; hash -d and ${!HOME*} list them. A pipeline's last stage runs in the shell (... | read v sets v).`
 
 // Shell is nibash for an MCP server: one session of jobs per key the server passes, one per agent of each client.
 type Shell struct {
@@ -355,8 +355,13 @@ type call struct {
 	groups map[int]bool
 	// system are the notes on nib commands that ran as the system program with output to the model, in the order they first ran.
 	system []string
-	// trashed are the absolute paths the call's deleting commands moved to the trash, in order, and deleted those they deleted instead.
-	trashed, deleted []string
+	// trashed are the absolute paths the call's deleting commands moved to the trash, in order, deleted those they deleted instead as a memory
+	// filesystem held them, and disposed those a nib.json calls disposable.
+	trashed, deleted, disposed []string
+	// judged is what speaks against each disposable folder the call deleted in, "" for nothing, and keptFor the first path of each that went to
+	// the trash all the same; mu guards both.
+	judged  map[string]string
+	keptFor map[string]kept
 	// rewritten are the files the call's own sed -i edited, by absolute path, with the tag of the version it read first; mu guards it.
 	rewritten map[string]string
 	// gone is whether a program ran the system's rm, whose files are in no trash.

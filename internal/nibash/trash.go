@@ -20,6 +20,7 @@ import (
 
 	"github.com/11ways/nib/internal/sh/interp"
 
+	"github.com/11ways/nib/internal/names"
 	"github.com/11ways/nib/internal/platform"
 	"github.com/11ways/nib/internal/trash"
 )
@@ -63,7 +64,7 @@ func statusError(status int) error {
 }
 
 // trashOne moves the file at path, absolute, to the trash, once the sandbox allows its directory, or deletes it where the trash would
-// (trash.Discards); a link goes, never its target.
+// (trash.Discards) and where it is disposable; a link goes, never its target.
 func (c *call) trashOne(path string) error {
 	if c.tools.Sandbox {
 		if why, err := c.tools.Refused(filepath.Dir(path)); err != nil || why != "" {
@@ -71,6 +72,19 @@ func (c *call) trashOne(path string) error {
 				return err
 			}
 			return errors.New(why)
+		}
+	}
+	var folder, why string
+	if _, err := os.Lstat(path); err == nil && !trash.Discards(path) {
+		var final bool
+		if final, folder, why = c.disposable(path); final {
+			if err := os.RemoveAll(path); err != nil {
+				return err
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.disposed = append(c.disposed, path)
+			return nil
 		}
 	}
 	entry, err := c.engine.Trash.Put(path, path, c.tools.Sandbox)
@@ -82,6 +96,12 @@ func (c *call) trashOne(path string) error {
 		c.deleted = append(c.deleted, path)
 	} else {
 		c.trashed = append(c.trashed, path)
+		if _, told := c.keptFor[folder]; why != "" && !told {
+			if c.keptFor == nil {
+				c.keptFor = map[string]kept{}
+			}
+			c.keptFor[folder] = kept{path, why}
+		}
 	}
 	c.mu.Unlock()
 	return nil
@@ -97,13 +117,17 @@ func (c *call) wasTrashed(path string) bool {
 // trashLesson tells an agent once what the deleting commands do; later calls get trashNote's short form.
 const trashLesson = "moved to the trash, not deleted: %s; trash list shows what this session trashed, trash restore PATH puts one back"
 
-// deletedLesson tells an agent once why a deleting command left nothing in the trash; later calls get trashNote's short form.
-const deletedLesson = "deleted, not in the trash, as a memory filesystem held it: %s"
+// deletedLesson and disposedLesson tell an agent once why a deleting command left nothing in the trash; later calls get trashNote's short form.
+const (
+	deletedLesson  = "deleted, not in the trash, as a memory filesystem held it: %s"
+	disposedLesson = "deleted, not in the trash, as " + names.ConfigFile + " calls it disposable: %s"
+)
 
 // trashNote is the closing note of a call that trashed or deleted paths, "" when it did neither.
 func (c *call) trashNote() string {
 	c.mu.Lock()
-	trashed, deleted, gone := slices.Clone(c.trashed), slices.Clone(c.deleted), c.gone
+	trashed, deleted, disposed, gone := slices.Clone(c.trashed), slices.Clone(c.deleted), slices.Clone(c.disposed), c.gone
+	kept := c.keptNotes()
 	c.mu.Unlock()
 	what := func(paths []string) string {
 		if len(paths) > 3 {
@@ -123,12 +147,18 @@ func (c *call) trashNote() string {
 	default:
 		notes = append(notes, "[in the trash: "+what(trashed)+"; trash restore PATH]")
 	}
-	switch {
-	case len(deleted) == 0:
-	case c.engine.Store.Teach(c.tools.Session, "deleted"):
-		notes = append(notes, "["+fmt.Sprintf(deletedLesson, what(deleted))+"]")
-	default:
-		notes = append(notes, "[deleted: "+what(deleted)+"]")
+	notes = append(notes, kept...)
+	for _, final := range []struct {
+		paths       []string
+		key, lesson string
+	}{{deleted, "deleted", deletedLesson}, {disposed, "disposed", disposedLesson}} {
+		switch {
+		case len(final.paths) == 0:
+		case c.engine.Store.Teach(c.tools.Session, final.key):
+			notes = append(notes, "["+fmt.Sprintf(final.lesson, what(final.paths))+"]")
+		default:
+			notes = append(notes, "[deleted: "+what(final.paths)+"]")
+		}
 	}
 	if gone {
 		notes = append(notes, "[a program ran the system's rm: what that deleted is gone, not in the trash; nibash's own rm, on the command line itself, moves files there]")

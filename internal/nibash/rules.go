@@ -66,12 +66,15 @@ func (p *programs) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ruleFile is the rules of one nib.json, or why they cannot be read, and the programs it leaves without a memory limit.
+// ruleFile is the rules of one nib.json, or why they cannot be read, the programs it leaves without a memory limit and the folders whose
+// deletes are final.
 type ruleFile struct {
 	path      string
 	rules     []rule
 	unlimited programs
-	err       error
+	// disposable are names and slash paths below the file's folder (disposableFolders).
+	disposable []string
+	err        error
 }
 
 // ruleCache keeps parsed rule files by path while their size and modification time stay the same.
@@ -88,7 +91,7 @@ type cachedRules struct {
 
 var rulesRead = ruleCache{files: map[string]cachedRules{}}
 
-// load reads path's rules; nil when the file has none and names no program without a limit.
+// load reads path's rules; nil when the file has none and names no program without a limit and no disposable folder.
 func (c *ruleCache) load(path string, info os.FileInfo) *ruleFile {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -106,14 +109,19 @@ func parseRules(path string) *ruleFile {
 		return &ruleFile{path: path, err: err}
 	}
 	var config struct {
-		Rules     []rule   `json:"rules"`
-		Unlimited programs `json:"unlimited"`
+		Rules      []rule   `json:"rules"`
+		Unlimited  programs `json:"unlimited"`
+		Disposable []string `json:"disposable"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
 		return &ruleFile{path: path, err: err}
 	}
-	if len(config.Rules) == 0 && len(config.Unlimited) == 0 {
+	if len(config.Rules) == 0 && len(config.Unlimited) == 0 && len(config.Disposable) == 0 {
 		return nil
+	}
+	disposable, err := disposableFolders(config.Disposable)
+	if err != nil {
+		return &ruleFile{path: path, err: err}
 	}
 	for i, p := range config.Unlimited {
 		config.Unlimited[i] = filepath.Base(p)
@@ -144,7 +152,7 @@ func parseRules(path string) *ruleFile {
 			r.Program[j] = filepath.Base(p)
 		}
 	}
-	return &ruleFile{path: path, rules: config.Rules, unlimited: config.Unlimited}
+	return &ruleFile{path: path, rules: config.Rules, unlimited: config.Unlimited, disposable: disposable}
 }
 
 // governing is the nearest nib.json at or above directory that holds rules.

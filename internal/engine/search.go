@@ -123,7 +123,7 @@ func gitAt(ctx context.Context, repository, directory string, args ...string) *e
 	return cmd
 }
 
-// Tracked reports whether git tracks the file at path; without git, or outside a repository, nothing is.
+// Tracked reports whether git tracks the file at path, or one in the folder there; without git, or outside a repository, nothing is.
 func Tracked(path string) bool {
 	repository := RepositoryOf(filepath.Dir(path))
 	return repository != "" && gitAt(context.Background(), repository, filepath.Dir(path), "ls-files", "--error-unmatch", "--", filepath.Base(path)).Run() == nil

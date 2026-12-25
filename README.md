@@ -373,6 +373,7 @@ program or redirected to a file. `type cat` names the system program.
   `edit`'s `REM` move files to the user's trash; a system `rm` run another way (`bash -c`, `sudo`) deletes, and the call
   says so. `trash list` shows them, `trash restore [-f] PATH` puts one back. What a memory filesystem holds
   (tmpfs, ramfs; Linux only) is deleted instead, since a trash there would keep the memory in use, and the call says so.
+  So is what lies in a folder `nib.json` calls [disposable](#disposable-folders), such as a build's.
 - **A failed `cd`** (or `pushd`, `popd`) ends the call unless the command line handles it (`if`, `&&`, `||`), as under
   `set -e`.
 - **`cd --keep DIR`** changes into `DIR` and keeps the agent there: its later nibash calls start in `DIR`, and relative
@@ -514,6 +515,24 @@ exits 126. The nearest `nib.json` with rules at or above the call's directory ap
 `{"unlimited": ["zenit-dev"]}` names programs, by base name, that nibash starts without its memory limit and does not
 mark as the first to go, for one that watches over its own memory. The nearest `nib.json` with `unlimited` applies, and
 hides no rules above it.
+
+### Disposable folders
+
+A `nib.json` can name folders whose content a program makes again, so that deleting it does not fill the trash. The disk
+is free at once, unless a snapshot of the filesystem (Timeshift, Snapper) still holds the files:
+
+```json
+{"disposable": ["build", "zig-out", "site/dist"]}
+```
+
+A bare name stands for every folder of that name below the file, a path for that one folder. nibash's deleting commands
+then delete there for good; `edit`'s `REM` still uses the trash. As a wrong `rm` cannot be taken back, the file's word is
+not enough. What is deleted goes to the trash all the same, and the call says why, when:
+
+- git tracks a file in the folder, or does not ignore it (a source package may be named `build` too);
+- it is in a git repository or worktree inside the folder, or holds one.
+
+The nearest `nib.json` with `disposable` at or above what is deleted applies, and hides no rules above it.
 
 ## Named directories
 

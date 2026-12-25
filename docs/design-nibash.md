@@ -430,6 +430,14 @@ too, and add every repository it runs in to the directories whose rules count.
   marked `printf` in `rm`'s place, whose words nibash's `rm` then gets (`trashthrough.go`). This is one deliberate
   difference in effect from bash: a deleted file can be restored. A system `rm` nibash sees but cannot replace, in a
   `bash -c` script or behind `sudo`, deletes, and a closing note says so.
+  - **Disposable folders** (`disposable.go`). The trash kept what builds write again and again: on 2026-12-25 a disk of
+    3.7 TB was 98% full and one project's build folder had put 98 entries in it. `nib.json`'s `disposable` names folders
+    whose deletes are final. That is the one list by which nib gives up the way back, so it takes more than the list. git
+    must ignore the folder and track nothing in it, since `build` names source packages too; outside a repository the
+    list alone decides. And what goes must neither lie in a repository below the folder nor hold one: that same build
+    folder held 42 worktrees with work in them. What fails goes to the trash with the reason, told once for each folder.
+    A link is never a disposable folder, and a path through one counts where it leads. git is asked once a call for each
+    folder, as `find -delete` may name thousands of files in it; a folder to delete is walked for a `.git` first.
 - **A failed directory change ends the call.** Before a call runs, in the foreground or as a job, each `cd`, `pushd`
   and `popd` whose failure the command line leaves unhandled (by `set -e`'s rules: outside `if` and `while` conditions,
   before `&&` or `||`, after `!` and a pipeline's earlier stages, not in the background) becomes `cd ... || stop $?`,
