@@ -123,6 +123,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "nib:", err)
 		os.Exit(1)
 	}
+	writes, err := writesLimit(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nib:", err)
+		os.Exit(1)
+	}
 	options := server.Options{
 		Directory:           directory,
 		ConfirmOutsideRoots: os.Getenv("NIB_CONFIRM_OUTSIDE_ROOTS") == "1",
@@ -153,7 +158,7 @@ func main() {
 	listener, err := server.ListenShape(key)
 	// Under Claude Code nib's hook tells the session's socket of every tool call.
 	options.Hooked = listener != nil && contact.ParentKey(os.Getenv) != ""
-	s := newServer(options, choice.New(), choice.Summarizer(), memory)
+	s := newServer(options, choice.New(), choice.Summarizer(), memory, writes)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nib: nib shape requests are not taken:", err)
 	} else if listener != nil {

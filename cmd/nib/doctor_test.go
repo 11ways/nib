@@ -213,6 +213,26 @@ func TestDoctorTellsWhereNothingLimitsACallsMemory(t *testing.T) {
 	}
 }
 
+func TestDoctorTellsWhetherASessionThatWearsTheDiskIsTold(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("nib counts writes on Linux only")
+	}
+	d := newPatient(t).doctor()
+	for value, want := range map[string]finding{
+		"":     {levelOK, "a session whose programs write 100G to disk in a day raises an alert", ""},
+		"1.5G": {levelOK, "a session whose programs write 1.5G to disk in a day raises an alert", ""},
+		"off":  {levelWarn, "NIB_WRITES=off leaves nobody told of a session whose programs write hundreds of gigabytes to the disk", "unset NIB_WRITES"},
+		"lots": {levelFail, "NIB_WRITES=lots is neither a size like 100G nor off, so nib does not start", "set NIB_WRITES to a size like 100G, or unset it"},
+	} {
+		t.Setenv("NIB_WRITES", value)
+		d.findings = nil
+		d.writes()
+		if len(d.findings) != 1 || d.findings[0] != want {
+			t.Errorf("NIB_WRITES=%q: %+v", value, d.findings)
+		}
+	}
+}
+
 func TestDoctorTellsWhatOpenRouterSaysOfTheKeyAndHowLongNoModelAnswered(t *testing.T) {
 	p := newPatient(t)
 	status, body := 200, ""

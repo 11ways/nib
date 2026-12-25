@@ -467,6 +467,22 @@ too, and add every repository it runs in to the directories whose rules count.
     its description promises no limit. While systemd has not answered, the limit counts as there: a call that runs before
     it is, or after systemd refused all the same, says so. nib asks only a systemd that is process 1 where nib runs,
     since a container that reaches the host's would have it move the stranger who has nib's number there.
+- **What a session writes to disk** (`writes.go`). On 2026-12-25 one session was found to have written 790 GB to an SSD in
+  two days: most of its tests unpack a package and leave 0.8 to 2.2 GB each, and it ran them again and again. Nobody
+  saw it, the agent included, as nothing in a call's output tells.
+  - **Where the count comes from:** the kernel gives the parent of an ended program what it wrote, its waited-for
+    children included (`ru_oublock`, `platform.Written`), so counting costs nothing and needs no polling. It is what the
+    program sent to a disk's filesystem: files in memory are not in it, nor are swap and what the filesystem writes
+    besides, so the disk itself writes more (in one minute on that machine, on btrfs, 932 MB where the programs that
+    lived through it wrote 320). Linux only; elsewhere the field counts writes, not bytes.
+  - **What it misses:** a program still running counts only once it ends, and a daemon a program leaves behind, as
+    Gradle's, never does.
+  - **What it overstates:** on btrfs whoever syncs commits what every process had waiting, and is charged for it: on a
+    busy machine a bare `sync -f` counted 37 MB, and 391 MB five seconds later.
+  - **Who is told:** the agent, at the end of a call, or with the end of a job, whose programs wrote 1 GB or more, since
+    only it can have them write less. The user, by an alert, once the session's programs wrote `NIB_WRITES` in the last
+    24 hours. The alert's id changes at each doubling and never goes back while it stands, so the mod toasts each
+    doubling once; `nib doctor` lists it for every session that runs, which tells which of them it is.
 - **The shell's own interpreter.** A call's or a job's runner is its shell; the interpreter runs a subshell, a `$(...)`
   and each pipeline stage but the last in a copy of it. `HandlerContext.Runner` is the one a handler runs in. It tells a
   halt that reaches only the shell (bash's signal to `$$`) from one that reaches its subshells too, a shell's traps

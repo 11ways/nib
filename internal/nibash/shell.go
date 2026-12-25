@@ -71,6 +71,8 @@ type Shell struct {
 	// whether this system lets nib limit them, nil when it was not asked.
 	memory int64
 	limits *limiting
+	// writes counts what the programs of the calls send to disk; nil counts nothing.
+	writes *writes
 	// promised is set once the tool was offered with that limit, which a call that has none then says.
 	promised atomic.Bool
 }
@@ -401,6 +403,8 @@ type call struct {
 	// that has one ran without, and mu guards it.
 	budget        *budget
 	unlimitedNote string
+	// written is what its ended programs sent to disk, in bytes.
+	written atomic.Int64
 }
 
 // held is a file the session held a version of before a call: its facts then, and the tag of that version. foreign marks one something
@@ -531,7 +535,7 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	observePaths(file, view, refused)
 	// After the rules judged the command as written, and before it runs in the foreground or as a job.
 	guardDirectoryChanges(file)
-	reports := append(sess.jobs.finished(), check.notes...)
+	reports := append(sess.jobs.finished(s.writes), check.notes...)
 	if unlimited != "" {
 		reports = append(reports, unlimited)
 	}
@@ -751,6 +755,7 @@ func (s *Shell) detach(ctx context.Context, c *call, request server.ShellCall, l
 		err := <-done
 		cancel()
 		c.killAll()
+		j.wrote = c.written.Load()
 		j.finish(c.jobError(err, out), out)
 		c.end()
 		j.release()
@@ -798,6 +803,7 @@ func (c *call) result(reports []string, text string, tail []string, before map[s
 	if note := c.trashNote(); note != "" {
 		parts = append(parts, note)
 	}
+	parts = append(parts, c.writesNotes()...)
 	parts = append(parts, tail...)
 	if len(parts) == 0 {
 		return engine.Result{Text: "(no output)"}

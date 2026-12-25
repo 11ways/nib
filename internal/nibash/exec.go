@@ -604,6 +604,9 @@ func (c *call) runProgramWith(ctx context.Context, args, env []string, stdout, s
 	case <-finished:
 	case <-time.After(drainDelay):
 	}
+	if state := cmd.ProcessState; state != nil {
+		c.wroteToDisk(args, state)
+	}
 	if held != nil && held.over && ctx.Err() == nil {
 		fmt.Fprintf(stderrOf(ctx), "nibash: %s was ended: a command substitution holds at most %s of a program's output\n", args[0], megabytes(logLimit))
 		return interp.ExitStatus(sigpipe)

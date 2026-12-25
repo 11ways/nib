@@ -225,6 +225,21 @@ func (d *doctor) tools() {
 	}
 	if d.env("NIB_SHELL") != "0" {
 		d.memory()
+		d.writes()
+	}
+}
+
+// writes checks that nib tells of a session that wears the disk, which it sees on Linux only.
+func (d *doctor) writes() {
+	bytes, err := writesLimit(d.env)
+	switch {
+	case err != nil:
+		d.fail("set NIB_WRITES to a size like 100G, or unset it", "%v, so nib does not start", err)
+	case runtime.GOOS != "linux":
+	case bytes == 0:
+		d.warn("unset NIB_WRITES", "NIB_WRITES=off leaves nobody told of a session whose programs write hundreds of gigabytes to the disk")
+	default:
+		d.ok("a session whose programs write %s to disk in a day raises an alert", nibash.Amount(bytes))
 	}
 }
 

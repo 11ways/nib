@@ -396,6 +396,11 @@ program or redirected to a file. `type cat` names the system program.
   Files a program only reads or writes do not count, as the kernel gives their memory back first. When the whole machine
   runs out, what nibash started goes before your other programs. A server a call leaves running keeps to that call's
   limit; one that must go on whatever happens belongs in a unit of its own (`systemd-run --user`).
+- **Disk writes.** On Linux nib counts what a call's programs, and the children they wait for, write to disk. A call or
+  job that wrote 1 GB or more says so to the agent, with what the session wrote in the last 24 hours, and past 100 GB
+  (`NIB_WRITES`) nib raises an alert for you, which `nib doctor` lists for every session that runs. Files in memory do
+  not count, a program counts once it ends, and a daemon it leaves behind never does. One that syncs a btrfs filesystem
+  is also charged for what others had waiting there.
 - **Timers.** Where Claude Code was started with nib's channel, the `timer` tool sends the main agent a message later:
   `every: 50` each 50 minutes whatever happens, `idle: 5` only once the session has been idle for 5 minutes, and again
   after each further idle stretch, so `idle: 50` keeps the prompt cache warm without interrupting work; `once` sends
@@ -558,8 +563,10 @@ rows of the file as it is now. The protocol is in `docs/design-providers.md`.
 `mods/nibash` is a Claude Code mod, installed by `nib setup --user`. It shows running nibash calls and jobs in a band
 above the prompt and a toast when a job ends. A toast also tells you, once, of what is wrong with nib itself and would
 otherwise reach only the agent: a model OpenRouter refuses (a spent key), a hosted provider that did not start, or a
-hook that never reported. Its slash commands open panes: `/nibash` (commands and their output, and those alerts),
-`/trash` (with restore buttons), `/tokens` (characters returned per agent and tool), `/names` and `/seen`.
+hook that never reported; and of a session whose programs wrote over 100 GB to the disk in a day, again at each
+doubling, naming the programs that wrote most. Its slash commands open panes: `/nibash` (commands and their output, and
+those alerts), `/trash` (with restore buttons), `/tokens` (characters returned per agent and tool), `/names` and
+`/seen`.
 
 ## Environment variables
 
@@ -568,6 +575,7 @@ hook that never reported. Its slash commands open panes: `/nibash` (commands and
 | `NIB_DIRECTORY` | working directory | the project directory |
 | `NIB_SHELL` | on | `0` turns nibash off |
 | `NIB_MEMORY` | `2G` | what the programs of one nibash call may hold together (Linux with systemd); `off` sets no limit |
+| `NIB_WRITES` | `100G` | what a session's programs may write to disk in a day before nib raises an alert (Linux); `off` counts nothing |
 | `NIB_SANDBOX` | unset | `1` confines every tool to the roots |
 | `NIB_SANDBOX_NETWORK` | unset | `1` gives sandboxed programs the network |
 | `NIB_SANDBOX_BIND` | unset | directories (`:` separated) bound read-only in the sandbox |

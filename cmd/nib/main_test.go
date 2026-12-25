@@ -90,3 +90,17 @@ func TestMemoryLimitReadsNibMemory(t *testing.T) {
 		}
 	}
 }
+
+func TestWritesLimitReadsNibWrites(t *testing.T) {
+	for value, want := range map[string]int64{"": 100 << 30, "off": 0, "2T": -1, "50G": 50 << 30, "0": -1} {
+		got, err := writesLimit(func(name string) string {
+			if name != "NIB_WRITES" {
+				t.Errorf("read %s", name)
+			}
+			return value
+		})
+		if want < 0 && err == nil || want >= 0 && (err != nil || got != want) {
+			t.Errorf("NIB_WRITES=%q is %d, %v", value, got, err)
+		}
+	}
+}

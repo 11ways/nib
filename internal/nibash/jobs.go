@@ -46,6 +46,8 @@ type job struct {
 	shown   int
 	// started and ended are when the job began and, once done is closed, when it ended.
 	started, ended time.Time
+	// wrote is what the job's programs sent to disk, in bytes, once done is closed.
+	wrote int64
 	// killed is the last signal kill sent that ends a process; a process the job starts after it gets it at once.
 	killed syscall.Signal
 	// ending is set once kill sent one of the job's programs, by its pid, a signal that ends a process, after which the job may end at once.
@@ -360,8 +362,8 @@ func (t *jobTable) all() []*job {
 	return slices.Clone(t.jobs)
 }
 
-// finished reports, once each, the jobs that ended since the last call.
-func (t *jobTable) finished() []string {
+// finished reports, once each, the jobs that ended since the last call, with what w tells of the writes of each.
+func (t *jobTable) finished(w *writes) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var lines []string
@@ -371,6 +373,9 @@ func (t *jobTable) finished() []string {
 		}
 		j.reported = true
 		lines = append(lines, fmt.Sprintf("[job %%%d finished, exit %d; output: %s]", j.id, j.exit, j.log))
+		if note := w.note(j.spec(), j.wrote); note != "" {
+			lines = append(lines, note)
+		}
 	}
 	return lines
 }
@@ -627,6 +632,7 @@ func (sess *session) launch(runner *interp.Runner, node syntax.Node, command str
 	go func() {
 		defer devnull.Close()
 		err := c.jobError(runner.Run(ctx, file), out)
+		j.wrote = c.written.Load()
 		jobStdout.close()
 		jobStderr.close()
 		j.finish(err, out)

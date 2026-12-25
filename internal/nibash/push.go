@@ -27,6 +27,9 @@ func (s *Shell) pushEnd(sess *session, j *job) {
 	if j.shown > 0 {
 		head = fmt.Sprintf("[job %%%d finished, exit %d; output: %s, whose lines 1-%d its call showed]", j.id, j.exit, j.log, j.shown)
 	}
+	if note := s.writes.note(j.spec(), j.wrote); note != "" {
+		head += "\n" + note
+	}
 	raw, err := os.ReadFile(j.log)
 	lines := plainLines(raw)
 	body := "(no output)"

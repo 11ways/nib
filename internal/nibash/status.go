@@ -117,7 +117,7 @@ func (s *Shell) alerts(now time.Time) []server.Alert {
 		r := refusals[why]
 		alerts = append(alerts, server.Alert{ID: server.AlertModel + why, Text: fmt.Sprintf("%s since %s, for %s: %s", why, moment(r.since, now), strings.Join(r.models, ", "), strings.Join(r.lost, "; "))})
 	}
-	return alerts
+	return append(alerts, s.writes.alerts()...)
 }
 
 // moment is t as a time of day, with its date on another day than now.

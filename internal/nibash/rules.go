@@ -243,27 +243,36 @@ func (s *scan) node(node syntax.Node, depth int) {
 	})
 }
 
+// wrapped is how many of words, a command line whose first word is known, a wrapper takes before the command it runs; ok is false where the
+// program is no wrapper.
+func wrapped(words []string, known []bool) (n int, ok bool) {
+	wrapper := filepath.Base(words[0])
+	values, ok := wrappers[wrapper]
+	if !ok {
+		return 0, false
+	}
+	n = 1
+	// An assignment's value need not be known to pass over it.
+	for n < len(words) && (known[n] && strings.HasPrefix(words[n], "-") || assignment.MatchString(words[n])) {
+		if len(words[n]) == 2 && words[n][0] == '-' && strings.ContainsRune(values, rune(words[n][1])) {
+			n++
+		}
+		n++
+	}
+	if wrapper == "timeout" && n < len(words) && (!known[n] || duration.MatchString(words[n])) {
+		n++
+	}
+	return min(n, len(words)), true
+}
+
 // command records one command line and looks into what it runs: a cd's directory, a wrapper's command, a shell's -c script, eval's words.
 func (s *scan) command(words []string, known []bool, depth int) {
 	for len(words) > 0 && known[0] {
-		wrapper := filepath.Base(words[0])
-		values, ok := wrappers[wrapper]
+		i, ok := wrapped(words, known)
 		if !ok {
 			break
 		}
-		i := 1
-		// An assignment's value need not be known to pass over it.
-		for i < len(words) && (known[i] && strings.HasPrefix(words[i], "-") || assignment.MatchString(words[i])) {
-			if len(words[i]) == 2 && words[i][0] == '-' && strings.ContainsRune(values, rune(words[i][1])) {
-				i++
-			}
-			i++
-		}
-		if wrapper == "timeout" && i < len(words) && (!known[i] || duration.MatchString(words[i])) {
-			i++
-		}
-		i = min(i, len(words))
-		s.commands = append(s.commands, simpleCommand{wrapper, words[1:i]})
+		s.commands = append(s.commands, simpleCommand{filepath.Base(words[0]), words[1:i]})
 		words, known = words[i:], known[i:]
 	}
 	if len(words) == 0 {
