@@ -385,6 +385,32 @@ is passed over. `git rm` and `git clean` are refused, since the trash only takes
 which writes straight to the call's output and runs one repository. The command rules see `git-each ARGS` as `git ARGS`
 too, and add every repository it runs in to the directories whose rules count.
 
+**`git worktree add`** (`worktree.go`, `internal/engine/worktree.go`) shares the new files' data with the worktree it runs
+in. git has no such way: it writes every file out of its objects again, 271 MB for one project that had 43 worktrees. The
+steps are git's own with one between them: `git worktree add --no-checkout`, nib's clones (`FICLONE`), and the
+`git reset --hard --no-recurse-submodules` with which git fills a worktree too, so what it prints is the same.
+
+- **What makes it right** is git, not nib. nib clones a file only where both indexes hold the same content for it and the
+  source's is not changed on disk, but then git's `update-index --refresh` reads every clone and compares its content.
+  One that differs, as when it changed in between, is a changed file to the reset, which writes it anew. That is also why
+  files with converting attributes are left out: git would take a clone for right whose bytes a checkout writes otherwise.
+- **What it costs** is time. git reads each clone from the disk, as a clone shares no memory with its source, where to
+  write a file it waits for nothing. nib has the kernel read the clones ahead as it makes them, which took reading 3,700
+  of them back from 0.7 s to 0.05, and starts what git can do at once together. What is left is some 0.3 ms a file, more
+  on a busy disk, so nib leaves files of at most 4 KB, and repositories whose others hold under 1 MB, to git: over the 54
+  repositories of one workspace that clones 45% of the files and shares 80% of what they take. A worktree of each of
+  those, on a machine under load, took 15 to 19 s for git's 8 and wrote 120 MB for 340. One repository of 882 files and
+  265 MB took as long as with git and wrote 1 MB for 271.
+- **What was tried and left out:** `git reset` without `--hard` for writing and checking the index in one go, as it adds a
+  line to the log of `HEAD`; and writing the files' times into the index without reading them, as then nothing would
+  notice a file that changed under nib's hands.
+- **Where git does it alone:** wherever settings, hooks, the shell's variables, its umask or words nib does not know could
+  make the result another one. A hook would run, but through `git hook run`, which gives it other variables.
+- **`nib worktree add ARGS`** (`cmd/nib/worktree.go`) is the same for programs that run git themselves, as zenit-dev
+  does for its lanes: git's words, output and exit status. An older nib answers `Unknown command or option worktree` with
+  exit 2, by which such a program knows to run git.
+- A worktree whose reset fails, as on a full disk, or whose call is cancelled is taken back, as git takes back its own.
+
 ### 5.5 Real programs and interp builtins
 
 - **Real programs** run under nibash's exec handler:

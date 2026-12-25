@@ -369,6 +369,14 @@ program or redirected to a file. `type cat` names the system program.
   included; with none found it says so and fails. `git-each --pending ARGS` runs git only in the repositories with
   changed or untracked files, a branch ahead of or behind its upstream, or no upstream; `git-each --pending` alone is
   their `status -sb`, so one short call lists what is unlanded.
+- **git worktree add** on a filesystem whose files can share their data on disk (btrfs, XFS, bcachefs, OCFS2; Linux only)
+  clones the files from the worktree it runs in rather than writing them again. git checks each clone and writes what
+  that worktree has otherwise. The result and what it prints are git's. git does it all alone in the sandbox, with a
+  sparse checkout, `core.autocrlf` or `core.eol=crlf`, a `post-checkout` or `post-index-change` hook, or words nib does
+  not know, and always writes files of 4 KB and less, those whose attributes have it convert them (`filter`, as LFS's,
+  `ident`, `eol`), and repositories whose larger files hold under 1 MB. Where files are many and small it takes two to
+  three times as long as git, as git reads the clones back. A script or another program that runs git gets git's own;
+  `nib worktree add ARGS` gives it nib's.
 - **Deletes go to the trash.** `rm`, `unlink`, `git rm`, `git clean`, `find -delete`, `find -exec rm`, `xargs rm` and
   `edit`'s `REM` move files to the user's trash; a system `rm` run another way (`bash -c`, `sudo`) deletes, and the call
   says so. `trash list` shows them, `trash restore [-f] PATH` puts one back. What a memory filesystem holds

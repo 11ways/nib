@@ -36,6 +36,8 @@ const usage = `nib: hashline file tools and a shell for coding agents
   nib hook             Claude Code hook: refuses the built-in Read for files nib reads better, tells nib's server which subagent calls it, and tells the agent the named directories a message uses
   nib shape --log PATH --purpose TEXT [--exit N] [--command TEXT]
                        print what nibash would show of a program whose whole output is the log at PATH, for tools that keep their own logs
+  nib worktree add ARGS
+                       git worktree add with the same ARGS, its files sharing their data on disk with this worktree's where they can, for tools that run git
   nib stats [--since 7d|12h|DATE] [--limit N]
                        count what the decision models and summarizers did, from the ledger every nib keeps of them
   nib stats fallbacks [--since 7d|12h|DATE] [--limit N] [--host HOST]... [--json]
@@ -84,6 +86,8 @@ func main() {
 			os.Exit(runSetup(os.Args[2:]))
 		case "shape":
 			os.Exit(runShape(os.Args[2:]))
+		case "worktree":
+			os.Exit(runWorktree(os.Args[2:]))
 		case "doctor":
 			os.Exit(runDoctor(os.Args[2:]))
 		case "stats":
