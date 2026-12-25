@@ -22,6 +22,10 @@ func init() {
 	grammarruntime.SetEmbeddedLanguageIdleTTL(10 * time.Minute)
 }
 
+// Drain lets go of the memory gotreesitter pools for its next parse: up to 128 MB in each of 4 arenas, which it never frees by itself.
+// Parses going on keep theirs.
+func Drain() { ts.DrainArenaPools() }
+
 // ErrNoGrammar is returned for a file in a language nib has no grammar for.
 var ErrNoGrammar = errors.New("no grammar")
 

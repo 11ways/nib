@@ -61,9 +61,8 @@ type Shell struct {
 	// shaped is what nib shape requests showed of each log, by canonical path, which a later skim by any agent folds.
 	shapeMu sync.Mutex
 	shaped  map[string]logMark
-	// writers are the calls of every session running now, a job's included, and those that ended while one of them ran; mu guards it and
-	// each call's ranTo.
-	writers map[*call]bool
+	// writers are the runs of every session's calls going on now, a job's included, and those that ended while one of them ran; mu guards it.
+	writers map[*run]bool
 	// identify names the processes kill must not reach as programs; tests stand others in for them.
 	identify func() identities
 	// printed, when a test sets it, gets the text each call printed, as its commands wrote it.
@@ -342,7 +341,9 @@ type call struct {
 	links *links
 	logs  *logDirectory
 	jobs  map[int]background
-	// mu guards job, groups, written, system, waitless, waited and change, which a call's stages and a job it turned into share.
+	// run is what crediting the changes of files needs of the call.
+	run *run
+	// mu guards job, groups, system, waitless, waited and change, which a call's stages and a job it turned into share.
 	mu sync.Mutex
 	// job is set for calls that run a job's statement, and for a call that went on as a job; their processes join it.
 	job *job
@@ -350,8 +351,6 @@ type call struct {
 	rules map[string]*ruleFile
 	// groups are the process groups this call started, for killing them when it ends or the client cancels.
 	groups map[int]bool
-	// written are the files a redirect opened for writing, and whether each existed before.
-	written map[string]bool
 	// system are the notes on nib commands that ran as the system program with output to the model, in the order they first ran.
 	system []string
 	// trashed are the absolute paths the call's deleting commands moved to the trash, in order, and deleted those they deleted instead.
@@ -370,12 +369,8 @@ type call struct {
 	waitless string
 	// waited are the jobs the call's waits waited for, which a call that only waits names when its timeout ends it.
 	waited []*job
-	// ranFrom and ranTo bound the run of the call's command, a job's included; ranTo is zero while it runs, and Shell.mu guards it.
-	ranFrom, ranTo time.Time
 	// origin is the call whose command started this one's, a job's statement; nil for a call of its own.
 	origin *call
-	// reach are the directories the call's commands ran in and the paths their arguments named, canonical, which mu guards.
-	reach []string
 	// change is the words of the last cd, pushd or popd the call ran, which a failed one's note names.
 	change []string
 	// halted is set once something ended the call's shell (see stopped), and halting is closed then; exited is set once the shell runs its
@@ -440,14 +435,6 @@ func (c *call) ended(pgid, status int) {
 	c.mu.Unlock()
 	if j != nil {
 		j.childEnded(pgid, status)
-	}
-}
-
-func (c *call) wrote(path string, existed bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, seen := c.written[path]; !seen {
-		c.written[path] = existed
 	}
 }
 
@@ -586,7 +573,7 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	}
 	// The call's own copy of the tools, as the run may outlive the request when it goes on as a job.
 	callTools := *tools
-	c := &call{engine: s.engine, tools: &callTools, session: sess, runner: runner, names: view, sink: &sink{logs: s.logs, printed: s.printed}, links: &links{}, logs: s.logs, jobs: jobs, groups: map[int]bool{}, written: map[string]bool{}, piped: piped, savedPatch: savedPatch, steps: watched.steps, commands: watched.commands, budget: budget}
+	c := &call{engine: s.engine, tools: &callTools, session: sess, runner: runner, names: view, sink: &sink{logs: s.logs, printed: s.printed}, links: &links{}, logs: s.logs, jobs: jobs, groups: map[int]bool{}, run: newRun(nil), piped: piped, savedPatch: savedPatch, steps: watched.steps, commands: watched.commands, budget: budget}
 	s.register(c)
 	budget.join(c)
 	// A call that goes on as a job ends with it.
@@ -597,6 +584,7 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 		if !detached {
 			c.end()
 		}
+		c.sink.drop()
 	}()
 	sess.track(c, request)
 	defer func() { sess.untrack(c) }()
@@ -765,6 +753,7 @@ func (s *Shell) detach(ctx context.Context, c *call, request server.ShellCall, l
 		c.killAll()
 		j.finish(c.jobError(err, out), out)
 		c.end()
+		j.release()
 		s.pushEnd(c.session, j)
 	}()
 	// The output so far renders under the request's context; what runs on must not see it cancelled when the request ends.
@@ -852,8 +841,9 @@ func (c *call) changed(before map[string]held, bodies []string) string {
 		}
 	}
 	c.mu.Lock()
-	written, inPlace := maps.Clone(c.written), maps.Clone(c.rewritten)
+	inPlace := maps.Clone(c.rewritten)
 	c.mu.Unlock()
+	written := c.run.wrotes()
 	// rewritten are the files of inPlace by their canonical paths.
 	rewritten := map[string]string{}
 	for path, existed := range written {

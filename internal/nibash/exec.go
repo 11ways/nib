@@ -59,7 +59,7 @@ func (sess *session) execMiddleware(next interp.ExecHandlerFunc) interp.ExecHand
 			}
 			c.recordStep(interp.HandlerCtx(ctx).Env, name, err, kept.line())
 		}()
-		c.reachIn(interp.HandlerCtx(ctx).Dir, args[1:])
+		c.run.reachIn(interp.HandlerCtx(ctx).Dir, args[1:])
 		name := args[0]
 		mode, marked, ok := parseMarker(args[0])
 		if ok {
@@ -787,7 +787,7 @@ func (sess *session) openHandler(ctx context.Context, path string, flag int, per
 		}
 		if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
 			_, err := os.Lstat(full)
-			c.wrote(full, err == nil)
+			c.run.wrote(full, err == nil)
 		}
 		if info, err := os.Stat(full); err == nil && info.Mode()&fs.ModeNamedPipe != 0 && flag&os.O_RDWR == 0 {
 			return c.openFIFO(ctx, full, flag, perm)

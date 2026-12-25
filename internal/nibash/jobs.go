@@ -50,8 +50,10 @@ type job struct {
 	killed syscall.Signal
 	// ending is set once kill sent one of the job's programs, by its pid, a signal that ends a process, after which the job may end at once.
 	ending bool
-	// call is the call that runs the job's command: a statement's own, or the call that went on as the job.
+	// call is the call that runs the job's command, a statement's own or the call that went on as the job, until the job ends: the table keeps
+	// every job, and a call holds its output. from is the run of the call that started the job, nil for one of its own.
 	call *call
+	from *run
 	// programs are the programs the job started, in order, the last programsKept of them, for wait PID and jobs -l.
 	programs []*child
 	// disowned is set once disown took the job from its shell's table, which no longer names, reports or ends it; kept is set by disown -h,
@@ -195,7 +197,7 @@ func isClosed(ch <-chan struct{}) bool {
 // attach makes c the call that runs j's command; a kill that came first halts it at once.
 func (j *job) attach(c *call) {
 	j.mu.Lock()
-	j.call = c
+	j.call, j.from = c, c.run.origin
 	killed := j.killed
 	j.mu.Unlock()
 	if killed != 0 {
@@ -203,7 +205,21 @@ func (j *job) attach(c *call) {
 	}
 }
 
-// runner is the call that runs j's command, nil until it has one.
+// release lets go of the call that ran j's command, once it ended.
+func (j *job) release() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.call = nil
+}
+
+// startedBy says whether a command of r's call started j.
+func (j *job) startedBy(r *run) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.from == r
+}
+
+// runner is the call that runs j's command, nil until it has one and once the job ended.
 func (j *job) runner() *call {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -590,7 +606,7 @@ func (sess *session) launch(runner *interp.Runner, node syntax.Node, command str
 		return nil, err
 	}
 	jobTools := *tools
-	c := &call{engine: sess.shell.engine, tools: &jobTools, session: sess, runner: runner, names: names, links: &links{}, logs: sess.shell.logs, job: j, groups: map[int]bool{}, written: map[string]bool{}, origin: origin, jobs: jobs, subshell: true, budget: limit}
+	c := &call{engine: sess.shell.engine, tools: &jobTools, session: sess, runner: runner, names: names, links: &links{}, logs: sess.shell.logs, job: j, groups: map[int]bool{}, run: newRun(origin), origin: origin, jobs: jobs, subshell: true, budget: limit}
 	if origin != nil {
 		c.inherit(origin)
 	}
@@ -615,6 +631,7 @@ func (sess *session) launch(runner *interp.Runner, node syntax.Node, command str
 		jobStderr.close()
 		j.finish(err, out)
 		c.end()
+		j.release()
 		sess.shell.pushEnd(sess, j)
 	}()
 	return j, nil
@@ -727,7 +744,7 @@ func (c *call) jobsRunningOn() []string {
 		table.mu.Lock()
 		disowned := j.disowned
 		table.mu.Unlock()
-		if r := j.runner(); r == nil || r.origin != c || disowned {
+		if disowned || !j.startedBy(c.run) {
 			continue
 		}
 		if j.settle(patience); j.running() {
@@ -747,7 +764,7 @@ func (j *job) settle(patience context.Context) {
 		j.mu.Lock()
 		ending := j.killed != 0 || j.ending
 		j.mu.Unlock()
-		if shell := j.runner(); !ending && shell.halt() == nil && shell.runsPrograms() {
+		if shell := j.runner(); !ending && shell != nil && shell.halt() == nil && shell.runsPrograms() {
 			return
 		}
 		select {

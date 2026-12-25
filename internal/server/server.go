@@ -230,6 +230,8 @@ type Server struct {
 	channel *channel
 	// activity is what the server knows of the session's work, which the timers wait on.
 	activity *activity
+	// memory gives back what calls worked with, some time after they end.
+	memory *givingBack
 	// refusals logs the refused calls.
 	refusals refusals
 	// takes are the arguments each of nib's own tools takes, by tool; a hosted provider judges its own.
@@ -295,7 +297,7 @@ func New(options Options) *Server {
 	if e == nil {
 		e = engine.New()
 	}
-	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity(), refusals: refusals{log: options.RefusalLog}}
+	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity(), memory: newGivingBack(), refusals: refusals{log: options.RefusalLog}}
 	s.ending, s.end = context.WithCancel(context.Background())
 	if options.NamesFile != "" && options.Names != nil {
 		s.defined.Automatic(options.NamesFile, options.Names.Base)
@@ -840,6 +842,7 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 		// The mod's own polls of the status are no work of the session's.
 		if request.Params.Name != "nibash_status" {
 			defer s.activity.begin(c.agent == "")()
+			defer s.memory.soon()
 		}
 		defer func() {
 			if counted {

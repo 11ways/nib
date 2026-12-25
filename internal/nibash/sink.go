@@ -131,6 +131,13 @@ func (s *sink) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// drop lets go of what the sink holds, once the call's answer has it: a job the call started keeps the call for as long as it runs.
+func (s *sink) drop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries, s.facts, s.tails, s.reworded = nil, nil, nil, nil
+}
+
 func (s *sink) add(r record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

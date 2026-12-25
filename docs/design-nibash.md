@@ -863,6 +863,18 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
   trouble does), and the mod toasts each id once. A new process takes up the refusals at the end of the ledger, so a
   session that starts with a spent key tells so at its first call; it still asks the models, as the key may have been
   topped up.
+- **What nib itself holds.** On 2026-12-25 eight servers held 2.6 GB, one of them 1 GB after 14 hours and another 0.8 GB,
+  where a new one takes 25 MB. Three things made it so:
+  - Every ended call stayed, with its output, for as long as any call that began before its end still ran, since crediting
+    a file's change to a call (`attribution.go`) looks at what ran beside it. With an hour-long job always running that is
+    every call: 30 calls of 1 MB left 114 MB. What crediting needs is now apart from the call (`run`).
+  - Every job stays in its table, and held the call that ran it and the one that started it. A job lets go of its call as
+    it ends, and a call of its output once it answered.
+  - gotreesitter pools its arenas for the next parse and never frees them: 60 reads of declarations in files of up to 1 MB
+    left 260 MB. Go also lets the heap grow to twice what lives in it, garbage of the pools' size included. 15 seconds
+    after a call nib drains the pools and gives the free pages back (`internal/server/memory.go`), a round at most every
+    15 seconds, so also in a session that never rests. The same load now ends at 116 MB where it ended at 808. A lower
+    `GOGC` was tried and left out: it took 5 to 8% more processor time and hardly lowered the peak.
 - **Refused calls** are logged for `nib stats tools` (`internal/refusal`), as it took reading a month of transcripts to
   learn which refusals agents meet and whether they were right: of 451 refusals of moved lines, 186 were followed by
   other line numbers. The server holds a refusal until the same agent's next call of the tool ended, or it closes, and

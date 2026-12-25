@@ -330,7 +330,7 @@ func (p *sedPlan) command() []string {
 
 // rewrote notes a file the call's own sed edited in place, and the tag of the version it read, whether the agent had seen that or not.
 func (c *call) rewrote(path, was string) {
-	c.wrote(path, true)
+	c.run.wrote(path, true)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, noted := c.rewritten[path]; !noted {

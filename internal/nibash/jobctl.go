@@ -31,7 +31,7 @@ func (c *call) shellJobs() []*job {
 		switch {
 		case disowned, shell == c:
 			continue
-		case c.subshell && (shell == nil || shell.origin != c):
+		case c.subshell && !j.startedBy(c.run):
 			continue
 		}
 		known = append(known, j)
