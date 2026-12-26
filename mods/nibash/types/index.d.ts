@@ -42,6 +42,7 @@ export type Views = { trash?: TrashEntry[]; tokens?: Tokens; names?: NameList; s
 
 declare module 'claude-code' {
   interface PluginState {
-    nibash: { status: Status | null; server: string; views: Views }
+    /** mine is the uuid of the conversation's row at the user's last message; null until the mod saw one. */
+    nibash: { status: Status | null; server: string; views: Views; mine: string | null }
   }
 }

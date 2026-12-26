@@ -619,6 +619,11 @@ doubling, naming the programs that wrote most. Its slash commands open panes: `/
 those alerts), `/trash` (with restore buttons), `/tokens` (characters returned per agent and tool), `/names` and
 `/seen`.
 
+`/copy-reply` copies what the assistant wrote since your last message, and unlike `/copy` it does not wait for the turn
+to end: typed while the assistant works, it copies the messages finished so far. Messages of one turn are parted by a
+blank line, and turns, such as one a job's end started, by `---`. `/copy-reply last` copies the newest message alone. A
+message you send while the assistant works counts as your last one too.
+
 ## Environment variables
 
 | Variable | Default | Meaning |

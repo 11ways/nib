@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { count, elapsed, parse, parseNames, parseRestored, parseSeen, parseTokens, parseTrash, rows, said, structuredText } from '../hooks/register'
+import { count, elapsed, parse, parseNames, parseRestored, parseSeen, parseTokens, parseTrash, replies, rows, said, sinceTyped, structuredText } from '../hooks/register'
 
 const go = { agent: 'main', command: 'go test ./...', description: 'Run all Go tests', started: 1_000, tail: ['ok  internal/engine'] }
 const bench = { id: 1, agent: 'agent:a1', command: 'bun bench/run.ts', started: 0, running: true, log: '/run/nib/job-1.log', tail: ['run 1 of 3', 'run 2 of 3'] }
@@ -488,5 +488,96 @@ describe('the band line for a hosted provider that takes long', () => {
     const after = asked.length
     await clock.advance(5_000)
     expect(asked.length).toBe(after)
+  })
+})
+
+describe('/copy-reply', () => {
+  const user = (text: string) => ({ role: 'user' as const, text, toolUses: [] })
+  const tool = { role: 'user' as const, text: '', toolUses: [], toolResults: [{ tool_use_id: 't', text: 'ok', isError: false }] }
+  const reply = (text: string) => ({ role: 'assistant' as const, text, toolUses: [] })
+
+  test('texts of one turn stay together, and a notification starts another', () => {
+    expect(replies([user('go'), reply('Looking.'), tool, reply(''), reply(' Done. '), user('<task-notification>job 1</task-notification>'), reply('The job passed.')] as never))
+      .toEqual([['Looking.', 'Done.'], ['The job passed.']])
+    expect(replies([user('go'), tool] as never)).toEqual([])
+  })
+
+  test('without a noted message, what follows the last one that looks typed counts', () => {
+    const said = [reply('Old.'), user('<pasted_content id="1">a log</pasted_content>'), reply('New.'), user('<command-name>/copy-reply</command-name>'), user('[Request interrupted by user]'), tool, reply('Newer.')]
+    expect(replies(sinceTyped(said as never))).toEqual([['New.'], ['Newer.']])
+    expect(replies(sinceTyped([reply('All there is.')] as never))).toEqual([['All there is.']])
+  })
+
+  test('copies everything since the message the user sent, notifications and agents aside, and toasts it', async ($, on) => {
+    const clock = mock.clock(on, { now: 43_000 })
+    mock.session(on)
+    let conversation = [{ ...user('first'), uuid: 'u1' }, { ...reply('Answer one.'), uuid: 'a1' }]
+    const reads: unknown[] = []
+    on('session.messages', async (_, e) => {
+      reads.push(e)
+      const args = e as { last?: number; after?: string }
+      if (args.last !== undefined) return { value: conversation.slice(-args.last) }
+      const at = conversation.findIndex(m => m.uuid === args.after)
+      return { value: at < 0 ? { deny: 'gone' } : conversation.slice(at + 1) }
+    })
+    const copied: string[] = []
+    let took: { isCopied: true } | { isCopied: false; reason: 'no-clipboard' } = { isCopied: true }
+    on('ui.copy', async (_, e) => {
+      copied.push(e.text)
+      return { value: took }
+    })
+    const toasts: string[] = []
+    on('ui.toast', async (_, e) => {
+      toasts.push(e.text)
+      return { value: undefined }
+    })
+    const append = async (door: string, origin: unknown, uuid: string, message: ReturnType<typeof user>, agentId?: string) => {
+      conversation = [...conversation, { ...message, uuid }]
+      await $.session.append({ door, origin, uuid, message: { type: message.role, role: message.role, content: [{ type: 'text', text: message.text }] }, ...(agentId === undefined ? {} : { agentId }) } as never)
+      await clock.settle()
+    }
+    const run = async (args = '') => expect(((await $.command.run({ command: 'copy-reply', args } as never)) as { text?: string }).text).toBeUndefined()
+
+    await append('prompt', { kind: 'composer' }, 'u2', user('second'))
+    await run()
+    expect(copied).toEqual([])
+    expect(toasts.at(-1)).toContain('wrote nothing since your last message')
+    conversation = [...conversation, { ...reply('Looking.'), uuid: 'a2' }, { ...reply('Found it.'), uuid: 'a3' }]
+    // A job's notification and a subagent's own prompt are not the user's message.
+    await append('prompt', { kind: 'task-notification' }, 'n1', user('<task-notification>'))
+    await append('prompt', { kind: 'composer' }, 'x1', user('to an agent'), 'agent-1')
+    conversation = [...conversation.filter(m => m.uuid !== 'x1'), { ...reply('The job passed.'), uuid: 'a4' }]
+    await run()
+    expect(copied.at(-1)).toBe('Looking.\n\nFound it.\n\n---\n\nThe job passed.')
+    expect(toasts.at(-1)).toBe('Copied 3 messages, 41 characters.')
+    await run('last')
+    expect(copied.at(-1)).toBe('The job passed.')
+    // A message folded into the running turn is the user's last one too.
+    await append('delivery', { kind: 'composer' }, 'u3', user('and also this'))
+    conversation = [...conversation, { ...reply('That too.'), uuid: 'a5' }]
+    await run()
+    expect(copied.at(-1)).toBe('That too.')
+    // A compaction took the row: the last message that looks typed counts.
+    conversation = [{ ...user('a summary'), uuid: 's1' }, { ...reply('After.'), uuid: 'a6' }]
+    await run()
+    expect(copied.at(-1)).toBe('After.')
+    const before = copied.length
+    await run('everything')
+    expect(toasts.at(-1)).toBe('usage: /copy-reply [last]')
+    expect(copied.length).toBe(before)
+    took = { isCopied: false, reason: 'no-clipboard' }
+    await run()
+    expect(toasts.at(-1)).toContain('did not take it (no-clipboard)')
+  })
+
+  test('the command runs while the assistant works', async ($, on) => {
+    const specs: { name: string; immediate?: boolean }[] = []
+    on('command.register', async (_, e) => {
+      specs.push(e as never)
+      return { value: { command: (e as { name: string }).name } } as never
+    })
+    on('session.start', (_, e) => ({ cwd: e.cwd }) as never)
+    await $.session.start({ source: 'startup', cwd: '/' } as never)
+    expect(specs.find(s => s.name === 'copy-reply')?.immediate).toBe(true)
   })
 })

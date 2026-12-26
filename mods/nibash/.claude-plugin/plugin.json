@@ -1,7 +1,7 @@
 {
   "name": "nibash",
   "version": "0.1.0",
-  "description": "Shows what nib runs and holds: a band above the prompt for nibash calls, jobs, long summaries and slow providers, a /nibash pane with their output, panes /trash, /tokens, /names and /seen, a toast when a job ends",
+  "description": "Shows what nib runs and holds: a band above the prompt for nibash calls, jobs, long summaries and slow providers, a /nibash pane with their output, panes /trash, /tokens, /names and /seen, a toast when a job ends, and /copy-reply, which copies what the assistant wrote since your last message, also while it works",
   "author": { "name": "Jelle De Loecker" },
   "types": "./types/index.d.ts"
 }
