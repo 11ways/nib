@@ -248,6 +248,11 @@ func TestDoctorTellsWhatAGatewayOffersNibsKey(t *testing.T) {
 	t.Setenv("MY_KEY", "k")
 	p.register(`{"command": "nib", "args": [], "env": {"NIB_DECIDER": "openrouter", "NIB_DECIDER_KEY": "${MY_KEY}", "NIB_DECIDER_MODEL": "openrouter/typesafe/jev-1.14", "NIB_DECIDER_GATEWAY": "` + gateway.URL + `/v1"}}`)
 	p.finds(0)
+	body = `{"data": [], "straight_from": [{"prefix": "openrouter/"}]}`
+	p.finds(0, "warn: "+host+" takes nib's key; not listed there and never answered yet: openrouter/typesafe/jev-1.14. ")
+	answered, _ := json.Marshal(decider.Event{Time: time.Now(), Call: decider.CallRules, Asked: []string{"openrouter/typesafe/jev-1.14"}, Who: "openrouter/typesafe/jev-1.14"})
+	p.write(filepath.Join(p.home, ".local", "state", "nib", decider.LedgerFile), string(answered)+"\n", 0o600)
+	p.finds(0)
 	body = `{"data": []}`
 	p.finds(1, "fail: "+host+" does not offer nib's key openrouter/typesafe/jev-1.14")
 	status, body = 401, `{"error": {"message": "Unknown key."}}`

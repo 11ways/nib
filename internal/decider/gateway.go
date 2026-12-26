@@ -120,16 +120,16 @@ func (c Config) asked() []string {
 	return models
 }
 
-// NotOffered asks the gateway what nib's key may use and returns the models nib is set up with that are not among it. A model below a
-// prefix the key may pick straight from a provider's list counts as offered, as only asking for it tells more.
-func (c Config) NotOffered(ctx context.Context) ([]string, error) {
+// NotOffered asks the gateway what nib's key may use and returns the models nib is set up with that are not among it, and apart from
+// them those it does not list but lets the key pick straight from a provider's list: only asking for one tells whether it is served.
+func (c Config) NotOffered(ctx context.Context) (missing, unlisted []string, err error) {
 	at, err := url.Parse(c.Gateway + "/models")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	body, err := c.get(ctx, at)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var offer struct {
 		Data []struct {
@@ -140,20 +140,23 @@ func (c Config) NotOffered(ctx context.Context) ([]string, error) {
 		} `json:"straight_from"`
 	}
 	if json.Unmarshal(body, &offer) != nil || offer.Data == nil && offer.Straight == nil {
-		return nil, fmt.Errorf("%s lists no models", at.Host)
+		return nil, nil, fmt.Errorf("%s lists no models", at.Host)
 	}
-	var missing []string
 	for _, model := range c.asked() {
-		listed := false
+		listed, picked := false, false
 		for _, m := range offer.Data {
 			listed = listed || m.ID == model
 		}
 		for _, s := range offer.Straight {
-			listed = listed || s.Prefix != "" && strings.HasPrefix(model, s.Prefix)
+			picked = picked || s.Prefix != "" && strings.HasPrefix(model, s.Prefix)
 		}
-		if !listed {
+		switch {
+		case listed:
+		case picked:
+			unlisted = append(unlisted, model)
+		default:
 			missing = append(missing, model)
 		}
 	}
-	return missing, nil
+	return missing, unlisted, nil
 }

@@ -153,21 +153,22 @@ func TestAGatewaySaysWhichModelsItsKeyMayUse(t *testing.T) {
 		w.WriteHeader(status)
 		io.WriteString(w, body)
 	})
-	missing, err := c.NotOffered(context.Background())
-	if err != nil || !slices.Equal(missing, []string{"openrouter/deepseek/flash"}) {
+	missing, unlisted, err := c.NotOffered(context.Background())
+	if err != nil || !slices.Equal(missing, []string{"openrouter/deepseek/flash"}) || len(unlisted) != 0 {
 		t.Fatalf("%v %v", missing, err)
 	}
 	body = `{"data":[],"straight_from":[{"prefix":"openrouter/","pattern":"*"}]}`
-	if missing, err = c.NotOffered(context.Background()); err != nil || len(missing) != 0 {
-		t.Fatalf("%v %v", missing, err)
+	if missing, unlisted, err = c.NotOffered(context.Background()); err != nil || len(missing) != 0 ||
+		!slices.Equal(unlisted, []string{"openrouter/typesafe/jev-1.14", "openrouter/deepseek/flash"}) {
+		t.Fatalf("%v %v %v", missing, unlisted, err)
 	}
 	body = `{}`
-	if _, err = c.NotOffered(context.Background()); err == nil {
+	if _, _, err = c.NotOffered(context.Background()); err == nil {
 		t.Fatal("an answer without models is no answer")
 	}
 	status, body = 401, `{"error":{"message":"Unknown key."}}`
 	var refused KeyRefused
-	if _, err = c.NotOffered(context.Background()); !errors.As(err, &refused) || !strings.HasSuffix(err.Error(), " 401: Unknown key") {
+	if _, _, err = c.NotOffered(context.Background()); !errors.As(err, &refused) || !strings.HasSuffix(err.Error(), " 401: Unknown key") {
 		t.Fatalf("a refused key: %v", err)
 	}
 }

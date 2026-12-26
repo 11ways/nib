@@ -335,7 +335,14 @@ func (d *doctor) models(ctx context.Context) {
 func (d *doctor) gateway(ctx context.Context, choice decider.Config) {
 	ctx, cancel := context.WithTimeout(ctx, keyWait)
 	defer cancel()
-	missing, err := choice.NotOffered(ctx)
+	missing, unlisted, err := choice.NotOffered(ctx)
+	if len(unlisted) > 0 && choice.Ledger != "" {
+		// A model that answered nib before is served.
+		events, _ := decider.ReadLedger(choice.Ledger)
+		unlisted = slices.DeleteFunc(unlisted, func(model string) bool {
+			return slices.ContainsFunc(events, func(e decider.Event) bool { return e.Who == model })
+		})
+	}
 	var refused decider.KeyRefused
 	switch {
 	case errors.As(err, &refused):
@@ -345,6 +352,9 @@ func (d *doctor) gateway(ctx context.Context, choice decider.Config) {
 	case len(missing) > 0:
 		d.fail("allow them for nib's key there, or name what it offers with nib setup --decider and --summary",
 			"%s does not offer nib's key %s", choice.Service(), strings.Join(missing, ", "))
+	case len(unlisted) > 0:
+		d.warn("", "%s takes nib's key; not listed there and never answered yet: %s. Only asking tells whether they are served",
+			choice.Service(), strings.Join(unlisted, ", "))
 	default:
 		d.ok("%s takes nib's key and offers the models nib asks", choice.Service())
 	}
