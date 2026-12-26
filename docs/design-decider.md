@@ -271,13 +271,15 @@ two runs, as without it. skim-changelog kept 12 and 10 of its 15 lines against 5
 dearer one. Costs compare only on a prompt's first run, since hosts discount a prompt they have cached. Jev has one
 host, so its requests stay as they were.
 
-**Tried on the same captures and left (2026-12-26).** Jev 1.16, at half the price of 1.14, judges as well with the same
+**Tried on the same captures (2026-12-26).** Jev 1.16, at half the price of 1.14, judges as well with the same
 thresholds: alone it keeps every needed line in 29 of the 31 captures that are not counts or lists, as 1.14 does, losing
 git-log-stat and keeping skim-design-docs, and the summary made from its picks keeps git-log-stat too. Handing a
 summarizer whole outputs up to 400 KiB instead of Jev's excerpt, on the 14 captures that move, cost $0.0690 against
 $0.0622 with deepseek 1017: Jev reads twice as much at half the price. With deepseek 1214 it was cheaper, $0.0471 against
 $0.0589, but lost lines of skim-design-docs. As a summarizer of the same excerpts 1214 keeps as much as 1017 for 41%
-less, each at its cheap hosts, at a median of 2.2 s and up to 12 s.
+less, each at its cheap hosts, at a median of 2.2 s and up to 12 s, and one of some 60 calls ran past the 30 s deadline.
+The user took it over the wait: his summarizers are 1214 at `@max=0.04`, then 1017 at `@max=0.05`, 1017 without a limit
+and `claude-p:haiku`. Whole reads were left.
 
 ## 10. Privacy (review M7)
 
