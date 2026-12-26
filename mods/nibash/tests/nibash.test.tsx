@@ -495,22 +495,44 @@ describe('/copy-reply', () => {
   const user = (text: string) => ({ role: 'user' as const, text, toolUses: [] })
   const tool = { role: 'user' as const, text: '', toolUses: [], toolResults: [{ tool_use_id: 't', text: 'ok', isError: false }] }
   const reply = (text: string) => ({ role: 'assistant' as const, text, toolUses: [] })
+  const call = (text = '') => ({ role: 'assistant' as const, text, toolUses: [{ tool_use_id: 't', name: 'Read', input: {} }] })
+  const REPORT = 'Two things are done.\n\n- one\n- two'
 
-  test('texts of one turn stay together, and a notification starts another', () => {
-    expect(replies([user('go'), reply('Looking.'), tool, reply(''), reply(' Done. '), user('<task-notification>job 1</task-notification>'), reply('The job passed.')] as never))
-      .toEqual([['Looking.', 'Done.'], ['The job passed.']])
-    expect(replies([user('go'), tool] as never)).toEqual([])
+  test('answers stay together by turn, and a notification starts another', () => {
+    expect(replies([user('go'), reply('Done.'), reply(' And checked. '), user('<task-notification>job 1</task-notification>'), reply('The job passed.')] as never))
+      .toEqual({ turns: [['Done.', 'And checked.'], ['The job passed.']], remarks: 0 })
+    expect(replies([user('go'), call(), tool] as never)).toEqual({ turns: [], remarks: 0 })
+  })
+
+  test('a paragraph with a tool call after it in its turn is a remark, whatever its length; a report is not', () => {
+    const long = 'I look at the next file, '.repeat(40)
+    expect(replies([user('go'), reply('Looking.'), call(), tool, reply(long), call('And this.'), tool, reply(REPORT), call(), tool, reply('OK.')] as never))
+      .toEqual({ turns: [[REPORT, 'OK.']], remarks: 3 })
+    for (const text of ['| a | b |\n|---|---|', '## Result\nIt works.', 'Found:\n1. this', '```sh\nls\n```']) {
+      expect(replies([reply(text), call()] as never).turns).toEqual([[text]])
+    }
+    for (const text of ['**Found it.** Now the *test*:', 'One line\nand its next.', '-1 is what it returns.']) expect(replies([reply(text), call()] as never).turns).toEqual([])
+  })
+
+  test('while a turn runs, its last paragraph may still be a remark; earlier turns are over', () => {
+    const said = [reply('The job passed.'), user('next'), call(), tool, reply(REPORT), reply('Now the test.')]
+    expect(replies(said as never, true)).toEqual({ turns: [['The job passed.'], [REPORT]], remarks: 1 })
+    expect(replies(said as never, false)).toEqual({ turns: [['The job passed.'], [REPORT, 'Now the test.']], remarks: 0 })
+    // The user's next message is in and nothing has been written yet: the answer before it is not of the running turn.
+    expect(replies([reply('Yes.'), user('next')] as never, true).turns).toEqual([['Yes.']])
   })
 
   test('without a noted message, what follows the last one that looks typed counts', () => {
     const said = [reply('Old.'), user('<pasted_content id="1">a log</pasted_content>'), reply('New.'), user('<command-name>/copy-reply</command-name>'), user('[Request interrupted by user]'), tool, reply('Newer.')]
-    expect(replies(sinceTyped(said as never))).toEqual([['New.'], ['Newer.']])
-    expect(replies(sinceTyped([reply('All there is.')] as never))).toEqual([['All there is.']])
+    expect(replies(sinceTyped(said as never)).turns).toEqual([['New.'], ['Newer.']])
+    expect(replies(sinceTyped([reply('All there is.')] as never)).turns).toEqual([['All there is.']])
   })
 
   test('copies everything since the message the user sent, notifications and agents aside, and toasts it', async ($, on) => {
     const clock = mock.clock(on, { now: 43_000 })
     mock.session(on)
+    on('turn.start', (_, e) => ({ turnId: e.turnId }) as never)
+    on('turn.complete', (_, e) => ({ text: e.answer }) as never)
     let conversation = [{ ...user('first'), uuid: 'u1' }, { ...reply('Answer one.'), uuid: 'a1' }]
     const reads: unknown[] = []
     on('session.messages', async (_, e) => {
@@ -542,14 +564,27 @@ describe('/copy-reply', () => {
     await run()
     expect(copied).toEqual([])
     expect(toasts.at(-1)).toContain('wrote nothing since your last message')
-    conversation = [...conversation, { ...reply('Looking.'), uuid: 'a2' }, { ...reply('Found it.'), uuid: 'a3' }]
+    // The answer from before that message is what `last` still finds.
+    await run('last')
+    expect(copied).toEqual(['Answer one.'])
+    await $.turn.start({ text: 'second', turnId: 't2' } as never)
+    conversation = [...conversation, { ...reply('Looking.'), uuid: 'a2' }]
+    await run()
+    expect(copied.length).toBe(1)
+    expect(toasts.at(-1)).toBe('Nothing copied: only 1 short remark since your last message.')
+    // A subagent's turn that ends does not end the main agent's.
+    await $.turn.complete({ turnId: 'x', agentId: 'agent-1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+    await run()
+    expect(copied.length).toBe(1)
+    conversation = [...conversation, { ...call(), uuid: 'c2' }, { ...tool, uuid: 'r2' }, { ...reply('Found it.'), uuid: 'a3' }]
+    await $.turn.complete({ turnId: 't2', answer: 'Found it.', durationMs: 1, isAborted: false, reason: 'answer' } as never)
     // A job's notification and a subagent's own prompt are not the user's message.
     await append('prompt', { kind: 'task-notification' }, 'n1', user('<task-notification>'))
     await append('prompt', { kind: 'composer' }, 'x1', user('to an agent'), 'agent-1')
     conversation = [...conversation.filter(m => m.uuid !== 'x1'), { ...reply('The job passed.'), uuid: 'a4' }]
     await run()
-    expect(copied.at(-1)).toBe('Looking.\n\nFound it.\n\n---\n\nThe job passed.')
-    expect(toasts.at(-1)).toBe('Copied 3 messages, 41 characters.')
+    expect(copied.at(-1)).toBe('Found it.\n\n---\n\nThe job passed.')
+    expect(toasts.at(-1)).toBe('Copied 2 messages, 31 characters; left out 1 short remark.')
     await run('last')
     expect(copied.at(-1)).toBe('The job passed.')
     // A message folded into the running turn is the user's last one too.

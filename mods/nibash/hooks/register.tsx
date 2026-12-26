@@ -22,6 +22,7 @@ const status = atom({ plugin: 'nibash', key: 'status' } as const, null)
 const server = atom({ plugin: 'nibash', key: 'server' } as const, 'nib')
 const views = atom({ plugin: 'nibash', key: 'views' } as const, {} as Views)
 const mine = atom({ plugin: 'nibash', key: 'mine' } as const, null)
+const turn = atom({ plugin: 'nibash', key: 'turn' } as const, null)
 
 /** The slash command that copies what the assistant wrote since the user's last message, while it works too. */
 const COPY = 'copy-reply'
@@ -55,20 +56,36 @@ export function elapsed(ms: number): string {
   return `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`
 }
 
-type Said = Pick<SessionMessage, 'role' | 'text' | 'toolResults'>
+type Said = Pick<SessionMessage, 'role' | 'text' | 'toolUses' | 'toolResults'>
 
 /** Whether m is a user row that holds text rather than tool results: what the user typed, or a notification that starts a turn. */
 const speaks = (m: Said) => m.role === 'user' && m.text.trim() !== '' && !m.toolResults?.length
 
-/** The assistant's texts in messages, those of one turn together: a user row that speaks starts another, as a job's notification does. */
-export function replies(messages: readonly Said[]): string[][] {
-  const turns: string[][] = [[]]
+/** Whether text is more than one paragraph: a remark made before going on with a tool almost never is, a report nearly always. */
+const isReport = (text: string) => /\n\s*\n|^(?:#{1,6} |[-*] |\d+\. |\||```)/m.test(text)
+
+/**
+ * What the assistant answered in messages, by turn, and how many remarks were left out: a text of one paragraph with a tool call after it in
+ * its turn, or with one maybe still coming, as the last turn is running. A user row that speaks starts a turn, as a job's notification does.
+ */
+export function replies(messages: readonly Said[], isRunning = false): { turns: string[][]; remarks: number } {
+  const rows: Said[][] = [[]]
   for (const m of messages) {
-    const turn = turns.at(-1) as string[]
-    if (m.role === 'assistant' && m.text.trim() !== '') turn.push(m.text.trim())
-    else if (speaks(m) && turn.length > 0) turns.push([])
+    if (speaks(m)) rows.push([])
+    else if (m.role === 'assistant') rows.at(-1)?.push(m)
   }
-  return turns.filter(turn => turn.length > 0)
+  let remarks = 0
+  const turns = rows.map((said, i) => {
+    const lastCall = isRunning && i === rows.length - 1 ? said.length : said.findLastIndex(m => m.toolUses.length > 0)
+    return said.flatMap((m, at) => {
+      const text = m.text.trim()
+      if (text === '') return []
+      if (at > lastCall || isReport(text)) return [text]
+      remarks++
+      return []
+    })
+  })
+  return { turns: turns.filter(texts => texts.length > 0), remarks }
 }
 
 /**
@@ -504,26 +521,30 @@ async function remember($: EngineInterface): Promise<void> {
   await update($, mine, () => row ?? null, { lasts: 'transcript' })
 }
 
-/** /copy-reply [last]: copies what the assistant wrote since the user's last message, or its newest message alone; the line to toast. */
-async function copyReply($: EngineInterface, args: string): Promise<string> {
-  if (args !== '' && args !== 'last') return `usage: /${COPY} [last]`
+/** The conversation's messages since the user's last one. */
+async function sinceMine($: EngineInterface): Promise<readonly Said[] | { deny: string }> {
   const from = await read($, mine)
   const since = from === null ? undefined : await $.session.messages({ after: from })
-  let messages: readonly Said[] | undefined = since === undefined || 'deny' in since ? undefined : since
-  if (messages === undefined) {
-    // The row is gone after a compaction, and was never noted in a conversation from before the mod.
-    const all = await $.session.messages({ last: ROWS })
-    if ('deny' in all) return `Nothing copied: ${all.deny}`
-    messages = sinceTyped(all)
-  }
-  let turns = replies(messages)
-  if (args === 'last') turns = turns.slice(-1).map(turn => turn.slice(-1))
-  if (turns.length === 0) return 'Nothing copied: the assistant wrote nothing since your last message.'
-  const text = turns.map(turn => turn.join('\n\n')).join('\n\n---\n\n')
+  if (since !== undefined && !('deny' in since)) return since
+  // The row is gone after a compaction, and was never noted in a conversation from before the mod.
+  const all = await $.session.messages({ last: ROWS })
+  return 'deny' in all ? all : sinceTyped(all)
+}
+
+/** /copy-reply [last]: copies what the assistant answered since the user's last message, or its newest answer, from before it too; the line to toast. */
+async function copyReply($: EngineInterface, args: string): Promise<string> {
+  if (args !== '' && args !== 'last') return `usage: /${COPY} [last]`
+  const messages = args === 'last' ? await $.session.messages({ last: ROWS }) : await sinceMine($)
+  if ('deny' in messages) return `Nothing copied: ${messages.deny}`
+  let { turns, remarks } = replies(messages, (await read($, turn)) !== null)
+  if (args === 'last') [turns, remarks] = [turns.slice(-1).map(texts => texts.slice(-1)), 0]
+  const left = remarks === 0 ? '' : `${remarks} short remark${remarks === 1 ? '' : 's'}`
+  if (turns.length === 0) return `Nothing copied: ${left === '' ? 'the assistant wrote nothing' : `only ${left}`} since your last message.`
+  const text = turns.map(texts => texts.join('\n\n')).join('\n\n---\n\n')
   const done = await $.ui.copy({ text })
   if (!done.isCopied) return `Nothing copied: the clipboard did not take it (${done.reason}).`
   const parts = turns.flat().length
-  return `Copied ${parts} message${parts === 1 ? '' : 's'}, ${text.length.toLocaleString('en-US')} characters.`
+  return `Copied ${parts} message${parts === 1 ? '' : 's'}, ${text.length.toLocaleString('en-US')} characters${left === '' ? '' : `; left out ${left}`}.`
 }
 
 export const register: Register = on => {
@@ -531,7 +552,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the nibash commands and jobs nib runs, with their output' })
     for (const name of VIEW_NAMES) await $.command.register({ name, description: VIEWS[name] })
-    await $.command.register({ name: COPY, description: 'Copy what the assistant wrote since your last message, also while it works', argumentHint: '[last]', immediate: true })
+    await $.command.register({ name: COPY, description: 'Copy what the assistant answered since your last message, also while it works', argumentHint: '[last]', immediate: true })
     const started = await next(e)
     // After a reload jobs may still run; one look finds them.
     watch($)
@@ -570,6 +591,16 @@ export const register: Register = on => {
     const kept = await next(e)
     if (e.agentId === undefined) void remember($).catch(() => {})
     return kept
+  })
+
+  // Whether the main agent's turn runs: until it ends, its last text may be a remark whose tool call is still being written.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await update($, turn, () => e.turnId)
+    return next(e)
+  })
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) await update($, turn, () => null)
+    return next(e)
   })
 
   // A toast, not an answer: an answer would be a line the model reads.

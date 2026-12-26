@@ -619,10 +619,12 @@ doubling, naming the programs that wrote most. Its slash commands open panes: `/
 those alerts), `/trash` (with restore buttons), `/tokens` (characters returned per agent and tool), `/names` and
 `/seen`.
 
-`/copy-reply` copies what the assistant wrote since your last message, and unlike `/copy` it does not wait for the turn
-to end: typed while the assistant works, it copies the messages finished so far. Messages of one turn are parted by a
-blank line, and turns, such as one a job's end started, by `---`. `/copy-reply last` copies the newest message alone. A
-message you send while the assistant works counts as your last one too.
+`/copy-reply` copies what the assistant answered since your last message, and unlike `/copy` it does not wait for the
+turn to end. It leaves out the remarks made between tool calls, and its toast says how many: a text of one paragraph
+with a tool call after it in the same turn, or, while the turn runs, with none yet. What closes a turn is always copied,
+and so is a text of several paragraphs, a list or a table, as that is a report. Turns, such as one a job's end started,
+are parted by `---`. `/copy-reply last` copies the newest answer alone, from before your last message if there is none
+since. A message you send while the assistant works counts as your last one too.
 
 ## Environment variables
 
