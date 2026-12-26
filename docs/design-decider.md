@@ -277,7 +277,8 @@ git-log-stat and keeping skim-design-docs, and the summary made from its picks k
 summarizer whole outputs up to 400 KiB instead of Jev's excerpt, on the 14 captures that move, cost $0.0690 against
 $0.0622 with deepseek 1017: Jev reads twice as much at half the price. With deepseek 1214 it was cheaper, $0.0471 against
 $0.0589, but lost lines of skim-design-docs. As a summarizer of the same excerpts 1214 keeps as much as 1017 for 41%
-less, each at its cheap hosts, at a median of 2.2 s and up to 12 s, and one of some 60 calls ran past the 30 s deadline.
+less, each at its cheap hosts, at a median of 2.2 s and up to 12 s, and one of some 200 calls, made
+without a limit, ran past the 30 s deadline.
 The user took it over the wait: his summarizers are 1214 at `@max=0.04`, then 1017 at `@max=0.05`, 1017 without a limit
 and `claude-p:haiku`. Whole reads were left.
 
