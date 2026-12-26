@@ -529,15 +529,18 @@ A `nib.json` can forbid commands:
   {"program": ["gradlew", "gradle"], "why": "Gradle runs through zenit-dev's MCP tools"},
   {"program": "zenit-dev", "args": "^(build|test)( |$)", "why": "use zd_build / zd_test"},
   {"rule": "Do not run full test suites directly.", "match": "gradle|test", "why": "Use the zenit-dev MCP tools."},
-  {"rule": "Do not pipe or filter zenit-dev's output.", "program": "zenit-dev"}
+  {"rule": "Do not pipe or filter zenit-dev's output.", "program": "zenit-dev", "piped": true}
 ]}
 ```
 
 nibash checks every command a call may run, including inside pipelines, `$(...)`, wrappers like `env` and `xargs`, and
-`bash -c` strings. `program` rules match by base name, `args` is a regex over the arguments. `rule` entries are judged
-by the decision model, with the programs the call runs, when `match` hits the command text and, if they name a
-`program` (and `args`), only when the call runs it; they are skipped without a model. A refused call runs nothing and
-exits 126. The nearest `nib.json` with rules at or above the call's directory applies.
+`bash -c` strings. `program` rules match by base name, `args` is a regex over the arguments, and `"piped": true` narrows
+a rule to a program whose output, errors included, goes into a pipe, `<(...)` or `>(...)`. nib decides these itself; a
+`rule` text beside `piped` is only what the agent is told. Any other `rule` is judged by the decision model, with the
+programs the call runs, when `match` hits the command text and, if it names a `program` (and `args`), only when the call
+runs it, so name programs where you can: a word such as `test` is in many a path. The same command in the same folder is
+asked once a session. Without a model these are skipped. A refused call runs nothing and exits 126. The nearest
+`nib.json` with rules at or above the call's directory applies.
 
 `{"unlimited": ["zenit-dev"]}` names programs, by base name, that nibash starts without its memory limit and does not
 mark as the first to go, for one that watches over its own memory. The nearest `nib.json` with `unlimited` applies, and

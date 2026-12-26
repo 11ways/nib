@@ -24,12 +24,15 @@ import (
 
 // A rule is one entry of nib.json's "rules": exact when it names programs and no text, which refuses a matching command always, or vague
 // when it is text, which a decision model judges each command against; a vague rule that names programs is asked only of a call that
-// runs one of them.
+// runs one of them. A rule with piped is exact even with a text, which then only tells the agent the rule: a nib from before piped reads
+// such a rule as a vague one, where without the text it would refuse every run of the program.
 type rule struct {
 	Program programs `json:"program"`
 	// Args is a regular expression the command's arguments, joined by spaces, must match; empty matches any.
 	Args string `json:"args"`
-	Rule string `json:"rule"`
+	// Piped narrows an exact rule to a program whose output goes into a pipe.
+	Piped bool   `json:"piped"`
+	Rule  string `json:"rule"`
 	// Match is a regular expression a vague rule's command text must match before the decision model is asked; empty asks always.
 	Match string `json:"match"`
 	Why   string `json:"why"`
@@ -37,12 +40,16 @@ type rule struct {
 	match *regexp.Regexp
 }
 
-func (r rule) exact() bool { return len(r.Program) > 0 && r.Rule == "" }
+func (r rule) exact() bool { return len(r.Program) > 0 && (r.Rule == "" || r.Piped) }
 
-// runs is the first of commands that the rule's programs and args name; ok is false when none does or the rule names no programs.
+// words are what a refusal tells the agent of the rule: its text and why it holds, whichever it has.
+func (r rule) words() string { return strings.TrimSpace(r.Rule + " " + r.Why) }
+
+// runs is the first of commands that the rule's programs and args name, piped when the rule asks for that; ok is false when none does or
+// the rule names no programs.
 func (r rule) runs(commands []simpleCommand) (simpleCommand, bool) {
 	for _, c := range commands {
-		if slices.Contains(r.Program, c.program) && (r.args == nil || r.args.MatchString(strings.Join(c.args, " "))) {
+		if slices.Contains(r.Program, c.program) && (c.piped || !r.Piped) && (r.args == nil || r.args.MatchString(strings.Join(c.args, " "))) {
 			return c, true
 		}
 	}
@@ -131,8 +138,10 @@ func parseRules(path string) *ruleFile {
 		switch {
 		case len(r.Program) == 0 && r.Rule == "":
 			return &ruleFile{path: path, err: fmt.Errorf("rule %d needs \"program\", \"rule\" or both", i+1)}
-		case r.exact() && r.Why == "":
+		case r.exact() && r.words() == "":
 			return &ruleFile{path: path, err: fmt.Errorf("rule %d names programs but no \"why\" to tell the agent", i+1)}
+		case len(r.Program) == 0 && r.Piped:
+			return &ruleFile{path: path, err: fmt.Errorf("rule %d has \"piped\" but no \"program\"", i+1)}
 		case len(r.Program) == 0 && r.Args != "":
 			return &ruleFile{path: path, err: fmt.Errorf("rule %d has \"args\" but no \"program\"", i+1)}
 		case r.exact() && r.Match != "":
@@ -188,6 +197,8 @@ func nearest(directory string, tools *engine.Context, holds func(*ruleFile) bool
 type simpleCommand struct {
 	program string
 	args    []string
+	// piped says that what the command prints goes into a pipe, as far as the call's text shows it.
+	piped bool
 }
 
 func (c simpleCommand) String() string {
@@ -218,35 +229,108 @@ type scan struct {
 	directory string
 	// reads are the known words of the call that may name files it reads, in source order: arguments and what < redirects in.
 	reads []string
+	// flow is where the output of the command looked at goes, which what it runs inherits.
+	flow flow
+}
+
+// flow says which of a command's output and error output go into a pipe.
+type flow struct{ out, err bool }
+
+// redirected is where f goes after redirects, taken in order as bash does: 2>&1 >FILE leaves the errors in the pipe. A file, a closed
+// output and a descriptor past 2 are no pipe; >(COMMAND) is one.
+func (f flow) redirected(redirects []*syntax.Redirect) flow {
+	for _, r := range redirects {
+		if r.Word == nil {
+			continue
+		}
+		out, err := r.N == nil || r.N.Value == "1", r.N != nil && r.N.Value == "2"
+		to := false
+		switch r.Op {
+		case syntax.RdrOut, syntax.AppOut, syntax.RdrClob:
+		case syntax.RdrAll, syntax.AppAll:
+			err = true
+		case syntax.DplOut:
+			switch target := r.Word.Lit(); target {
+			case "1":
+				to = f.out
+			case "2":
+				to = f.err
+			default:
+				// >&FILE takes both, >&- and >&3 the output alone.
+				err = err || r.N == nil && strings.Trim(target, "0123456789-") != ""
+			}
+		default:
+			continue
+		}
+		if p, ok := r.Word.Parts[0].(*syntax.ProcSubst); ok && p.Op == syntax.CmdOut {
+			to = true
+		}
+		if out {
+			f.out = to
+		}
+		if err {
+			f.err = to
+		}
+	}
+	return f
 }
 
 func (s *scan) node(node syntax.Node, depth int) {
+	// outer is the flow at each node walked into, the last the current one's; stages holds that of a pipeline's earlier stages.
+	outer := []flow{s.flow}
+	stages := map[*syntax.Stmt]bool{}
+	was := s.flow
+	defer func() { s.flow = was }()
 	syntax.Walk(node, func(n syntax.Node) bool {
-		if stmt, ok := n.(*syntax.Stmt); ok {
-			for _, r := range stmt.Redirs {
+		if n == nil {
+			outer = outer[:len(outer)-1]
+			return true
+		}
+		now := outer[len(outer)-1]
+		switch n := n.(type) {
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				stages[n.X] = n.Op == syntax.PipeAll
+			}
+		case *syntax.Stmt:
+			all, stage := stages[n]
+			if stage {
+				now.out = true
+			}
+			// |& sends the errors along with the output, after the stage's own redirects.
+			if now = now.redirected(n.Redirs); all {
+				now.err = now.out
+			}
+			for _, r := range n.Redirs {
 				if r.Op == syntax.RdrIn && r.Word != nil {
 					if word, known := s.word(r.Word); known {
 						s.reads = append(s.reads, word)
 					}
 				}
 			}
-			return true
-		}
-		call, ok := n.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		words := make([]string, len(call.Args))
-		known := make([]bool, len(call.Args))
-		for i, w := range call.Args {
-			words[i], known[i] = s.word(w)
-		}
-		for i := 1; i < len(words); i++ {
-			if known[i] {
-				s.reads = append(s.reads, words[i])
+		case *syntax.CmdSubst:
+			// $(...) keeps the output for the shell; its errors go where the call's do.
+			now.out = false
+		case *syntax.ProcSubst:
+			now.out = now.out || n.Op == syntax.CmdIn
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 {
+				break
 			}
+			words := make([]string, len(n.Args))
+			known := make([]bool, len(n.Args))
+			for i, w := range n.Args {
+				words[i], known[i] = s.word(w)
+			}
+			for i := 1; i < len(words); i++ {
+				if known[i] {
+					s.reads = append(s.reads, words[i])
+				}
+			}
+			s.flow = now
+			s.command(words, known, depth)
 		}
-		s.command(words, known, depth)
+		outer = append(outer, now)
 		return true
 	})
 }
@@ -280,7 +364,7 @@ func (s *scan) command(words []string, known []bool, depth int) {
 		if !ok {
 			break
 		}
-		s.commands = append(s.commands, simpleCommand{filepath.Base(words[0]), words[1:i]})
+		s.commands = append(s.commands, s.runs(filepath.Base(words[0]), words[1:i]))
 		words, known = words[i:], known[i:]
 	}
 	if len(words) == 0 {
@@ -290,7 +374,7 @@ func (s *scan) command(words []string, known []bool, depth int) {
 	if known[0] {
 		program = filepath.Base(program)
 	}
-	s.commands = append(s.commands, simpleCommand{program, words[1:]})
+	s.commands = append(s.commands, s.runs(program, words[1:]))
 	if !known[0] {
 		return
 	}
@@ -298,7 +382,7 @@ func (s *scan) command(words []string, known []bool, depth int) {
 	case program == "git":
 		// A rule on a subcommand's arguments is one on them behind git's own options too, as in git -C dir push.
 		if globals, dirs, subcommand, rest, ok := gitArgs(words); ok && len(globals) > 0 {
-			s.commands = append(s.commands, simpleCommand{"git", append([]string{subcommand}, rest...)})
+			s.commands = append(s.commands, s.runs("git", append([]string{subcommand}, rest...)))
 			directory := s.directory
 			for _, d := range dirs {
 				directory = absolute(directory, d)
@@ -318,7 +402,7 @@ func (s *scan) command(words []string, known []bool, depth int) {
 	case program == gitEach:
 		// git-each runs git in every repository below its directory: rules on git judge that git, and each repository's own rules count.
 		_, git := eachWords(words[1:])
-		s.commands = append(s.commands, simpleCommand{"git", git})
+		s.commands = append(s.commands, s.runs("git", git))
 		if repositories, _, err := engine.Repositories(s.ctx, s.directory); err == nil {
 			s.dirs = append(s.dirs, repositories...)
 		}
@@ -351,6 +435,11 @@ func (s *scan) command(words []string, known []bool, depth int) {
 	case program == "eval" && depth < 4 && !slices.Contains(known[1:], false):
 		s.source(strings.Join(words[1:], " "), depth+1)
 	}
+}
+
+// runs is a command as the scan finds it here.
+func (s *scan) runs(program string, args []string) simpleCommand {
+	return simpleCommand{program, args, s.flow.out || s.flow.err}
 }
 
 // source scans a command line a command passes to a shell; one that does not parse is left to the shell to refuse.
@@ -422,7 +511,8 @@ func source(node syntax.Node) string {
 }
 
 // ruled is the refusal of a command of a running call that an exact rule names now that its words are expanded, which the check of the command
-// line as written could not see, as in t=build; ./tool $t; "" for one no rule names.
+// line as written could not see, as in t=build; ./tool $t; "" for one no rule names. Where a running command's output goes it does not know,
+// so a piped rule holds for the line as written alone.
 func (c *call) ruled(ctx context.Context, name string, args []string) string {
 	hc := interp.HandlerCtx(ctx)
 	home, _ := os.UserHomeDir()
@@ -448,7 +538,7 @@ func (c *call) ruled(ctx context.Context, name string, args []string) string {
 				continue
 			}
 			if found, ok := r.runs(sc.commands); ok {
-				return fmt.Sprintf("[%s did not run, nor what came after it: it is against a rule in %s: %s]", found, f.path, r.Why)
+				return fmt.Sprintf("[%s did not run, nor what came after it: it is against a rule in %s: %s]", found, f.path, r.words())
 			}
 		}
 	}
@@ -511,7 +601,7 @@ func (s *Shell) checkRules(ctx context.Context, sess *session, file *syntax.File
 				continue
 			}
 			if c, ok := r.runs(sc.commands); ok {
-				broken = append(broken, fmt.Sprintf("[nothing ran: %s is against a rule in %s: %s]", c, f.path, r.Why))
+				broken = append(broken, fmt.Sprintf("[nothing ran: %s is against a rule in %s: %s]", c, f.path, r.words()))
 			}
 		}
 	}

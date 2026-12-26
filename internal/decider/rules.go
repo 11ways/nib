@@ -13,7 +13,9 @@ type RuleJudge interface {
 	Breaks(ctx context.Context, q RuleQuestion) RuleVerdict
 }
 
-// RuleQuestion is a command about to run and the rules that may forbid it; Programs are the programs nib parsed it to run.
+// RuleQuestion is a command about to run and the rules that may forbid it; Programs are the programs nib parsed it to run. Purpose is the
+// call's description, for the ledger alone: what an agent says of a command changes nothing about what it does, and the same command under
+// another description is the same question, answered from the cache.
 type RuleQuestion struct {
 	Command   string
 	Programs  []string
@@ -30,11 +32,10 @@ type RuleVerdict struct {
 	Usage   Usage
 }
 
-// ruleState is what a rules request tells the model: the command, the programs it runs and the rules by id.
+// ruleState is what a rules request tells the model: the command, the programs it runs, where, and the rules by id.
 type ruleState struct {
 	Command   string   `json:"command"`
 	Programs  []string `json:"programs,omitempty"`
-	Purpose   string   `json:"purpose,omitempty"`
 	Directory string   `json:"directory,omitempty"`
 	Rules     ordered  `json:"rules"`
 }
@@ -63,7 +64,7 @@ func (o *openRouter) Breaks(ctx context.Context, q RuleQuestion) RuleVerdict {
 	started := time.Now()
 	deadline, cancel := context.WithTimeout(ctx, o.config.Timeout)
 	defer cancel()
-	state := ruleState{Command: q.Command, Programs: q.Programs, Purpose: q.Purpose, Directory: q.Directory}
+	state := ruleState{Command: q.Command, Programs: q.Programs, Directory: q.Directory}
 	var questions ordered
 	var ids []string
 	for i, rule := range q.Rules {

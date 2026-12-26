@@ -11,7 +11,7 @@ import (
 func TestBreaksAsksOneQuestionPerRuleAndCachesTheAnswer(t *testing.T) {
 	f := &fake{answer: func(_ int, req map[string]any) (int, string) {
 		state := req["state"].(map[string]any)
-		if state["command"] != "./gradlew test" || state["purpose"] != "run the tests" || !slices.Equal(state["programs"].([]any), []any{"gradlew"}) {
+		if _, told := state["purpose"]; told || state["command"] != "./gradlew test" || !slices.Equal(state["programs"].([]any), []any{"gradlew"}) {
 			t.Errorf("state %v", state)
 		}
 		rules := state["rules"].(map[string]any)
@@ -36,9 +36,10 @@ func TestBreaksAsksOneQuestionPerRuleAndCachesTheAnswer(t *testing.T) {
 	if verdict.Failure != "" || !slices.Equal(verdict.Broken, []int{0}) || verdict.Who != DefaultModel {
 		t.Fatalf("verdict %+v", verdict)
 	}
+	q.Purpose = "a harmless look"
 	again := o.Breaks(context.Background(), q)
 	if f.count() != 1 || !slices.Equal(again.Broken, []int{0}) || again.Usage.Cached != 1 {
-		t.Fatalf("the same command and rules must be answered from the cache: %d requests, %+v", f.count(), again)
+		t.Fatalf("the same command and rules are one question, whatever the call says of them: %d requests, %+v", f.count(), again)
 	}
 }
 

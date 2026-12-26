@@ -787,16 +787,24 @@ AGENTS.md's sandbox rule gains this paragraph: system directories are readable b
 
 A repository forbids commands in its `nib.json` (`rules`; `names.ConfigFile` is the one place the file is named). An
 entry is exact (`program`, a name or list matched by base name, with an optional `args` regular expression over the
-arguments joined by spaces, and a required `why`) or vague (`rule`, text, with an optional `match` regular expression
-over the command as written, without which it is always asked, optional `program` and `args` that ask it only of a call
-running such a command, and an optional `why`); anything else makes the file's rules unreadable, which refuses every
-call under it, naming the file. `rules.go` checks a parsed call before anything runs, background calls included:
+arguments joined by spaces, an optional `piped`, and a `why`) or vague (`rule`, text, with an optional `match` regular
+expression over the command as written, without which it is always asked, optional `program` and `args` that ask it only
+of a call running such a command, and an optional `why`); a wrong one makes the file's rules unreadable, which refuses
+every call under it, naming the file. `rules.go` checks a parsed call before anything runs, background calls included:
 - **What it finds:** every `CallExpr` the AST holds, behind wrappers (`env`, `timeout`, `nice`, `xargs`, `sudo` and
   others, skipping their options and an option's value), in `find -exec`, the script a shell or `source` is given
   (`bash ./gradlew` is `gradlew`), `git` with its own options left out (`git -C dir push`), and the scripts of `sh -c`
   and `eval` whose words are literal.
   A word known before running (literals, quotes, `~` and `~name/`) is its value; any other keeps its source text, so an
   `args` pattern cannot match an expansion, which the vague rules can still catch.
+- **Piped (2026-12-26):** the scan follows where each command's output and errors go (`flow`): into a pipe in an earlier
+  stage of a pipeline, a group or shell script in one, `<(...)` and `>(...)`; not in the last stage, `$(...)`, or
+  behind a redirect to a file. `piped` makes a rule exact though it has a `rule` text, which is then only its wording:
+  an older nib, which skips the key it does not know, asks the model about it, where without the text it would refuse
+  every run of the program. Over the 15,479 verdicts of one machine's ledger, zenit's rule against piping `zenit-dev`
+  refused 359 calls: this finds the 156 that piped it, none of the 181 that ran no `zenit-dev` at all but read a file
+  below `.zenit-dev/`, and none of the 22 that sent its output to a file. A pipe behind a program an expansion names
+  passes, as a running command does not know where its output goes.
 - **Where:** the nearest `nib.json` holding rules at or above the call's directory and at or above each directory a
   literal `cd` names; a `cd` only roughly says where later commands run, so every found file's rules apply to the whole
   call. Under the sandbox only files inside the roots count.
@@ -806,9 +814,10 @@ call under it, naming the file. `rules.go` checks a parsed call before anything 
 - **Exact rules** refuse at once. **Vague rules** whose `match` finds nothing in the command text, or whose `program`
   the call does not run, are dropped; the rest go to the decision model as one `noul` question per rule, and none at all
   asks no model (`decider.RuleJudge`, the same models, endpoint, cache and observers as the decider; the band shows a
-  `rules` card), with the whole command, the programs the scan found, its description and its directory; a rule counts
-  as broken from `RuleThreshold` (0.7). With no decision model, or when every model fails, the command runs with a note,
-  once per agent, file and reason.
+  `rules` card), with the whole command, the programs the scan found and its directory, but not its description: over
+  112 commands asked again under other descriptions no verdict changed, and without it they are one question to the
+  cache. A rule counts as broken from `RuleThreshold` (0.7). With no decision model, or when every model fails, the
+  command runs with a note, once per agent, file and reason.
 - **A refusal** prints one `[nothing ran: ...]` line per broken rule and `[exit 126]`; nothing starts, no job is made and
   the finished jobs' reports wait for the next call. A refused call whose known words or `<` redirects name logs nibash
   wrote (`<pid>-output-N.log`, `<pid>-job-N.log` in the runtime directory) gets one line before `[exit 126]` pointing

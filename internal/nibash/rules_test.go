@@ -207,6 +207,55 @@ func TestAVagueRuleNamingProgramsIsAskedOnlyOfACallThatRunsOne(t *testing.T) {
 	}
 }
 
+func TestAPipedRuleRefusesAProgramWhoseOutputGoesIntoAPipeWithoutAModel(t *testing.T) {
+	rules := `{"rules": [{"rule": "Do not pipe zenit-dev's output.", "program": "zenit-dev", "piped": true, "why": "Read a saved failure."}]}`
+	f := newFixture(t, map[string]string{"nib.json": rules, ".zenit-dev/state.log": "state\n", "zenit-dev": "#!/bin/sh\necho ran\n"})
+	_ = os.Chmod(filepath.Join(f.directory, "zenit-dev"), 0o755)
+	j := newJudge(func(decider.RuleQuestion) []int { return []int{0} })
+	f.shell.Deciding(j)
+	want := "[nothing ran: zenit-dev status is against a rule in " + filepath.Join(f.directory, "nib.json") + ": Do not pipe zenit-dev's output. Read a saved failure.]\n[exit 126]"
+	for _, command := range []string{
+		"./zenit-dev status | head",
+		"./zenit-dev status 2>&1 | tail -5 | cut -c1-9",
+		"echo a | ./zenit-dev status |& grep x",
+		"(cd . && ./zenit-dev status) | head",
+		"{ ./zenit-dev status; echo; } | head",
+		"for i in 1 2; do ./zenit-dev status; done | head",
+		"timeout 60 ./zenit-dev status | head",
+		"bash -c './zenit-dev status' | head",
+		"x=$(./zenit-dev status | head -1)",
+		"grep x <(./zenit-dev status)",
+		"./zenit-dev status > >(head)",
+		// The errors alone go into the pipe.
+		"./zenit-dev status 2>&1 >/dev/null | head",
+		"{ ./zenit-dev status >/dev/null; } 2>&1 | head",
+	} {
+		if out := f.run(command); out != want {
+			t.Errorf("%s: %q", command, out)
+		}
+	}
+	for _, command := range []string{
+		"./zenit-dev status",
+		"./zenit-dev status; echo a | head",
+		"cat .zenit-dev/state.log | head",
+		"echo ./zenit-dev status | head",
+		"./zenit-dev status > out.txt 2>&1; head out.txt",
+		"{ ./zenit-dev status >/dev/null 2>&1; echo done; } | head",
+		"./zenit-dev status &>/dev/null | cat",
+		"echo $(./zenit-dev status) | head",
+		"echo a | ./zenit-dev status",
+		// Where the output goes shows only in the line as written, so a name from an expansion passes.
+		"z=./zenit-dev; $z status",
+	} {
+		if out := f.run(command); strings.Contains(out, "against a rule") {
+			t.Errorf("%s must run: %q", command, out)
+		}
+	}
+	if len(j.asked) != 0 {
+		t.Fatalf("a piped rule asks no model: %+v", j.asked)
+	}
+}
+
 func TestVagueRulesUncheckedRunTheCommandAndSaySoOnce(t *testing.T) {
 	rules := `{"rules": [{"rule": "Do not run long builds directly."}]}`
 	f := newFixture(t, map[string]string{"nib.json": rules})
@@ -274,7 +323,7 @@ func TestARefusedCommandReadingANibLogPointsAtSkim(t *testing.T) {
 }
 
 func TestAMalformedRulesFileRefusesNamingIt(t *testing.T) {
-	for _, content := range []string{`{"rules": [{"program": "gradle"}]}`, `{"rules": [{"why": "z"}]}`, `{"rules": [{"rule": "y", "args": "z"}]}`, `{"rules": [{"program": "x", "args": "(", "why": "z"}]}`, `{"rules": [{"program": "x", "match": "y", "why": "z"}]}`, `{"rules": [{"rule": "y", "match": "("}]}`, `{"rules": `} {
+	for _, content := range []string{`{"rules": [{"program": "gradle"}]}`, `{"rules": [{"why": "z"}]}`, `{"rules": [{"rule": "y", "args": "z"}]}`, `{"rules": [{"program": "x", "args": "(", "why": "z"}]}`, `{"rules": [{"program": "x", "match": "y", "why": "z"}]}`, `{"rules": [{"rule": "y", "match": "("}]}`, `{"rules": [{"rule": "y", "piped": true}]}`, `{"rules": [{"program": "x", "piped": true}]}`, `{"rules": [{"program": "x", "piped": true, "rule": "y", "match": "z"}]}`, `{"rules": `} {
 		f := newFixture(t, map[string]string{"nib.json": content})
 		out := f.run("echo x")
 		if !strings.HasPrefix(out, "[nothing ran: the rules in "+filepath.Join(f.directory, "nib.json")+" cannot be read: ") || !strings.HasSuffix(out, "\n[exit 126]") {
