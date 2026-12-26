@@ -73,7 +73,7 @@ func TestTheSandboxAllowsNoSummarizerUnasked(t *testing.T) {
 func TestSecretsAreEveryVariableTheKeyComesFrom(t *testing.T) {
 	home := t.TempDir()
 	for _, name := range Secrets {
-		if key, _, err := findKey(env(map[string]string{name: "k", "HOME": home})); key != "k" || err != nil {
+		if key, _, err := findKey(env(map[string]string{name: "k", "HOME": home}), false); key != "k" || err != nil {
 			t.Errorf("%s gives %q, %v", name, key, err)
 		}
 	}

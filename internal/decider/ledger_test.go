@@ -188,7 +188,7 @@ func TestWhatTheLedgerTellsGoesOnAcrossARollOver(t *testing.T) {
 		t.Errorf("unanswered: %+v %v", silence, ok)
 	}
 	var s standing
-	s.remember(ledger, []string{"m"}, CallDecider)
+	s.remember(ledger, "OpenRouter", []string{"m"}, CallDecider)
 	if troubles := s.Troubles(); len(troubles) != 1 || troubles[0].Why != "OpenRouter 403: Key limit exceeded" {
 		t.Fatalf("a new process remembers %+v", troubles)
 	}

@@ -29,7 +29,7 @@ var kindFacts = []struct {
 }{
 	{Fixed, "long output cut to its start and end"},
 	{Keywords, "long output cut to its start, its end and the lines between that name errors or failures"},
-	{OpenRouter, "long output cut to its start, its end and the parts between that a decision model on OpenRouter judges your description needs (keywords when it fails)"},
+	{OpenRouter, "long output cut to its start, its end and the parts between that a decision model judges your description needs (keywords when it fails)"},
 }
 
 // Kinds lists every kind, in order.
@@ -63,8 +63,11 @@ type Config struct {
 	Kind Kind
 	Key  string
 	// Models are the decision models in order of preference; the next one answers when one fails.
-	Models  []string
-	URL     string
+	Models []string
+	URL    string
+	// Gateway is the base URL of a gateway that speaks OpenRouter's wire in its place, such as Thoth's: NIB_DECIDER_GATEWAY; "" asks
+	// OpenRouter itself.
+	Gateway string
 	Timeout time.Duration
 	// Cache is a directory for answers on disk; "" keeps them in memory only.
 	Cache string
@@ -96,14 +99,21 @@ func Parse(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("NIB_DECIDER is %q; use one of %s", name, strings.Join(names, ", "))
 		}
 	}
+	var err error
+	if c.Gateway, err = checkGateway(getenv("NIB_DECIDER_GATEWAY")); err != nil {
+		return Config{}, err
+	}
+	if c.Gateway != "" {
+		c.URL, c.SummaryURL = c.Gateway+"/systemone", c.Gateway+"/chat/completions"
+	}
 	// The key is looked for only when something needs it, so a keywords setup never reads a key file.
 	needKey := func(what string) (string, error) {
-		key, looked, err := findKey(getenv)
+		key, looked, err := findKey(getenv, c.Gateway != "")
 		if err != nil {
 			return "", err
 		}
 		if key == "" {
-			return "", fmt.Errorf("%s needs %w; nib looked in %s", what, ErrNoKey, looked)
+			return "", fmt.Errorf("%s needs %w; nib looked in %s", what, noKey(c.Service()), looked)
 		}
 		return key, nil
 	}
@@ -144,7 +154,6 @@ func Parse(getenv func(string) string) (Config, error) {
 	if c.Kind != OpenRouter {
 		return c, nil
 	}
-	var err error
 	if c.Key == "" {
 		if c.Key, err = needKey("NIB_DECIDER=openrouter"); err != nil {
 			return Config{}, err

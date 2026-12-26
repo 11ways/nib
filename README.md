@@ -58,20 +58,22 @@ and the nibash mod is installed. Files that are not plain JSON are left alone.
 Denying `Bash` also breaks a skill's `!` command lines, and subagents inherit the deny; nibash is their shell.
 
 These options are remembered in `~/.config/nib/setup.json` and apply to every nib unless its environment overrides
-them; `--decider=`, `--summary=`, `--opencode=` and `--provider NAME=` clear them:
+them; `--decider=`, `--summary=`, `--gateway=`, `--opencode=` and `--provider NAME=` clear them:
 
 | Option | Effect |
 | --- | --- |
 | `--provider NAME=PROGRAM` | host a provider's tools ([Providers](#providers)) |
 | `--decider KIND` | `fixed`, `keywords` or `openrouter:MODEL,...` |
 | `--summary LIST` | summarizers for long output |
+| `--gateway URL` | a gateway asked in OpenRouter's place ([Through a gateway](#through-a-gateway)) |
 | `--opencode PROGRAM` | the OpenCode 2 binary `opencode:` summarizers run |
 
 ### Checking it
 
 `nib doctor` checks nib as a session in the current folder gets it and changes nothing: the program and what it needs
 on `PATH`, where Claude Code registers it and what `nib setup` would still add, whether the decision models answer,
-what is left of the OpenRouter key's limit (one request, which sends only the key), that each hosted provider starts,
+what is left of the OpenRouter key's limit or whether a gateway takes nib's key and offers its models (one request,
+which sends only the key), that each hosted provider starts,
 nib's private folders, a stray `.git` folder that makes ripgrep apply the wrong ignore rules, and whether the running
 nib servers are this nib. Each line is `ok`, `warn` or `fail`, with what to do, and the exit status is 1 when
 something does not work. `CLAUDE_CONFIG_DIR` names the config folder to check.
@@ -458,13 +460,30 @@ decider's lines. Summarizers are OpenRouter model ids,
 `claude-p:MODEL` (runs `claude -p` with no tools) or `opencode:PROVIDER/MODEL` (runs OpenCode 2 with an isolated data
 folder). `/nibash summaries off` or `nibash_status`'s `summaries` turns them off for a session. With `openrouter`, and
 with an OpenRouter model as summarizer, output and commands are sent to OpenRouter with zero data retention requested,
-so a model no provider serves that way is refused and the next one answers.
+so a model no provider serves that way is refused and the next one answers. Of the hosts that serve a summary's model
+so, the cheapest is asked first.
 
 Files named `*.log` or `*.out`, or in an untracked `log`, `logs` or `test-logs` folder, print as plain output when read
 through nibash, so they are cut and summarized too.
 
 `nib shape --log PATH --purpose TEXT [--exit N] [--command TEXT]` prints what nibash would show of a saved log, for
 build and test wrappers.
+
+#### Through a gateway
+
+`nib setup --gateway https://HOST/v1` sends every decision, rule check and OpenRouter summary to a gateway that speaks
+OpenRouter's wire, such as Thoth: `POST /systemone` and `POST /chat/completions` below that address. Models then go by
+the gateway's names, and the gateway has its own key, in `~/.config/nib/gateway-key` or `NIB_DECIDER_KEY`; an OpenRouter
+key is never sent to it:
+
+```sh
+nib setup --gateway https://HOST/v1 --decider openrouter:openrouter/typesafe/jev-1.14 \
+  --summary openrouter/deepseek/deepseek-v4.1-flash-1017,claude-p:haiku
+```
+
+Each request asks the gateway not to keep its text (`x-thoth-no-store`), as it holds program output, and the ledger
+counts the cost the gateway states (`x-thoth-cost`). A spent limit (a 429 that asks for a wait of a minute or more)
+rests the model for up to ten minutes, as a refused key does.
 
 Every decision, rule verdict and summary is appended as one JSON line to `~/.local/state/nib/models.jsonl`: the call,
 the models asked and the one that answered, why others failed, requests, cached answers, input tokens, cost and time,
@@ -614,6 +633,7 @@ those alerts), `/trash` (with restore buttons), `/tokens` (characters returned p
 | `NIB_DECIDER_KEY` | `$OPENROUTER_API_KEY` | OpenRouter key; else `~/.config/nib/openrouter-key`, then OpenCode's login |
 | `NIB_DECIDER_MODEL` | `typesafe/jev-1.14` | decision models, comma separated, in order of preference |
 | `NIB_DECIDER_URL` | `https://openrouter.ai/api/alpha/decisions` | decision endpoint |
+| `NIB_DECIDER_GATEWAY` | unset | base URL of a gateway asked in OpenRouter's place; its key is `NIB_DECIDER_KEY`, else `~/.config/nib/gateway-key` |
 | `NIB_DECIDER_TIMEOUT` | `30000` | milliseconds per decision |
 | `NIB_DECIDER_SUMMARY` | unset | summarizers, comma separated, in order of preference |
 | `NIB_DECIDER_SUMMARY_URL` | `https://openrouter.ai/api/v1/chat/completions` | chat endpoint |

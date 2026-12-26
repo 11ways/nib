@@ -54,7 +54,7 @@ func newOpenRouter(c Config) *openRouter {
 		client = &http.Client{}
 	}
 	o := &openRouter{config: c, client: client, cache: newCache(c.Cache), ledger: Ledger{c.Ledger}}
-	o.remember(o.ledger, c.Models, CallDecider, CallRules)
+	o.remember(o.ledger, c.Service(), c.Models, CallDecider, CallRules)
 	return o
 }
 
@@ -337,9 +337,14 @@ type request struct {
 // private is the provider routing of every request nib sends: only to providers that keep no data and train on none.
 var private = provider{ZDR: true, DataCollection: "deny"}
 
+// cheapest is private for a summary, which dozens of hosts sell at up to ten times the lowest price: without it OpenRouter spreads the
+// requests over them. A decision model has one host.
+var cheapest = provider{ZDR: true, DataCollection: "deny", Sort: "price"}
+
 type provider struct {
 	ZDR            bool   `json:"zdr"`
 	DataCollection string `json:"data_collection"`
+	Sort           string `json:"sort,omitempty"`
 }
 
 type state struct {
@@ -523,13 +528,10 @@ func (o *openRouter) post(ctx context.Context, model string, body []byte, ids []
 	case <-ctx.Done():
 		return answered{}, -1, o.timeout(ctx)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.config.URL, bytes.NewReader(body))
+	req, err := o.config.newRequest(ctx, o.config.URL, body)
 	if err != nil {
 		return answered{}, -1, "invalid request"
 	}
-	req.Header.Set("Authorization", "Bearer "+o.config.Key)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Title", "nib")
 	usage.Requests++
 	resp, err := o.client.Do(req)
 	if err != nil {
@@ -548,15 +550,16 @@ func (o *openRouter) post(ctx context.Context, model string, body []byte, ids []
 	}
 	why := ""
 	if resp.StatusCode != http.StatusOK {
-		why = refusal(resp.StatusCode, data)
+		why = refusal(o.config.Service(), resp.StatusCode, data)
 	}
-	o.answer(model, resp.StatusCode, why)
+	asked, told := retryAfter(resp)
+	o.answer(model, resp.StatusCode, why, asked)
 	switch {
 	case resp.StatusCode == http.StatusOK:
 	case resp.StatusCode == 429 || resp.StatusCode >= 500:
 		wait := retryWait
-		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 0 {
-			wait = time.Duration(seconds) * time.Second
+		if told {
+			wait = asked
 		}
 		return answered{}, wait, why
 	default:
@@ -566,8 +569,9 @@ func (o *openRouter) post(ctx context.Context, model string, body []byte, ids []
 	if json.Unmarshal(data, &decoded) != nil {
 		return answered{}, -1, "invalid answer"
 	}
+	cost := costOf(resp, decoded.Usage.Cost)
 	usage.InputTokens += decoded.Usage.InputTokens
-	usage.Cost += decoded.Usage.Cost
+	usage.Cost += cost
 	answers := map[string]float64{}
 	for id, a := range decoded.Answers {
 		if a.Noul != nil {
@@ -577,7 +581,7 @@ func (o *openRouter) post(ctx context.Context, model string, body []byte, ids []
 	if !valid(answers, ids) {
 		return answered{}, -1, "invalid answer"
 	}
-	return answered{answers: answers, model: decoded.Model, tokens: decoded.Usage.InputTokens, cost: decoded.Usage.Cost}, 0, ""
+	return answered{answers: answers, model: decoded.Model, tokens: decoded.Usage.InputTokens, cost: cost}, 0, ""
 }
 
 // valid says whether answers hold a probability for every id.

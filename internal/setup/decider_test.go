@@ -80,6 +80,29 @@ func TestSetupRemembersTheOpenCodeItsSummarizersRun(t *testing.T) {
 	equal(t, saved, map[string]string{"NIB_DECIDER_SUMMARY": "opencode:deepseek/deepseek-flash"})
 }
 
+func TestSetupRemembersAGatewayButNotItsKey(t *testing.T) {
+	home := t.TempDir()
+	env := map[string]string{}
+	run := func(choice map[string]string) []string {
+		return Setup(Options{Directory: filepath.Join(home, "project"), Command: nib, Home: home, Env: func(name string) string { return env[name] },
+			Decider: choice, Claude: func(string, []string) (int, string) { return 0, "" }})
+	}
+	vars, _ := decider.DeciderVars("openrouter:openrouter/typesafe/jev-1.14")
+	for name, value := range decider.GatewayVars("https://thoth.example/v1") {
+		vars[name] = value
+	}
+	// An OpenRouter key does not do for the gateway.
+	env["OPENROUTER_API_KEY"] = "sk-or"
+	if report := run(vars); !strings.Contains(report[0], "not remembered") || !strings.Contains(report[0], "needs a key for thoth.example") {
+		t.Fatalf("%q", report[0])
+	}
+	env["NIB_DECIDER_KEY"] = "sk-thoth"
+	run(vars)
+	saved, err := RememberedDecider(home, func(string) string { return "" })
+	equal(t, err, nil)
+	equal(t, saved, map[string]string{"NIB_DECIDER": "openrouter", "NIB_DECIDER_MODEL": "openrouter/typesafe/jev-1.14", "NIB_DECIDER_GATEWAY": "https://thoth.example/v1"})
+}
+
 func TestDeciderFlagsAreChecked(t *testing.T) {
 	for _, bad := range []string{"smart", "keywords:x", "Keywords"} {
 		if _, err := decider.DeciderVars(bad); err == nil {

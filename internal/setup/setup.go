@@ -1115,7 +1115,7 @@ func runClaude(dir string, args []string) (int, string) {
 	return 0, string(output)
 }
 
-var usage = `Usage: nib setup [--user] [--dry-run] [--quiet] [--provider NAME=PROGRAM]... [--decider KIND[:MODEL,...]] [--summary LIST] [--opencode PROGRAM]
+var usage = `Usage: nib setup [--user] [--dry-run] [--quiet] [--provider NAME=PROGRAM]... [--decider KIND[:MODEL,...]] [--summary LIST] [--gateway URL] [--opencode PROGRAM]
 Registers nib in this folder: the MCP server in .mcp.json; its approval, its Claude Code hook and deny rules for the built-in tools nib replaces
 (` + strings.Join(ClaudeDenied, ", ") + `) and an allow rule for ` + strings.Join(ClaudeAllowed, ", ") + `, which the nibash mod polls, in .claude/settings.local.json; and the server, in OpenCode 2's form with OpenCode's own tools denied, in opencode.json
 when there is one. With --user, for every project of this user instead. Only what is missing is added; deny rules an older setup wrote for
@@ -1129,9 +1129,10 @@ setup each time it starts Claude Code.
 --decider KIND (fixed, keywords, or openrouter:MODEL,... for decision models in order of preference), --summary LIST (summarizers, as
 NIB_DECIDER_SUMMARY takes them) and --opencode PROGRAM (the OpenCode 2 its opencode: summarizers run) are remembered in the same file, and
 every nib reads them when it starts, unless its environment sets a NIB_DECIDER variable itself; an empty value (--decider=, --summary= or
---opencode=) forgets one. A choice nib would refuse is not remembered. The
-OpenRouter key is never written anywhere: nib reads NIB_DECIDER_KEY or OPENROUTER_API_KEY, else ~/.config/nib/openrouter-key,
-else the openrouter entry of OpenCode's auth.json.`
+--opencode=) forgets one. --gateway URL (or --gateway= to forget it) is remembered there too: the base URL of a gateway such as Thoth,
+https://HOST/v1, that every decision and summary is asked of in OpenRouter's place, by the gateway's own names for the models. A choice nib
+would refuse is not remembered. A key is never written anywhere: for OpenRouter nib reads NIB_DECIDER_KEY or OPENROUTER_API_KEY, else
+~/.config/nib/openrouter-key, else the openrouter entry of OpenCode's auth.json; for a gateway NIB_DECIDER_KEY, else ~/.config/nib/gateway-key.`
 
 // Main is `nib setup` from the command line; it returns the exit code.
 func Main(args []string) int {
@@ -1164,11 +1165,14 @@ func Main(args []string) int {
 		}
 		deciderValue, isDecider := "", false
 		summaryValue, isSummary := "", false
+		gatewayValue, isGateway := "", false
 		openCodeValue, isOpenCode := "", false
 		if !isProvider {
 			if deciderValue, isDecider = flagValue("--decider"); !isDecider {
 				if summaryValue, isSummary = flagValue("--summary"); !isSummary {
-					openCodeValue, isOpenCode = flagValue("--opencode")
+					if gatewayValue, isGateway = flagValue("--gateway"); !isGateway {
+						openCodeValue, isOpenCode = flagValue("--opencode")
+					}
 				}
 			}
 		}
@@ -1182,6 +1186,8 @@ func Main(args []string) int {
 			choose(vars)
 		case isSummary:
 			choose(decider.SummaryVars(summaryValue))
+		case isGateway:
+			choose(decider.GatewayVars(gatewayValue))
 		case isOpenCode:
 			// Like a provider's program: a path relative to here would mean another file to a nib started elsewhere.
 			if strings.Contains(openCodeValue, "/") && !filepath.IsAbs(openCodeValue) {

@@ -13,8 +13,8 @@ import (
 	"github.com/11ways/nib/internal/platform"
 )
 
-// Remembered are the variables nib setup may keep for every nib it registers; the key is never one of them.
-var Remembered = []string{"NIB_DECIDER", "NIB_DECIDER_MODEL", "NIB_DECIDER_SUMMARY", "NIB_DECIDER_OPENCODE"}
+// Remembered are the variables nib setup may keep for every nib it registers; a key is never one of them.
+var Remembered = []string{"NIB_DECIDER", "NIB_DECIDER_MODEL", "NIB_DECIDER_SUMMARY", "NIB_DECIDER_OPENCODE", "NIB_DECIDER_GATEWAY"}
 
 // Layered reads the environment, falling back to saved for Remembered; when the environment sets any of them, saved is ignored whole, so a
 // choice made in a server's env never mixes with a remembered one.
@@ -63,8 +63,25 @@ func OpenCodeVars(program string) map[string]string {
 	return map[string]string{"NIB_DECIDER_OPENCODE": program}
 }
 
-// ErrNoKey is in the error of a configuration whose models need an OpenRouter key where nib found none.
-var ErrNoKey = errors.New("an OpenRouter key")
+// GatewayVars are the variables setup's --gateway stands for: the base URL asked in OpenRouter's place; "" forgets it.
+func GatewayVars(base string) map[string]string {
+	return map[string]string{"NIB_DECIDER_GATEWAY": base}
+}
+
+// ErrNoKey is in the error of a configuration whose models need a key where nib found none.
+var ErrNoKey = errors.New("no key")
+
+// noKey is ErrNoKey naming the service the key is for.
+type noKey string
+
+func (k noKey) Error() string {
+	if k == "OpenRouter" {
+		return "an OpenRouter key"
+	}
+	return "a key for " + string(k)
+}
+
+func (noKey) Is(target error) bool { return target == ErrNoKey }
 
 // Secrets are the variables nib takes its OpenRouter key from, in the order it looks: nib's own first, then the one every tool shares.
 var Secrets = []string{"NIB_DECIDER_KEY", "OPENROUTER_API_KEY"}
@@ -74,23 +91,27 @@ func ProgramEnv(environ []string) []string {
 	return slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, Secrets[0]+"=") })
 }
 
-// findKey is the OpenRouter key: from the first of Secrets that is set, else the key file in nib's config folder, else OpenCode's
-// openrouter entry in its auth.json, read only; looked names where it searched, for an error.
-func findKey(getenv func(string) string) (key, looked string, err error) {
-	places := slices.Clone(Secrets)
+// findKey is the key nib sends: from the first of Secrets that is set, else the key file in nib's config folder, else OpenCode's openrouter
+// entry in its auth.json, read only; looked names where it searched, for an error. A gateway has a key of its own, in NIB_DECIDER_KEY or
+// a file of its own, and is never sent one of OpenRouter's.
+func findKey(getenv func(string) string, gateway bool) (key, looked string, err error) {
+	places, name := slices.Clone(Secrets), "openrouter-key"
+	if gateway {
+		places, name = places[:1], "gateway-key"
+	}
 	for _, name := range places {
 		if key = getenv(name); key != "" {
 			return key, "", nil
 		}
 	}
-	if file := keyFile(getenv); file != "" {
+	if file := keyFile(getenv, name); file != "" {
 		places = append(places, file)
 		key, err = readKeyFile(file)
 		if key != "" || err != nil {
 			return key, "", err
 		}
 	}
-	if file := opencodeAuth(getenv); file != "" {
+	if file := opencodeAuth(getenv); file != "" && !gateway {
 		places = append(places, "the openrouter entry of "+file)
 		if login, ok := readOpencodeLogin(file, "openrouter"); ok && login.Kind == "key" {
 			return login.Key, "", nil
@@ -99,13 +120,13 @@ func findKey(getenv func(string) string) (key, looked string, err error) {
 	return "", strings.Join(places, ", "), nil
 }
 
-// keyFile is nib's own key file, in $XDG_CONFIG_HOME/nib or ~/.config/nib; "" without a home.
-func keyFile(getenv func(string) string) string {
+// keyFile is one of nib's own key files, in $XDG_CONFIG_HOME/nib or ~/.config/nib; "" without a home.
+func keyFile(getenv func(string) string, name string) string {
 	config := platform.ConfigHome(getenv)
 	if config == "" {
 		return ""
 	}
-	return filepath.Join(config, "nib", "openrouter-key")
+	return filepath.Join(config, "nib", name)
 }
 
 // readKeyFile is the key file's first line; a missing file is no key.

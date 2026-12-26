@@ -176,7 +176,7 @@ type Decider interface { Decide(context.Context, Input) Choice; Kind() Kind }
 
 `Shell.Description()` builds the nibash description from the configured kind's clause: "long output cut to its start and
 end" (fixed), "... its start, its end and the lines between that name errors or failures" (keywords), "... the parts
-between that a decision model on OpenRouter judges your description needs (keywords when it fails)" (openrouter). A Go
+between that a decision model judges your description needs (keywords when it fails)" (openrouter). A Go
 test holds every variant under 2048 characters; the black-box suite checks the three as served.
 
 ### 8.2 Keywords
@@ -225,8 +225,9 @@ One retry for 429, 5xx and network errors, after `Retry-After` or 200 ms, only i
 (`NIB_DECIDER_TIMEOUT`, default 30 s for the whole decision; it was 2 s until the user set the bar at 30 s, since a
 decision costs seconds the agent does not notice). With several models in `NIB_DECIDER_MODEL`, a model that gives no
 answer at all hands the decision to the next within the same deadline, and `Who` names the one that chose and the
-failures before it. No retry for other 4xx or invalid answers. 401, 402 and 403 turn the model off for the server
-session; each later note says so. A call whose MCP context is already cancelled sends nothing. Recording took 0.4 to 1.2
+failures before it. No retry for other 4xx or invalid answers. 401, 402, 403 and 404, and a 429 that asks for a wait of
+a minute or more (a gateway's spent limit), rest the model for at most ten minutes; each later note says so. A call
+whose MCP context is already cancelled sends nothing. Recording took 0.4 to 1.2
 s per decision with 6 to 8 parallel requests, so the 2 s deadline has some headroom but no tail-latency evidence: the
 timeout fallback is tested as a common path.
 
@@ -251,6 +252,19 @@ directory under the roots is writable by sandboxed programs.
 | `NIB_DECIDER_SUMMARY`, `_URL`, `_TIMEOUT` | unset, OpenRouter's chat endpoint, `30000` | summarizers (section 16) |
 | `NIB_DECIDER_CACHE` | unset | directory for answers on disk |
 | `NIB_DECIDER_SANDBOX` | unset | `1` allows `openrouter`, and a summarizer of any kind, under `NIB_SANDBOX=1`; without it nib stops at startup (review M9) |
+
+**A gateway (2026-12-26).** `NIB_DECIDER_GATEWAY` (`nib setup --gateway`) is the base URL of a gateway asked in
+OpenRouter's place; the user's is Thoth. Decisions go to its `/systemone`, TypeSafe's own wire, which takes the body
+`/api/alpha/decisions` does and answers the same `answers` and `usage`, and summaries to its `/chat/completions`. It has
+a key of its own (`NIB_DECIDER_KEY`, else `gateway-key`), since falling back to an OpenRouter key would hand that key to
+another host. Requests carry `x-thoth-no-store`, the ledger takes the cost from `x-thoth-cost`, failures name the
+gateway's host, and `nib doctor` checks the key and the models against `/models`. A refusal by another service, still in
+the ledger from before a switch, counts for nothing.
+
+**The cheapest host (2026-12-26).** A summary's request carries `provider.sort: "price"`. Without it OpenRouter spread
+3,967 summaries of 22 to 26 December over its hosts at $0.07 to $0.11 per million input tokens, where the cheapest host
+with zero retention asks $0.04; that is about half of what summaries cost. Jev has one host, so its requests stay as
+they were.
 
 ## 10. Privacy (review M7)
 

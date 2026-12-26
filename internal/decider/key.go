@@ -3,10 +3,7 @@ package decider
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"slices"
 	"time"
@@ -36,30 +33,9 @@ func (c Config) KeyState(ctx context.Context) (KeyState, error) {
 	if err != nil {
 		return KeyState{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, (&url.URL{Scheme: at.Scheme, Host: at.Host, Path: "/api/v1/key"}).String(), nil)
+	body, err := c.get(ctx, &url.URL{Scheme: at.Scheme, Host: at.Host, Path: "/api/v1/key"})
 	if err != nil {
 		return KeyState{}, err
-	}
-	request.Header.Set("Authorization", "Bearer "+c.Key)
-	client := c.Client
-	if client == nil {
-		client = &http.Client{}
-	}
-	resp, err := client.Do(request)
-	if err != nil {
-		return KeyState{}, fmt.Errorf("%s did not answer", at.Host)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return KeyState{}, fmt.Errorf("%s did not answer whole", at.Host)
-	}
-	if resp.StatusCode != http.StatusOK {
-		why := refusal(resp.StatusCode, body)
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return KeyState{}, KeyRefused(why)
-		}
-		return KeyState{}, errors.New(why)
 	}
 	var answer struct {
 		Data *KeyState `json:"data"`

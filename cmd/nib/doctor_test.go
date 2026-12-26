@@ -233,6 +233,29 @@ func TestDoctorTellsWhetherASessionThatWearsTheDiskIsTold(t *testing.T) {
 	}
 }
 
+func TestDoctorTellsWhatAGatewayOffersNibsKey(t *testing.T) {
+	p := newPatient(t)
+	status, body := 200, `{"data": [{"id": "openrouter/typesafe/jev-1.14"}]}`
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer k" {
+			t.Errorf("%s with %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	}))
+	defer gateway.Close()
+	host := strings.TrimPrefix(gateway.URL, "http://")
+	t.Setenv("MY_KEY", "k")
+	p.register(`{"command": "nib", "args": [], "env": {"NIB_DECIDER": "openrouter", "NIB_DECIDER_KEY": "${MY_KEY}", "NIB_DECIDER_MODEL": "openrouter/typesafe/jev-1.14", "NIB_DECIDER_GATEWAY": "` + gateway.URL + `/v1"}}`)
+	p.finds(0)
+	body = `{"data": []}`
+	p.finds(1, "fail: "+host+" does not offer nib's key openrouter/typesafe/jev-1.14")
+	status, body = 401, `{"error": {"message": "Unknown key."}}`
+	p.finds(1, "fail: "+host+" refuses nib's key: "+host+" 401: Unknown key")
+	status = 502
+	p.finds(0, "warn: "+host+" was not asked about nib's key: "+host+" 502")
+}
+
 func TestDoctorTellsWhatOpenRouterSaysOfTheKeyAndHowLongNoModelAnswered(t *testing.T) {
 	p := newPatient(t)
 	status, body := 200, ""

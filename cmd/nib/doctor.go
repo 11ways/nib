@@ -290,7 +290,11 @@ func (d *doctor) models(ctx context.Context) {
 		return
 	}
 	if choice.Kind == decider.OpenRouter || online {
-		d.key(ctx, choice)
+		if choice.Gateway != "" {
+			d.gateway(ctx, choice)
+		} else {
+			d.key(ctx, choice)
+		}
 	}
 	if choice.OpenCode != "" && slices.ContainsFunc(choice.Summary, func(e decider.SummaryEntry) bool { return e.Program == "opencode" }) {
 		if _, err := exec.LookPath(choice.OpenCode); err != nil {
@@ -325,6 +329,25 @@ func (d *doctor) models(ctx context.Context) {
 		size = fmt.Sprintf(" (%.1f MB)", float64(bytes)/1e6)
 	}
 	d.ok("%s model calls recorded in %s%s; nib stats counts them", grouped(len(events)), d.short(choice.Ledger), size)
+}
+
+// gateway asks the gateway whether it takes nib's key and offers the models nib is set up with.
+func (d *doctor) gateway(ctx context.Context, choice decider.Config) {
+	ctx, cancel := context.WithTimeout(ctx, keyWait)
+	defer cancel()
+	missing, err := choice.NotOffered(ctx)
+	var refused decider.KeyRefused
+	switch {
+	case errors.As(err, &refused):
+		d.fail("put a working key in NIB_DECIDER_KEY or ~/.config/nib/gateway-key", "%s refuses nib's key: %v", choice.Service(), err)
+	case err != nil:
+		d.warn("", "%s was not asked about nib's key: %v", choice.Service(), err)
+	case len(missing) > 0:
+		d.fail("allow them for nib's key there, or name what it offers with nib setup --decider and --summary",
+			"%s does not offer nib's key %s", choice.Service(), strings.Join(missing, ", "))
+	default:
+		d.ok("%s takes nib's key and offers the models nib asks", choice.Service())
+	}
 }
 
 // key asks OpenRouter what is left of the key's limit.

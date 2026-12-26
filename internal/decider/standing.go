@@ -15,6 +15,8 @@ const (
 	// refusalRest is how long a model is left alone after a refusal that asking again at once cannot change (refused); the next question
 	// after it is asked, so a key topped up works again within a session.
 	refusalRest = 10 * time.Minute
+	// longWait is a wait asked for with a 429 from which on it is a spent limit, as a gateway's for the day, not a burst to try again.
+	longWait = time.Minute
 	// refusalChars caps what of OpenRouter's own message a failure quotes.
 	refusalChars = 200
 )
@@ -50,11 +52,19 @@ func (s *standing) resting(model string) string {
 	return ""
 }
 
-// answer notes the status OpenRouter answered model with, and why it refused: a spent, wrong or unauthorized key, or no provider of the
-// model that keeps no data, rests it.
-func (s *standing) answer(model string, status int, why string) {
+// answer notes the status a model was answered with, and why it was refused: a spent, wrong or unauthorized key, no provider of the model
+// that keeps no data, or a limit that asks for a long wait (wait, 0 for none) rests it.
+func (s *standing) answer(model string, status int, why string, wait time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	rest := refusalRest
+	if status == http.StatusTooManyRequests {
+		if wait < longWait {
+			return
+		}
+		// Not the whole wait: a limit raised in the meantime works again within the session.
+		rest, status = min(wait, refusalRest), http.StatusForbidden
+	}
 	switch status {
 	case http.StatusOK:
 		delete(s.refused, model)
@@ -67,7 +77,7 @@ func (s *standing) answer(model string, status int, why string) {
 		if earlier, ok := s.refused[model]; ok {
 			since = earlier.Since
 		}
-		s.refused[model] = refused{Trouble{model, why, since}, now.Add(refusalRest)}
+		s.refused[model] = refused{Trouble{model, why, since}, now.Add(rest)}
 	}
 }
 
@@ -78,9 +88,9 @@ const (
 	refusalsFor        = 7 * 24 * time.Hour
 )
 
-// remember takes up the refusals at the end of the ledger, so a session that starts while a key is spent tells so before it asks anything.
-// The models are asked all the same: only an answer of this process rests one.
-func (s *standing) remember(ledger Ledger, models []string, calls ...string) {
+// remember takes up service's refusals at the end of the ledger, so a session that starts while a key is spent tells so before it asks
+// anything. The models are asked all the same: only an answer of this process rests one.
+func (s *standing) remember(ledger Ledger, service string, models []string, calls ...string) {
 	events := ledger.tail(rememberedRefusals)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -90,7 +100,7 @@ func (s *standing) remember(ledger Ledger, models []string, calls ...string) {
 			if !slices.Contains(calls, e.Call) || !slices.Contains(e.Asked, model) || time.Since(e.Time) > refusalsFor {
 				continue
 			}
-			why := refusalOf(e.Failure, model, len(e.Asked) == 1)
+			why := refusalOf(e.Failure, service, model, len(e.Asked) == 1)
 			switch {
 			case e.Who == model:
 				last = Trouble{}
@@ -109,9 +119,9 @@ func (s *standing) remember(ledger Ledger, models []string, calls ...string) {
 	}
 }
 
-// refusalOf is the refusal in failure, the failures of a call's models joined, that is model's; alone says it was the only one asked, whose
-// failure does not name it.
-func refusalOf(failure, model string, alone bool) string {
+// refusalOf is service's refusal in failure, the failures of a call's models joined, that is model's; alone says it was the only one asked,
+// whose failure does not name it. What another service refused before nib was set up with this one is none.
+func refusalOf(failure, service, model string, alone bool) string {
 	for _, part := range strings.Split(failure, "; ") {
 		if rest, ok := strings.CutPrefix(part, model+" failed: "); ok {
 			part = rest
@@ -121,7 +131,7 @@ func refusalOf(failure, model string, alone bool) string {
 			continue
 		}
 		for _, status := range []int{http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound} {
-			if at := strings.Index(part, fmt.Sprintf("OpenRouter %d", status)); at >= 0 {
+			if at := strings.Index(part, fmt.Sprintf("%s %d", service, status)); at >= 0 {
 				return part[at:]
 			}
 		}
@@ -141,15 +151,15 @@ func (s *standing) Troubles() []Trouble {
 	return out
 }
 
-// refusal is a failed answer in one line: its status and what OpenRouter says of it, such as a key's limit.
-func refusal(status int, body []byte) string {
+// refusal is a failed answer in one line: who refused, its status and what it says of it, such as a key's limit.
+func refusal(service string, status int, body []byte) string {
 	var decoded struct {
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(body, &decoded)
-	text := fmt.Sprintf("OpenRouter %d", status)
+	text := fmt.Sprintf("%s %d", service, status)
 	// Failures are joined with semicolons, which nib stats parts them by, so none stays in one.
 	message := []rune(strings.TrimSuffix(strings.ReplaceAll(strings.Join(strings.Fields(decoded.Error.Message), " "), ";", ","), "."))
 	if len(message) > refusalChars {

@@ -87,7 +87,7 @@ describe("deciders", () => {
       })
       const { tools } = await client.listTools()
       const description = tools.find((tool) => tool.name === "nibash")!.description!
-      expect(description).toContain("a decision model on OpenRouter judges your description needs")
+      expect(description).toContain("a decision model judges your description needs")
       expect(description.length).toBeLessThanOrEqual(2048)
       // File rows without a purpose are cut file by file, and nothing is sent; an expect lets the model judge them.
       const file = await nibash("cat big.txt")

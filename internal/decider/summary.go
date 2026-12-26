@@ -180,7 +180,7 @@ func (c Config) Summarizer() Summarizer {
 			models = append(models, e.Spec)
 		}
 	}
-	s.remember(s.ledger, models, CallSummary)
+	s.remember(s.ledger, c.Service(), models, CallSummary)
 	return s
 }
 
@@ -514,7 +514,7 @@ type chatResponse struct {
 // chat asks an OpenRouter chat model once.
 func (s *summaries) chat(ctx context.Context, e SummaryEntry, prompt, text string, usage *Usage) (string, string) {
 	req := chatRequest{Model: e.Model, Messages: []chatMessage{{"system", prompt}, {"user", text}}, ResponseFormat: map[string]string{"type": "json_object"},
-		Usage: map[string]bool{"include": true}, Provider: private}
+		Usage: map[string]bool{"include": true}, Provider: cheapest}
 	switch e.Reasoning {
 	case "off":
 		req.Reasoning = map[string]any{"enabled": false}
@@ -526,13 +526,10 @@ func (s *summaries) chat(ctx context.Context, e SummaryEntry, prompt, text strin
 	if err != nil {
 		return "", "invalid request"
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.config.SummaryURL, bytes.NewReader(body))
+	request, err := s.config.newRequest(ctx, s.config.SummaryURL, body)
 	if err != nil {
 		return "", "invalid request"
 	}
-	request.Header.Set("Authorization", "Bearer "+s.config.Key)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Title", "nib")
 	usage.Requests++
 	resp, err := s.client.Do(request)
 	if err != nil {
@@ -545,9 +542,10 @@ func (s *summaries) chat(ctx context.Context, e SummaryEntry, prompt, text strin
 	}
 	why := ""
 	if resp.StatusCode != http.StatusOK {
-		why = refusal(resp.StatusCode, data)
+		why = refusal(s.config.Service(), resp.StatusCode, data)
 	}
-	if s.answer(e.Spec, resp.StatusCode, why); why != "" {
+	wait, _ := retryAfter(resp)
+	if s.answer(e.Spec, resp.StatusCode, why, wait); why != "" {
 		return "", why
 	}
 	var decoded chatResponse
@@ -555,13 +553,14 @@ func (s *summaries) chat(ctx context.Context, e SummaryEntry, prompt, text strin
 		return "", "invalid answer"
 	}
 	usage.InputTokens += decoded.Usage.PromptTokens
-	usage.Cost += decoded.Usage.Cost
+	cost := decoded.Usage.Cost
 	if decoded.Usage.BYOK {
-		usage.Cost += decoded.Usage.CostDetails.Upstream
+		cost += decoded.Usage.CostDetails.Upstream
 	}
+	usage.Cost += costOf(resp, cost)
 	if len(decoded.Choices) == 0 {
 		if decoded.Error != nil {
-			return "", "OpenRouter: " + decoded.Error.Message
+			return "", s.config.Service() + ": " + decoded.Error.Message
 		}
 		return "", "invalid answer"
 	}

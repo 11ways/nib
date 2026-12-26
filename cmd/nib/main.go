@@ -31,7 +31,7 @@ const usage = `nib: hashline file tools and a shell for coding agents
   nib --provider NAME=PROGRAM
                        also offer the tools of PROGRAM (run as PROGRAM nib-provider) as NAME_TOOL; repeatable
   nib setup            register nib in this folder (.mcp.json, .claude/settings.local.json, opencode.json); --user for every project, --dry-run to preview,
-                       --provider NAME=PROGRAM to host a provider (NAME= stops hosting it), --decider KIND[:MODEL,...], --summary LIST and --opencode PROGRAM for every nib
+                       --provider NAME=PROGRAM to host a provider (NAME= stops hosting it), --decider KIND[:MODEL,...], --summary LIST, --gateway URL and --opencode PROGRAM for every nib
   nib doctor           check nib as a session in this folder gets it: program, registration, models and their key, providers, running servers
   nib hook             Claude Code hook: refuses the built-in Read for files nib reads better, tells nib's server which subagent calls it, and tells the agent the named directories a message uses
   nib shape --log PATH --purpose TEXT [--exit N] [--command TEXT]
