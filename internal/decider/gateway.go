@@ -106,14 +106,14 @@ func (c Config) get(ctx context.Context, at *url.URL) ([]byte, error) {
 	return body, nil
 }
 
-// asked are the models nib asks over the network: its decision models and its chat model summarizers.
+// asked are the models nib asks over the network, each once: its decision models and its chat model summarizers.
 func (c Config) asked() []string {
 	var models []string
 	if c.Kind == OpenRouter {
 		models = slices.Clone(c.Models)
 	}
 	for _, e := range c.Summary {
-		if e.Program == "" {
+		if e.Program == "" && !slices.Contains(models, e.Model) {
 			models = append(models, e.Model)
 		}
 	}

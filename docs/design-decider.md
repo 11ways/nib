@@ -261,10 +261,23 @@ another host. Requests carry `x-thoth-no-store`, the ledger takes the cost from 
 gateway's host, and `nib doctor` checks the key and the models against `/models`. A refusal by another service, still in
 the ledger from before a switch, counts for nothing.
 
-**The cheapest host (2026-12-26).** A summary's request carries `provider.sort: "price"`. Without it OpenRouter spread
-3,967 summaries of 22 to 26 December over its hosts at $0.07 to $0.11 per million input tokens, where the cheapest host
-with zero retention asks $0.04; that is about half of what summaries cost. Jev has one host, so its requests stay as
-they were.
+**A price limit (2026-12-26).** `provider.sort: "price"`, which every summary carries, does little: OpenRouter still
+picks among hosts at random, weighted by what a typical mix of input and output costs there, and stays with a host that
+has the prompt cached. 26 summaries of the captures paid $0.087 per million input tokens with it, as real ones had
+without it, where the cheapest host with zero retention asks $0.04. `provider.max_price` is a limit, so an entry's
+`@max=DOLLARS` sends it; no host within it is a 404, which rests the entry and asks the next. At `@max=0.05` the same 26
+summaries cost $0.0183 instead of $0.0343, as fast (median 1.2 s), and kept every needed line in 22 and 24 of 26 over
+two runs, as without it. skim-changelog kept 12 and 10 of its 15 lines against 5 and 0: its host without the limit was a
+dearer one. Costs compare only on a prompt's first run, since hosts discount a prompt they have cached. Jev has one
+host, so its requests stay as they were.
+
+**Tried on the same captures and left (2026-12-26).** Jev 1.16, at half the price of 1.14, judges as well with the same
+thresholds: alone it keeps every needed line in 29 of the 31 captures that are not counts or lists, as 1.14 does, losing
+git-log-stat and keeping skim-design-docs, and the summary made from its picks keeps git-log-stat too. Handing a
+summarizer whole outputs up to 400 KiB instead of Jev's excerpt, on the 14 captures that move, cost $0.0690 against
+$0.0622 with deepseek 1017: Jev reads twice as much at half the price. With deepseek 1214 it was cheaper, $0.0471 against
+$0.0589, but lost lines of skim-design-docs. As a summarizer of the same excerpts 1214 keeps as much as 1017 for 41%
+less, each at its cheap hosts, at a median of 2.2 s and up to 12 s.
 
 ## 10. Privacy (review M7)
 

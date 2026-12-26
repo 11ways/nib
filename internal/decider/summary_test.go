@@ -33,19 +33,19 @@ func fakeClaude(t *testing.T, reply string, status int) string {
 
 func TestSummaryEntriesParseTheirOptionsAndRefuseTheRest(t *testing.T) {
 	fakeClaude(t, "", 0)
-	entries, err := parseSummary(" deepseek/deepseek-v4.1-flash-1017 , google/gemini-3.1-flash-lite@reasoning=low,claude-p:haiku")
+	entries, err := parseSummary(" deepseek/deepseek-v4.1-flash-1017@max=0.05 , google/gemini-3.1-flash-lite@reasoning=low,claude-p:haiku")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []SummaryEntry{
-		{Spec: "deepseek/deepseek-v4.1-flash-1017", Model: "deepseek/deepseek-v4.1-flash-1017", Reasoning: "off"},
+		{Spec: "deepseek/deepseek-v4.1-flash-1017@max=0.05", Model: "deepseek/deepseek-v4.1-flash-1017", Reasoning: "off", Max: 0.05},
 		{Spec: "google/gemini-3.1-flash-lite@reasoning=low", Model: "google/gemini-3.1-flash-lite", Reasoning: "low"},
 		{Spec: "claude-p:haiku", Program: "claude-p", Model: "haiku", Reasoning: "off"},
 	}
 	if !slices.Equal(entries, want) {
 		t.Fatalf("entries %+v", entries)
 	}
-	for _, bad := range []string{"haiku", "vendor/m@reasoning=lots", "vendor/m@speed=1", "vendor/m@input=whole", "claude-p:haiku@reasoning=low", "claude-p:", " , "} {
+	for _, bad := range []string{"haiku", "vendor/m@reasoning=lots", "vendor/m@speed=1", "vendor/m@input=whole", "vendor/m@max=cheap", "vendor/m@max=0", "vendor/m@max=NaN", "claude-p:haiku@max=1", "claude-p:haiku@reasoning=low", "claude-p:", " , "} {
 		if _, err := parseSummary(bad); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
@@ -117,6 +117,29 @@ func logOf(n int, special map[int]string) []string {
 		}
 	}
 	return log
+}
+
+func TestAPriceLimitNoHostMeetsLeavesTheSummaryToTheNextEntry(t *testing.T) {
+	f := &chatFake{answer: func(_ int, req map[string]any) (int, string) {
+		if req["provider"].(map[string]any)["max_price"] != nil {
+			return 404, ""
+		}
+		return 200, `{"summary": "All fine.", "ranges": []}`
+	}}
+	server := f.serve(t)
+	s := summarizerFor(t, server, "a/m@max=0.05,a/m", "")
+	in := SummaryInput{Command: "make", Purpose: "p", Log: []string{"ok"}, Excerpt: []int{1}}
+	if got := s.Summarize(context.Background(), in); got.Failure != "" || got.Who != "a/m" {
+		t.Fatalf("summary %+v", got)
+	}
+	limit := f.requests[0]["provider"].(map[string]any)
+	if limit["max_price"].(map[string]any)["prompt"] != 0.05 || limit["zdr"] != true || f.requests[0]["model"] != "a/m" {
+		t.Fatalf("asked %v", f.requests[0])
+	}
+	// The refused entry rests, and the other answers from the cache.
+	if got := s.Summarize(context.Background(), in); got.Failure != "" || got.Who != "a/m" || len(f.requests) != 2 {
+		t.Fatalf("again %+v after %d requests", got, len(f.requests))
+	}
 }
 
 func summarizerFor(t *testing.T, server *httptest.Server, list, cache string) Summarizer {

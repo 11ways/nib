@@ -66,6 +66,8 @@ type SummaryEntry struct {
 	Program   string
 	Model     string
 	Reasoning string
+	// Max is the most a host may charge for a million input tokens, in dollars; 0 for no limit.
+	Max float64
 }
 
 // program is the program that runs e, nil for an OpenRouter model.
@@ -79,7 +81,7 @@ func (e SummaryEntry) program() *program {
 }
 
 // parseSummary reads a comma separated list of entries, each MODEL or a program's NAME:MODEL, an OpenRouter one optionally followed by
-// @reasoning=VALUE.
+// @reasoning=VALUE and @max=DOLLARS.
 func parseSummary(list string) ([]SummaryEntry, error) {
 	forms := []string{"an OpenRouter model id (vendor/model)"}
 	for _, p := range programs {
@@ -104,11 +106,15 @@ func parseSummary(list string) ([]SummaryEntry, error) {
 		}
 		for _, option := range parts[1:] {
 			name, value, _ := strings.Cut(option, "=")
-			if name != "reasoning" || !slices.Contains(reasonings, value) || p != nil {
-				return nil, fmt.Errorf("NIB_DECIDER_SUMMARY entry %q has option %q; the one option is @reasoning=%s, for OpenRouter models", spec, option,
-					strings.Join(reasonings, "|"))
+			switch dollars, err := strconv.ParseFloat(value, 64); {
+			case p == nil && name == "reasoning" && slices.Contains(reasonings, value):
+				e.Reasoning = value
+			case p == nil && name == "max" && err == nil && dollars > 0 && dollars < 1000:
+				e.Max = dollars
+			default:
+				return nil, fmt.Errorf("NIB_DECIDER_SUMMARY entry %q has option %q; OpenRouter models take @reasoning=%s and @max=DOLLARS, the most a host may charge for a million input tokens",
+					spec, option, strings.Join(reasonings, "|"))
 			}
-			e.Reasoning = value
 		}
 		if p != nil && p.onPath != "" {
 			if _, err := exec.LookPath(p.onPath); err != nil {
@@ -514,7 +520,7 @@ type chatResponse struct {
 // chat asks an OpenRouter chat model once.
 func (s *summaries) chat(ctx context.Context, e SummaryEntry, prompt, text string, usage *Usage) (string, string) {
 	req := chatRequest{Model: e.Model, Messages: []chatMessage{{"system", prompt}, {"user", text}}, ResponseFormat: map[string]string{"type": "json_object"},
-		Usage: map[string]bool{"include": true}, Provider: cheapest}
+		Usage: map[string]bool{"include": true}, Provider: cheapest(e.Max)}
 	switch e.Reasoning {
 	case "off":
 		req.Reasoning = map[string]any{"enabled": false}

@@ -340,7 +340,8 @@ func (d *doctor) gateway(ctx context.Context, choice decider.Config) {
 		// A model that answered nib before is served.
 		events, _ := decider.ReadLedger(choice.Ledger)
 		unlisted = slices.DeleteFunc(unlisted, func(model string) bool {
-			return slices.ContainsFunc(events, func(e decider.Event) bool { return e.Who == model })
+			// A summarizer answers under its entry, the model with its options.
+			return slices.ContainsFunc(events, func(e decider.Event) bool { return e.Who == model || strings.HasPrefix(e.Who, model+"@") })
 		})
 	}
 	var refused decider.KeyRefused

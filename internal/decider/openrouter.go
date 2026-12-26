@@ -337,14 +337,27 @@ type request struct {
 // private is the provider routing of every request nib sends: only to providers that keep no data and train on none.
 var private = provider{ZDR: true, DataCollection: "deny"}
 
-// cheapest is private for a summary, which dozens of hosts sell at up to ten times the lowest price: without it OpenRouter spreads the
-// requests over them. A decision model has one host.
-var cheapest = provider{ZDR: true, DataCollection: "deny", Sort: "price"}
+// cheapest is private for a summary, which dozens of hosts sell at up to ten times the lowest price. OpenRouter picks among them at random
+// even when told to sort by price, so what holds is most, the dollars a host may charge for a million input tokens; 0 sets no limit. When
+// none is that cheap the request is refused with a 404 and the next entry answers. A decision model has one host.
+func cheapest(most float64) provider {
+	p := provider{ZDR: true, DataCollection: "deny", Sort: "price"}
+	if most > 0 {
+		p.MaxPrice = &maxPrice{Prompt: most}
+	}
+	return p
+}
 
 type provider struct {
 	ZDR            bool   `json:"zdr"`
 	DataCollection string `json:"data_collection"`
 	Sort           string `json:"sort,omitempty"`
+	// MaxPrice is in dollars for a million tokens.
+	MaxPrice *maxPrice `json:"max_price,omitempty"`
+}
+
+type maxPrice struct {
+	Prompt float64 `json:"prompt"`
 }
 
 type state struct {

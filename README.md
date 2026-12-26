@@ -460,8 +460,10 @@ decider's lines. Summarizers are OpenRouter model ids,
 `claude-p:MODEL` (runs `claude -p` with no tools) or `opencode:PROVIDER/MODEL` (runs OpenCode 2 with an isolated data
 folder). `/nibash summaries off` or `nibash_status`'s `summaries` turns them off for a session. With `openrouter`, and
 with an OpenRouter model as summarizer, output and commands are sent to OpenRouter with zero data retention requested,
-so a model no provider serves that way is refused and the next one answers. Of the hosts that serve a summary's model
-so, the cheapest is asked first.
+so a model no provider serves that way is refused and the next one answers. An OpenRouter summarizer takes
+`@reasoning=LEVEL` and `@max=DOLLARS`, the most a host may charge for a million input tokens: dozens of hosts sell a
+model at up to ten times the lowest price, and OpenRouter spreads requests over them. Name the model again without a
+limit after it, as in `vendor/m@max=0.05,vendor/m`, for when no host is that cheap.
 
 Files named `*.log` or `*.out`, or in an untracked `log`, `logs` or `test-logs` folder, print as plain output when read
 through nibash, so they are cut and summarized too.
@@ -478,7 +480,7 @@ key is never sent to it:
 
 ```sh
 nib setup --gateway https://HOST/v1 --decider openrouter:openrouter/typesafe/jev-1.14 \
-  --summary openrouter/deepseek/deepseek-v4.1-flash-1017,claude-p:haiku
+  --summary openrouter/deepseek/deepseek-v4.1-flash-1017@max=0.05,claude-p:haiku
 ```
 
 Each request asks the gateway not to keep its text (`x-thoth-no-store`), as it holds program output, and the ledger
