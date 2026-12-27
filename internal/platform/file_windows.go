@@ -75,7 +75,7 @@ func CrossDevice(err error) bool {
 	return errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) || errors.Is(err, syscall.EXDEV)
 }
 
-// PipeKey names the pipe an open file is an end of: Windows makes every anonymous pipe a named pipe, and both its ends report its name.
+// PipeKey names the end of a pipe an open file is, here as its pipe: Windows makes every anonymous pipe a named pipe, and both its ends report its name.
 func PipeKey(file *os.File) (string, bool) {
 	handle := windows.Handle(file.Fd())
 	if kind, err := windows.GetFileType(handle); err != nil || kind != windows.FILE_TYPE_PIPE {

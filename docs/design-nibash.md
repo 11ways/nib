@@ -190,7 +190,8 @@ whose arguments names an existing file or directory, which reads only standard i
 reshapes (`git`, `find`, `ls`), whose plain output tells the model nothing it would act on.
 
 **Links:** where two nib stages are joined by a pipe, the writer sends **records** to the reader over a bounded Go
-channel and writes no bytes. The link is keyed by the pipe's `(dev, ino)`, which both ends share.
+channel and writes no bytes. The interpreter tells nibash of each pipeline's pipe as it makes it (`interp.PipeStart`),
+and the link is kept under the `(dev, ino)` of both its ends: Linux gives the two one, macOS and the BSDs each its own.
 - A record is a line of text plus, optionally, its origin: the canonical path, the 1-based line number, the snapshot
   version it was read from, and whether it is a grep match. A record's text is the file line itself, never a prefixed
   form like `12:text`. Whether the user asked for `-n` changes only how the line would print, and the terminal prints
@@ -202,7 +203,8 @@ channel and writes no bytes. The link is keyed by the pipe's `(dev, ino)`, which
   tells nibash of each end of a pipeline's pipe before it closes it (`interp.PipeEnd`), and an end no command took is
   ended there, or the stage at the other end would wait for ever.
 - **Cleanup:** the link is removed from the call's registry when both ends of its pipe closed. The registry dies with the
-  call, so a reused `(dev, ino)` from another call cannot meet stale entries.
+  call, so a reused `(dev, ino)` from another call cannot meet stale entries, and a new pipe's link replaces what one
+  before it in the call left under the same.
 - **Exact bytes** (`lines.go`): a record's `text` is what nib shows, `raw` the line's bytes where they differ (a carriage
   return at the end, a byte order mark, invalid UTF-8), and `open` marks a last line without its line break, which the
   next record a reader gets goes on with. Commands match, count and pass on the bytes; rows show the text.
@@ -452,8 +454,11 @@ steps are git's own with one between them: `git worktree add --no-checkout`, nib
   and `unlink` are reimplemented with coreutils' messages, quoting (`quoteaf`'s shell escapes), prompts and exit status,
   and refuse what they lack rather than run the system program; `git rm` and `git clean` learn what they would delete
   from a dry run of the same words, and `find -delete` from a run with each `-delete` replaced by a marked `-printf` and
-  `-depth` set, again while it finds folders its deletes left empty (`-empty`). `xargs` and `find -exec` run with a
-  marked `printf` in `rm`'s place, whose words nibash's `rm` then gets (`trashthrough.go`). This is one deliberate
+  `-depth` set, again while it finds folders its deletes left empty (`-empty`). A `find` that is not GNU's, as macOS's,
+  has no `-printf`: there `-exec printf` prints the marked paths, `-prune` with `-delete` deletes rather than being
+  refused, and a folder that still holds something stays without a word, as that `find` does; a file that could not go
+  to the trash still makes the exit status 1, where that `find` gives 0. `xargs` and `find -exec` run with a marked
+  `printf` in `rm`'s place, whose words nibash's `rm` then gets (`trashthrough.go`). This is one deliberate
   difference in effect from bash: a deleted file can be restored. A system `rm` nibash sees but cannot replace, in a
   `bash -c` script or behind `sudo`, deletes, and a closing note says so.
   - **Disposable folders** (`disposable.go`). The trash kept what builds write again and again: on 2026-12-25 a disk of

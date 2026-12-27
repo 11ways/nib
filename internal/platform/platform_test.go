@@ -140,7 +140,7 @@ func TestDeviceIsTheSameForFilesInOneFolder(t *testing.T) {
 	}
 }
 
-func TestPipeKeyIsTheSameForBothEndsOfOnePipeOnly(t *testing.T) {
+func TestPipeKeyIsTheSameForOneEndOfOnePipeOnly(t *testing.T) {
 	r1, w1, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -153,9 +153,14 @@ func TestPipeKeyIsTheSameForBothEndsOfOnePipeOnly(t *testing.T) {
 	}
 	defer r2.Close()
 	defer w2.Close()
-	k1, ok1 := PipeKey(r1)
-	k2, ok2 := PipeKey(w1)
-	k3, ok3 := PipeKey(r2)
+	copied, err := Duplicate(w1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copied.Close()
+	k1, ok1 := PipeKey(w1)
+	k2, ok2 := PipeKey(copied)
+	k3, ok3 := PipeKey(w2)
 	if !ok1 || !ok2 || !ok3 || k1 != k2 || k1 == k3 {
 		t.Fatalf("keys %q %v, %q %v, %q %v", k1, ok1, k2, ok2, k3, ok3)
 	}

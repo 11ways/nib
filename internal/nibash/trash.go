@@ -1048,8 +1048,20 @@ func unquoteGit(path string) string {
 }
 
 // findDelete runs find with each -delete printing the path it would delete behind a marker instead, as -depth, which -delete implies, set
-// before the expression; the paths then go to the trash in find's order, a directory only once empty, as -delete would remove it.
+// before the expression; the paths then go to the trash in find's order, a directory only once empty, as -delete would remove it. A find that
+// is not GNU's, as macOS's, has no -printf and other rules (bsdFindDelete).
 func (c *call) findDelete(ctx context.Context, name string, args []string) (bool, error) {
+	token := make([]byte, 8)
+	rand.Read(token)
+	mark := "nibtrash" + hex.EncodeToString(token)
+	// Only GNU's find knows --version.
+	if _, status := c.capture(ctx, []string{name, "--version"}, io.Discard); status != 0 {
+		argv, ok := bsdFindDelete(name, args, mark)
+		if !ok {
+			return false, nil
+		}
+		return true, c.deleteFound(ctx, name, argv, mark, slices.Contains(args, "-empty"), true)
+	}
 	i := 1
 	for i < len(args) && (args[i] == "-P" || args[i] == "-H" || args[i] == "-L" || args[i] == "-D" || strings.HasPrefix(args[i], "-O")) {
 		if args[i] == "-D" {
@@ -1065,43 +1077,84 @@ func (c *call) findDelete(ctx context.Context, name string, args []string) (bool
 	if slices.Contains(expression, "-prune") && !slices.Contains(expression, "-depth") && !slices.Contains(expression, "-d") {
 		return false, nil
 	}
-	token := make([]byte, 8)
-	rand.Read(token)
-	marker := "\x00nibtrash" + hex.EncodeToString(token) + "\x00"
 	argv := append(slices.Clone(args[:i]), "-depth")
 	for _, word := range expression {
 		if word == "-delete" {
-			argv = append(argv, "-printf", `\0nibtrash`+hex.EncodeToString(token)+`\0%p\0`)
+			argv = append(argv, "-printf", `\0`+mark+`\0%p\0`)
 			continue
 		}
 		argv = append(argv, word)
 	}
 	argv[0] = name
+	return true, c.deleteFound(ctx, name, argv, mark, slices.Contains(expression, "-empty"), false)
+}
+
+// bsdFindDelete is the words of a BSD find that print what args, with -delete, would delete behind mark; ok is false where that find refuses
+// -delete itself, as it follows links. Its -d is -depth, and with it -prune does nothing, so it deletes where GNU's reports an error.
+func bsdFindDelete(name string, args []string, mark string) (argv []string, ok bool) {
+	follows := slices.Contains(args, "-follow")
+	for _, word := range args[1:] {
+		if len(word) < 2 || word[0] != '-' || strings.Trim(word[1:], "EHLPXdsx") != "" {
+			break
+		}
+		// The last of these three holds.
+		if at := strings.LastIndexAny(word, "HLP"); at >= 0 {
+			follows = word[at] == 'L'
+		}
+	}
+	if follows {
+		return nil, false
+	}
+	// One printf takes many paths, but with it each -delete would print its own together, and a folder before what another found in it.
+	end, deletes := "+", 0
+	for _, word := range args {
+		if word == "-delete" {
+			deletes++
+		}
+	}
+	if deletes > 1 {
+		end = ";"
+	}
+	argv = []string{name, "-d"}
+	for _, word := range args[1:] {
+		if word == "-delete" {
+			argv = append(argv, "-exec", "printf", `\0`+mark+`\0%s\0`, "{}", end)
+			continue
+		}
+		argv = append(argv, word)
+	}
+	return argv, true
+}
+
+// deleteFound runs argv, a find that prints what to delete behind mark, and moves that to the trash; empties is whether it asks for empty
+// folders, and quiet whether a folder that still holds something stays without a word, as under a BSD find.
+func (c *call) deleteFound(ctx context.Context, name string, argv []string, mark string, empties, quiet bool) error {
+	marker := "\x00" + mark + "\x00"
 	hc := interp.HandlerCtx(ctx)
 	utf := utf8Locale(hc)
 	out, status := c.capture(ctx, argv, hc.Stderr)
-	deleted, failed := c.deleteMarked(hc, name, string(out), marker, utf, nil)
+	deleted, failed := c.deleteMarked(hc, name, string(out), marker, utf, quiet, nil)
 	// A folder is empty for find once it deleted what the folder held, which the run that only printed the paths did not see: it looks again
 	// until nothing more goes.
 	printed := map[string]bool{}
-	for deleted && slices.Contains(expression, "-empty") {
+	for deleted && empties {
 		for _, line := range strings.SplitAfter(string(out), "\n") {
 			printed[line] = true
 		}
 		out, _ = c.capture(ctx, argv, io.Discard)
 		var more bool
-		deleted, more = c.deleteMarked(hc, name, string(out), marker, utf, printed)
+		deleted, more = c.deleteMarked(hc, name, string(out), marker, utf, quiet, printed)
 		failed = failed || more
 	}
 	if failed {
 		status = max(status, 1)
 	}
-	return true, statusError(status)
+	return statusError(status)
 }
 
 // deleteMarked moves each path find printed behind marker to the trash and prints the rest of text but for the lines printed holds; deleted is
-// whether any went, failed whether one could not.
-func (c *call) deleteMarked(hc interp.HandlerContext, name, text, marker string, utf bool, printed map[string]bool) (deleted, failed bool) {
+// whether any went, failed whether one could not, which a folder that holds something is not when quiet.
+func (c *call) deleteMarked(hc interp.HandlerContext, name, text, marker string, utf, quiet bool, printed map[string]bool) (deleted, failed bool) {
 	show := func(text string) {
 		for _, line := range strings.SplitAfter(text, "\n") {
 			if !printed[line] {
@@ -1132,6 +1185,9 @@ func (c *call) deleteMarked(hc interp.HandlerContext, name, text, marker string,
 		case err != nil && errors.Is(err, fs.ErrNotExist):
 			continue
 		case err == nil && info.IsDir() && !empty(path):
+			if quiet {
+				continue
+			}
 			err = syscall.ENOTEMPTY
 		case err == nil:
 			err = c.trashOne(path)

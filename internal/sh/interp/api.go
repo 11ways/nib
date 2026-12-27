@@ -113,6 +113,8 @@ type Runner struct {
 	// subshellEnd are the words of the command run as each subshell's statements end, for what a shell does as it exits; none run when empty.
 	subshellEnd []string
 
+	// pipeStart is told of both ends of a pipeline's pipe before its stages run, when set.
+	pipeStart func(ctx context.Context, reader, writer *os.File)
 	// pipeEnd is told of each end of a pipeline's pipe just before the shell closes it, when set.
 	pipeEnd func(ctx context.Context, end *os.File, writes bool)
 	// timeHandler runs around the statement of a time command; see [TimeHandler].
@@ -647,6 +649,14 @@ func Umask(mask int) RunnerOption {
 	}
 }
 
+// PipeStart sets what is told of the pipe between two stages of a pipeline, before either runs.
+func PipeStart(f func(ctx context.Context, reader, writer *os.File)) RunnerOption {
+	return func(r *Runner) error {
+		r.pipeStart = f
+		return nil
+	}
+}
+
 // PipeEnd sets what is told as a stage of a pipeline ended, just before the shell closes its end of the pipe the stage wrote to, with writes, or
 // read from: also for a stage whose command never started.
 func PipeEnd(f func(ctx context.Context, end *os.File, writes bool)) RunnerOption {
@@ -1015,6 +1025,7 @@ func (r *Runner) Reset() {
 		accessHandler:  r.accessHandler,
 		umask:          r.umask,
 		subshellEnd:    r.subshellEnd,
+		pipeStart:      r.pipeStart,
 		pipeEnd:        r.pipeEnd,
 		timeHandler:    r.timeHandler,
 		funcSource:     r.funcSource,
@@ -1228,6 +1239,7 @@ func (r *Runner) subshell(background bool) *Runner {
 		files:       r.files,
 		umask:       r.umask,
 		subshellEnd: r.subshellEnd,
+		pipeStart:   r.pipeStart,
 		pipeEnd:     r.pipeEnd,
 		timeHandler: r.timeHandler,
 		funcSource:  r.funcSource,

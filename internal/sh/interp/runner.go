@@ -642,6 +642,9 @@ func (r *Runner) cmd(ctx context.Context, cm syntax.Command) {
 				r.exit.fatal(err) // not being able to create a pipe is rare but critical
 				return
 			}
+			if r.pipeStart != nil {
+				r.pipeStart(ctx, pr, pw)
+			}
 			r2 := r.subshell(true)
 			r2.inLoop = false
 			r2.stdout = pw

@@ -216,6 +216,9 @@ func TestUnlinkGoesToTheTrash(t *testing.T) {
 	}
 }
 
+// gnuFind is whether the machine's find is GNU's, whose -delete differs from a BSD one's.
+func gnuFind() bool { return exec.Command("find", "--version").Run() == nil }
+
 func TestFindDeleteSendsWhatItWouldDeleteToTheTrash(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	f := newFixture(t, map[string]string{"a/b/c.log": "c\n", "a/x.log": "x\n", "a/keep.txt": "k\n"})
@@ -233,11 +236,49 @@ func TestFindDeleteSendsWhatItWouldDeleteToTheTrash(t *testing.T) {
 		t.Fatalf("trash holds %v", got)
 	}
 	f.write("a/full/z.txt", "z\n")
+	if !gnuFind() {
+		return
+	}
 	if out := f.run("find a -name full -delete"); !strings.Contains(out, "find: cannot delete \u2018a/full\u2019: Directory not empty") && !strings.Contains(out, "find: cannot delete 'a/full': Directory not empty") {
 		t.Fatalf("got %s", out)
 	}
 	if out := f.run("find a -name z.txt -prune -delete"); !strings.Contains(out, "-prune does nothing when -depth is in effect") {
 		t.Fatalf("got %s", out)
+	}
+}
+
+func TestABSDFindsDeleteGoesToTheTrashByItsOwnRules(t *testing.T) {
+	if gnuFind() {
+		t.Skip("the machine's find is GNU's")
+	}
+	for _, c := range []struct{ command, prints, trashes, leaves string }{
+		{"find a -name full -delete", "status=0", "", "b/c.log full/z.txt x.log"},
+		{"find a -name z.txt -prune -delete", "status=0", "a/full/z.txt", "b/c.log x.log"},
+		{`find -E a -regex '.*\.(txt|none)' -print -delete`, "a/full/z.txt\nstatus=0", "a/full/z.txt", "b/c.log x.log"},
+		{"find -f a -- -name x.log -delete", "status=0", "a/x.log", "b/c.log full/z.txt"},
+		{"find a -name x.log -delete -quit", "status=0", "a/x.log", "b/c.log full/z.txt"},
+		{`find a \( -type d -delete \) -o \( -type f -delete \)`, "status=0", "a a/b a/b/c.log a/full a/full/z.txt a/x.log", ""},
+		{"find -L a -name x.log -delete", "find: -delete: forbidden when symlinks are followed\nstatus=1", "", "b/c.log full/z.txt x.log"},
+		{"find -L -P a -name x.log -delete", "status=0", "a/x.log", "b/c.log full/z.txt"},
+	} {
+		t.Run(c.command, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			f := newFixture(t, map[string]string{"a/b/c.log": "c\n", "a/x.log": "x\n", "a/full/z.txt": "z\n"})
+			expect(t, strings.TrimSpace(notes.ReplaceAllString(f.run(c.command+" 2>&1; echo status=$?"), "")), c.prints)
+			var went []string
+			for _, path := range trashed(t) {
+				went = append(went, path[strings.LastIndex(path, "/a")+1:])
+			}
+			expect(t, strings.Join(went, " "), c.trashes)
+			var left []string
+			_ = filepath.WalkDir(filepath.Join(f.directory, "a"), func(path string, entry os.DirEntry, err error) error {
+				if err == nil && !entry.IsDir() {
+					left = append(left, strings.TrimPrefix(path, filepath.Join(f.directory, "a")+"/"))
+				}
+				return nil
+			})
+			expect(t, strings.Join(left, " "), c.leaves)
+		})
 	}
 }
 

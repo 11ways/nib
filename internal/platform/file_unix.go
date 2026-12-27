@@ -89,7 +89,8 @@ func Writable(path string) bool { return syscall.Access(path, 2) == nil }
 // CrossDevice says whether err is a rename's refusal to move across filesystems.
 func CrossDevice(err error) bool { return errors.Is(err, syscall.EXDEV) }
 
-// PipeKey names the pipe an open file is an end of, the same for both its ends; ok is false for anything else.
+// PipeKey names the end of a pipe an open file is, the same for every descriptor of that end; ok is false for anything else. Linux gives both
+// ends one name, macOS and the BSDs each its own.
 func PipeKey(file *os.File) (string, bool) {
 	info, err := file.Stat()
 	if err != nil || info.Mode()&fs.ModeNamedPipe == 0 {

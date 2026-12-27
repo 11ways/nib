@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"io"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -86,10 +87,30 @@ type linkStats struct {
 // finish is called by the reader when it stops, so the writer stops sending.
 func (l *link) finish() { l.once.Do(func() { close(l.done) }) }
 
-// links is a call's registry of links, keyed by the pipe both ends share.
+// links is a call's registry of links, keyed by the names of their pipes' ends, which only some systems give both ends alike.
 type links struct {
 	mu    sync.Mutex
 	byKey map[string]*link
+}
+
+// join makes the link of a new pipe, found by either of its ends from here on. It replaces what an earlier pipe left under their names, as the
+// system may name a new one the same.
+func (l *links) join(reader, writer *os.File) {
+	found := newLink()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byKey == nil {
+		l.byKey = map[string]*link{}
+	}
+	for _, end := range []*os.File{reader, writer} {
+		if key, ok := platform.PipeKey(end); ok {
+			l.byKey[key] = found
+		}
+	}
+}
+
+func newLink() *link {
+	return &link{records: make(chan record, linkCapacity), done: make(chan struct{})}
 }
 
 // writes is the link of the pipe file writes to, for the command that sends its records and closes them; nil for anything but a pipe.
@@ -114,7 +135,7 @@ func (l *links) take(file *os.File, by func(*link)) *link {
 	}
 	found := l.byKey[key]
 	if found == nil {
-		found = &link{records: make(chan record, linkCapacity), done: make(chan struct{})}
+		found = newLink()
 		l.byKey[key] = found
 	}
 	by(found)
@@ -140,9 +161,8 @@ func (l *links) closing(end *os.File, writes bool) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if key, ok := platform.PipeKey(end); ok && found.gone == 2 {
-		// The system may give the next pipe the same name.
-		delete(l.byKey, key)
+	if found.gone == 2 {
+		maps.DeleteFunc(l.byKey, func(_ string, kept *link) bool { return kept == found })
 	}
 }
 
