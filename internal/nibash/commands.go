@@ -151,17 +151,19 @@ type rgPlan struct {
 	pattern  string
 	// given is whether pattern was given as the first operand; it may be empty.
 	given bool
+	// quiet is -q: only the exit status tells whether anything matched.
+	quiet bool
 }
 
-func (p *rgPlan) printsRows() bool { return !p.list && !p.count }
+func (p *rgPlan) printsRows() bool { return !p.list && !p.count && !p.quiet }
 
 // rgSpec holds the options that change what ripgrep searches or finds, which go to it as they are, and those that change how nib prints it.
 var rgSpec = optionSpec{
-	flags:  "niSFwlcvuNaPxLUzsoHI",
+	flags:  "niSFwlcvuNaPxLUzsoHIq",
 	values: "gtTABCmefjEd",
 	long: map[string]string{
 		"text": "a", "pcre2": "P", "line-regexp": "x", "follow": "L", "multiline": "U", "search-zip": "z", "case-sensitive": "s", "unrestricted": "u",
-		"only-matching": "o", "with-filename": "H", "no-filename": "I", "crlf": "", "no-ignore-vcs": "", "no-ignore-parent": "", "no-ignore-global": "",
+		"only-matching": "o", "with-filename": "H", "no-filename": "I", "quiet": "q", "crlf": "", "no-ignore-vcs": "", "no-ignore-parent": "", "no-ignore-global": "",
 		"no-ignore-dot": "", "no-ignore-exclude": "", "no-ignore-files": "", "no-ignore-messages": "", "no-messages": "", "one-file-system": "",
 		"multiline-dotall": "", "no-config": "", "binary": "", "glob-case-insensitive": "", "no-heading": "", "no-unicode": "", "mmap": "", "no-mmap": "",
 		"file=": "f", "threads=": "j", "encoding=": "E", "max-depth=": "d", "iglob=": "", "sort=": "", "sortr=": "", "max-filesize=": "", "type-add=": "",
@@ -172,8 +174,8 @@ var rgSpec = optionSpec{
 	},
 }
 
-// rgForeign are the options with which ripgrep prints nothing to read, or its help.
-var rgForeign = []string{"-q", "--quiet", "-h", "--help", "-V", "--version", "--type-list"}
+// rgForeign are the options with which ripgrep prints its help or what it knows.
+var rgForeign = []string{"-h", "--help", "-V", "--version", "--type-list"}
 
 func prepareRg(name string, args []string) (plan, error) {
 	for _, a := range args {
@@ -215,6 +217,9 @@ func prepareRg(name string, args []string) (plan, error) {
 			patterns++
 		case "o":
 			p.only = true
+			continue
+		case "q":
+			p.quiet = true
 			continue
 		case "H":
 			p.withName, p.noName = true, false
@@ -292,7 +297,11 @@ const (
 // run runs ripgrep itself, so every match and every file it searches is ripgrep's own decision; its rows then take their origin from nib's
 // copy of each file.
 func (p *rgPlan) run(inv *invocation) int {
-	args := append([]string{"--json", "--no-config"}, p.args...)
+	form := "--json"
+	if p.quiet {
+		form = "--quiet"
+	}
+	args := append([]string{form, "--no-config"}, p.args...)
 	if p.given {
 		args = append(args, "--regexp="+p.pattern)
 	}
@@ -319,6 +328,16 @@ func (p *rgPlan) run(inv *invocation) int {
 			buffer.WriteString(r.bytes() + r.lineBreak())
 		}
 		cmd.Stdin = &buffer
+	}
+	var exit *exec.ExitError
+	if p.quiet {
+		if err := cmd.Run(); errors.As(err, &exit) {
+			return exit.ExitCode()
+		} else if err != nil {
+			inv.fail("%v", err)
+			return 2
+		}
+		return 0
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -496,7 +515,6 @@ func (p *rgPlan) run(inv *invocation) int {
 		}
 		inv.outLink.stats = linkStats{kind: "grep", total: rows, files: files, unit: unit}
 	}
-	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		return exit.ExitCode()
 	}

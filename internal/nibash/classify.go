@@ -444,7 +444,8 @@ func isGit(call *syntax.CallExpr) bool {
 }
 
 // notePiped records each row command that would be nib's own whose output goes into a real program, when what that program prints reaches
-// the model.
+// the model and the rows are a file's: one that reads the pipe passes on what the stage before it wrote, and a program's lines have no
+// numbers to lose.
 func (c *classifier) notePiped(list []*syntax.Stmt, verdicts []verdict, out destination) {
 	reaches := out == toTerminal || out == toBand
 	for i := len(list) - 1; i > 0; i-- {
@@ -463,7 +464,14 @@ func (c *classifier) notePiped(list []*syntax.Stmt, verdicts []verdict, out dest
 		if !ok || name == "" {
 			continue
 		}
-		if writer := c.rowWriter(list[i-1]); writer != "" {
+		writer, files := c.rowWriter(list[i-1], i > 1)
+		for j := i - 2; j >= 0 && writer != "" && !files; j-- {
+			var before string
+			if before, files = c.rowWriter(list[j], j > 0); before == "" {
+				break
+			}
+		}
+		if files {
 			found := pipe{writer, filepath.Base(name)}
 			if !slices.Contains(c.piped, found) {
 				c.piped = append(c.piped, found)
@@ -472,9 +480,10 @@ func (c *classifier) notePiped(list []*syntax.Stmt, verdicts []verdict, out dest
 	}
 }
 
-// rowWriter names the first command in s printing rows that would be nib's own if its output reached the model; "" for none.
-func (c *classifier) rowWriter(s *syntax.Stmt) string {
-	found := ""
+// rowWriter names the first command in s printing rows that would be nib's own if its output reached the model, "" for none, and says whether
+// it reads files rather than its standard input alone, which is a pipe when piped.
+func (c *classifier) rowWriter(s *syntax.Stmt, piped bool) (found string, files bool) {
+	redirected := false
 	syntax.Walk(s, func(node syntax.Node) bool {
 		if found != "" {
 			return false
@@ -483,12 +492,13 @@ func (c *classifier) rowWriter(s *syntax.Stmt) string {
 		case *syntax.FuncDecl, *syntax.CmdSubst, *syntax.ProcSubst:
 			return false
 		case *syntax.Stmt:
+			redirected = redirected || redirectsInput(n)
 			return !redirectsOutput(n)
 		case *syntax.CallExpr:
 			if len(n.Args) > 0 {
 				if name, ok := wordLiteral(n.Args[0]); ok && commands[name].rows {
 					if v := c.check(n, toTerminal); (v == own || v == later) && printsRows(n) {
-						found = name
+						found, files = name, redirected || readsFiles(wordsPlan(n), piped)
 					}
 				}
 			}
@@ -496,7 +506,35 @@ func (c *classifier) rowWriter(s *syntax.Stmt) string {
 		}
 		return true
 	})
-	return found
+	return found, files
+}
+
+// readsFiles says whether a row command with plan p reads files, not only its standard input, which is a pipe when piped.
+func readsFiles(p plan, piped bool) bool {
+	var operands []string
+	switch p := p.(type) {
+	case *catPlan:
+		operands = p.operands
+	case *cutPlan:
+		operands = p.operands
+	case *edgePlan:
+		operands = p.operands
+	case *sedPlan:
+		operands = p.operands
+	case *grepPlan:
+		if operands = p.operands; len(operands) == 0 && p.recursive {
+			return true
+		}
+	case *rgPlan:
+		if operands = p.operands; len(operands) == 0 && !piped {
+			return true
+		}
+	default:
+		// A lister's rows are names, and what has no plan here has rows only as it runs.
+		_, lists := p.(*listerPlan)
+		return !lists
+	}
+	return slices.ContainsFunc(operands, func(o string) bool { return !isStdin(o) })
 }
 
 // readsBytes says whether s is a nib command that counts its input's bytes, which must then come as a program wrote them, not as rows.

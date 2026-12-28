@@ -200,16 +200,18 @@ func (p *edgePlan) edgeOfFile(inv *invocation, source *engine.Source) {
 		if p.tail {
 			first, last = total-len(kept)+1, total
 		}
-		inv.spanFact(source.Display, first, last, total)
+		inv.spanFact(source, first, last, total)
 	}
 }
 
 // spanFact says, at the terminal, which of a file's lines a head or tail showed when it showed only some.
-func (inv *invocation) spanFact(display string, first, last, total int) {
+func (inv *invocation) spanFact(source *engine.Source, first, last, total int) {
 	if inv.out.sink == nil || last-first+1 >= total {
 		return
 	}
-	inv.out.sink.fact(func() string { return fmt.Sprintf("[%s: %s of %s]", display, lineSpan(first, last), thousands(total)) })
+	inv.out.sink.fact(func() string {
+		return fmt.Sprintf("[%s: %s of %s]", source.Display(), lineSpan(first, last), thousands(total))
+	})
 }
 
 func (p *edgePlan) edgeOfStdin(inv *invocation) {
@@ -307,7 +309,7 @@ func (inv *invocation) edgeFact(shown, matched, files int) {
 			if s.total <= shown || s.single == nil {
 				return ""
 			}
-			return fmt.Sprintf("[%s: %s of %s]", s.single.Display, lineSpan(1, shown), thousands(s.total))
+			return fmt.Sprintf("[%s: %s of %s]", s.single.Display(), lineSpan(1, shown), thousands(s.total))
 		}
 		return ""
 	})

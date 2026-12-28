@@ -105,7 +105,7 @@ func (p *edgePlan) bytesOfFile(inv *invocation, operand string, source *engine.S
 		total = len(source.View.Lines)
 	}
 	if first > 0 && (p.tail || held) {
-		inv.spanFact(source.Display, first, last, total)
+		inv.spanFact(source, first, last, total)
 	}
 	return 0
 }

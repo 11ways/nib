@@ -101,7 +101,7 @@ func TestAPipeIsReadOnceByTheOneWhoAsksForAStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !source.Streamed() || source.View != nil || source.Display != "p" {
+	if !source.Streamed() || source.View != nil || source.Display() != "p" {
 		t.Fatalf("%+v", source)
 	}
 	if got := linesOf(t, source); !slices.Equal(got, []string{"one", "two"}) {

@@ -246,9 +246,10 @@ that only select lines; `cut -c` keeps it for a line it leaves whole, and for a 
 stretches it kept. **Aggregates make plain values:** `wc`, `grep -c`, `grep -l`.
 
 **Rows piped into a real program:** a command that would be nib's own and print rows, writing into a real program
-whose output reaches the model, is real, so the model gets plain text. The classifier lists such pairs, and the first
-call of an agent with one ends with a note naming the command and the program and pointing at `read`'s
-`path:A-B,C-D` and `maxLineLength`; the store's lesson key `rows-piped` keeps it to once per agent.
+whose output reaches the model, is real, so the model gets plain text. The classifier lists such pairs where the rows
+are a file's, read by that command or by a nib command before it in the pipeline: a listing or a program's lines had no
+numbers to lose. The first call of an agent with one ends with a note naming the command and the program and pointing
+at `read`'s `path:A-B,C-D` and `maxLineLength`; the store's lesson key `rows-piped` keeps it to once per agent.
 
 ### 5.4 nib commands [m7]
 
@@ -258,8 +259,8 @@ Chosen by measured use and anchor value; the fallback log (`nib stats fallbacks`
 | --- | --- |
 | `cat` | `-n -b -s -v -E -T -A -e -t -u` |
 | `head`, `tail` | `-n` and `-c` with `N`, `-N` (head: all but the last N), `+N` (tail) and suffixes to MiB, `-N`, `tail +N`, `-q`, `-v`; `tail -f` and its kind are the system's |
-| `grep`, `egrep`, `fgrep` | `-n -r -R -E -F -G -P -v -i -w -x -l -L -c -h -H -s -q -o -a -I -m -A -B -C -NUM -e -f --include --exclude --exclude-dir --binary-files --line-buffered` |
-| `rg` | nearly every option, `--files` as a listing; `-q`, `-r`, `--json` and colors are the system's |
+| `grep`, `egrep`, `fgrep` | `-n -r -R -E -F -G -P -v -i -w -x -l -L -c -h -H -s -q -o -a -I -m -A -B -C -NUM -e -f --include --exclude --exclude-dir --binary-files --line-buffered`; `-z` with `-q`, `-l`, `-L` or `-c` over files, on Linux and Windows, where `grep` is GNU's |
+| `rg` | nearly every option, `--files` as a listing; `-r`, `--json` and colors are the system's |
 | `sed` | `s` (flags `g p i I` and a number), `y d p q Q = a i c`, blocks, `!`, every address but `addr,~N`; `-n -E -r -e -u`, and `-i` with `-s`; `-i.bak`, `N`, `h`, `w`, labels and comments are the system's |
 | `cut` | `-c`, `-b`, `-f` with `-d` (one ASCII character), `-s`, `--output-delimiter`, `--complement` |
 | `wc` | `-l -w -c -m` |
@@ -857,6 +858,9 @@ as written, not with nibash's markers), `Umask`, and `HandlerContext`'s `Runner`
   - `~/` stays the home directory.
 - **Display:** every path nib prints uses the deepest named directory containing it, else the path relative to the
   server's directory, else the absolute path. Program output is never rewritten.
+  Only a path an answer prints counts toward naming a folder: a file nibash opened, whose rows a later stage of the
+  pipeline dropped or a file took, is asked for its display form (`Source.Display`) by nothing. The terminal counts the
+  files of all its rows before it prints the first, so a name they earn holds for every header.
 - **Sources:**
   1. `nib.json` in the server's directory:
      `{ "directories": { "orm": "zenit/src/server/java/be/elevenways/zenit/server/orm" } }`.

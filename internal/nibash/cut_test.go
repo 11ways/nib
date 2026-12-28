@@ -144,6 +144,38 @@ func TestARangeOnlyAnExpansionGivesIsDecidedWhenTheCommandRuns(t *testing.T) {
 	expect(t, f.run(`r=s/one/ONE/w/dev/stdout; sed -n "$r" a.txt`), "ONE\n[sed ran as the system program: nib's own does not implement this form of it, so its lines are plain output, not edit anchors]")
 }
 
+func TestTheNoteOnPipedRowsIsKeptForRowsOfAFile(t *testing.T) {
+	notes := func(command string) string {
+		f := newFixture(t, map[string]string{"a.txt": numbers})
+		if _, note, found := strings.Cut(f.run(command), "'s rows lost their line numbers in "); found {
+			return note
+		}
+		return ""
+	}
+	for _, command := range []string{
+		"ls | grep a | sed s,^,./, | tr a A",
+		"ls | grep a | tr a A",
+		"echo one | cat | tr o O",
+		"/usr/bin/cat a.txt | head -2 | tr o O",
+		"rg --files | tr a A",
+	} {
+		if got := notes(command); got != "" {
+			t.Errorf("%s: no row had a line number, got %q", command, got)
+		}
+	}
+	for _, command := range []string{
+		"grep needle a.txt | sed s,^,./, | tr o O",
+		"cat a.txt | head -2 | tr o O",
+		"head -2 < a.txt | tr o O",
+		"rg needle | tr o O",
+		"grep -r needle | tr o O",
+	} {
+		if got := notes(command); !strings.HasPrefix(got, "tr; read path:A-B,C-D keeps them]") {
+			t.Errorf("%s: a file's rows lost their numbers, got %q", command, got)
+		}
+	}
+}
+
 func TestRowsPipedIntoARealProgramAreNotedOncePerAgent(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": numbers})
 	as := func(session, command string) string {

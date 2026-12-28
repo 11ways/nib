@@ -225,6 +225,42 @@ func TestALongPathIsNamedOnItsSecondUseOrAtACd(t *testing.T) {
 	}
 }
 
+func TestOnlyFilesWhoseRowsPrintCountTowardNames(t *testing.T) {
+	const deep = "app/vendored/packages/effect-schema/src/internal"
+	files := map[string]string{"src/a.ts": "needle\n"}
+	for _, name := range strings.Split("abcdefghijkl", "") {
+		files[deep+"/"+name+".ts"] = "needle\n"
+	}
+	f := newFixture(t, files)
+	fresh := func() *names.Defined {
+		defined := names.NewDefined()
+		defined.Automatic("", f.directory)
+		f.names = (&names.Table{Base: f.directory}).For(defined, "s")
+		return defined
+	}
+	for _, command := range []string{
+		"grep -rn needle . | grep -v vendored",
+		"grep -rn needle . | wc -l",
+		"grep -rq nothere .",
+		"grep -rn needle app > found.txt",
+		"grep -rn needle . | head -1 | grep -c x",
+	} {
+		defined := fresh()
+		for range 3 {
+			f.run(command)
+			if notes := defined.Announced("s"); len(notes) != 0 {
+				t.Errorf("%s: named a folder none of whose files printed: %v", command, notes)
+			}
+		}
+	}
+	// Where the rows print the folder is named, and every header of the answer has the name.
+	defined := fresh()
+	out := f.run("grep -rn needle app")
+	if notes := defined.Announced("s"); len(notes) != 1 || strings.Contains(out, "["+deep) || strings.Count(out, "[~") != 12 {
+		t.Fatalf("notes %v\n%s", notes, out)
+	}
+}
+
 func TestOnlyCleanPathsACommandSpellsCountTowardNames(t *testing.T) {
 	f := newFixture(t, nil)
 	skill := filepath.Join(t.TempDir(), "claude-1000", "bundled-skills", "2.1.302", "fc11d6128293e2a1c2935a66fffdd589", "plugin-authoring", "types")

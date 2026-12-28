@@ -3,6 +3,8 @@ package nibash
 import (
 	"errors"
 	"regexp"
+	"regexp/syntax"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -279,15 +281,22 @@ type matcher struct {
 // notWord is any character but a letter, digit or underscore.
 const notWord = `[^\pL\pM\pN_]`
 
-func newMatcher(patterns []string, d dialect, ignoreCase, word, line bool) (*matcher, error) {
+// newMatcher is the matcher of patterns; broken says that a line may hold line breaks, as one of -z does.
+func newMatcher(patterns []string, d dialect, ignoreCase, word, line, broken bool) (*matcher, error) {
 	if d == perl && len(patterns) > 1 {
 		return nil, untranslatable("more than one Perl pattern")
+	}
+	if d == perl && broken && (word || line || slices.ContainsFunc(patterns, func(p string) bool { return strings.Contains(p, "$") })) {
+		return nil, untranslatable("a Perl $ before a last line break")
 	}
 	var parts []string
 	for _, pattern := range patterns {
 		translated, err := translate(pattern, d)
 		if err != nil {
 			return nil, err
+		}
+		if broken && d != perl && anchoredWithin(translated) {
+			return nil, untranslatable("an anchor within a pattern, which GNU grep may hold at a line break")
 		}
 		parts = append(parts, "(?:"+translated+")")
 	}
@@ -302,6 +311,10 @@ func newMatcher(patterns []string, d dialect, ignoreCase, word, line bool) (*mat
 	compile := func(expression string) (*regexp.Regexp, error) {
 		if ignoreCase {
 			expression = "(?i)" + expression
+		}
+		if broken && d != perl {
+			// But for Perl's, a dot is a line break too.
+			expression = "(?s)" + expression
 		}
 		re, err := regexp.Compile(expression)
 		if err != nil {
@@ -331,6 +344,32 @@ func newMatcher(patterns []string, d dialect, ignoreCase, word, line bool) (*mat
 	}
 	m.next, err = compile(notWord + "(" + expression + ")(?:$|" + notWord + ")")
 	return m, err
+}
+
+// anchoredWithin says whether expression has an anchor other than a ^ it starts with and a $ it ends with.
+func anchoredWithin(expression string) bool {
+	parsed, err := syntax.Parse(expression, syntax.Perl)
+	if err != nil {
+		return true
+	}
+	anchors := 0
+	var walk func(re *syntax.Regexp)
+	walk = func(re *syntax.Regexp) {
+		if re.Op == syntax.OpBeginText || re.Op == syntax.OpEndText {
+			anchors++
+		}
+		for _, sub := range re.Sub {
+			walk(sub)
+		}
+	}
+	walk(parsed)
+	if strings.HasPrefix(expression, "^") {
+		anchors--
+	}
+	if strings.HasSuffix(expression, "$") && !strings.HasSuffix(expression, `\$`) {
+		anchors--
+	}
+	return anchors > 0
 }
 
 // matches are the spans of a line's matches that hold anything, one after another.

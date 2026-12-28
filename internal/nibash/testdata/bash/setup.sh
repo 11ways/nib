@@ -16,3 +16,5 @@ printf 'alpha\nspill one\n' > src/a.go; printf 'beta\n' > b.txt; git add .; git 
 printf 'alpha\nspill two\nmore \n' > src/a.go; git commit -qam second
 printf 'gamma\n' > b.txt; printf 'new\n' > new.txt
 R
+printf 'HOME=/h/k\0PATH=/bin:/usr/bin\0MSG=two\nlines\n\0EMPTY=\0\0last' > env.nul
+mkdir nul; cp env.nul nul/a; printf 'one\ntwo\n' > nul/b; printf 'caf\xc3\xa9\0x\ny\0' > nul/c

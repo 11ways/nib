@@ -161,9 +161,18 @@ func confined(ctx *Context, file *os.File, opened string) error {
 	return nil
 }
 
-// resolveTarget canonicalizes a path; create resolves the parent only, so a final symlink is the target itself rather than followed.
-// The sandbox judges the canonical path this returns, so a link changed between the two resolutions cannot lead outside.
+// resolveTarget is locateTarget with how the path prints, which counts it as one the answer shows.
 func resolveTarget(input string, ctx *Context, create bool) (*target, error) {
+	t, err := locateTarget(input, ctx, create)
+	if err == nil {
+		t.display = ctx.display(t.canonical)
+	}
+	return t, err
+}
+
+// locateTarget canonicalizes a path; create resolves the parent only, so a final symlink is the target itself rather than followed.
+// The sandbox judges the canonical path this returns, so a link changed between the two resolutions cannot lead outside.
+func locateTarget(input string, ctx *Context, create bool) (*target, error) {
 	if err := ctx.checkAbort(); err != nil {
 		return nil, err
 	}
@@ -212,7 +221,7 @@ func resolveTarget(input string, ctx *Context, create bool) (*target, error) {
 		}
 		return nil
 	}
-	return &target{canonical: canonical, display: ctx.display(canonical), still: still, check: func() error {
+	return &target{canonical: canonical, still: still, check: func() error {
 		if err := ctx.checkAbort(); err != nil {
 			return err
 		}

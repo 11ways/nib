@@ -1,12 +1,14 @@
 package nibash
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,19 +38,21 @@ type grepPlan struct {
 	text, skipBinary             bool
 	include, exclude, excludeDir []string
 	matcher                      *matcher
+	// null is -z: a NUL ends each record, not a line break.
+	null bool
 }
 
 func (p *grepPlan) printsRows() bool { return !p.list && !p.listMissing && !p.count && !p.quiet }
 
 var grepSpec = optionSpec{
-	flags:   "nrREFGPviywxlLchHsqoaI",
+	flags:   "nrREFGPviywxlLchHsqoaIz",
 	values:  "mABCef",
 	numeric: true,
 	long: map[string]string{
 		"line-number": "n", "recursive": "r", "dereference-recursive": "R", "extended-regexp": "E", "fixed-strings": "F", "basic-regexp": "G",
 		"perl-regexp": "P", "invert-match": "v", "ignore-case": "i", "word-regexp": "w", "line-regexp": "x", "files-with-matches": "l",
 		"files-without-match": "L", "count": "c", "no-filename": "h", "with-filename": "H", "no-messages": "s", "quiet": "q", "silent": "q",
-		"only-matching": "o", "text": "a", "line-buffered": "", "max-count=": "m", "after-context=": "A", "before-context=": "B", "context=": "C",
+		"only-matching": "o", "text": "a", "null-data": "z", "line-buffered": "", "max-count=": "m", "after-context=": "A", "before-context=": "B", "context=": "C",
 		"regexp=": "e", "file=": "f", "include=": "", "exclude=": "", "exclude-dir=": "", "color=": "", "colour=": "", "binary-files=": "",
 	},
 }
@@ -118,6 +122,8 @@ func prepareGrep(name string, args []string) (plan, error) {
 			default:
 				return nil, unsupported("option --binary-files=" + o.value)
 			}
+		case "z":
+			p.null = true
 		case "e":
 			given = true
 			p.patterns = append(p.patterns, strings.Split(o.value, "\n")...)
@@ -167,6 +173,11 @@ func prepareGrep(name string, args []string) (plan, error) {
 		p.patterns, operands = strings.Split(operands[0], "\n"), operands[1:]
 	}
 	p.operands = operands
+	if p.null {
+		if err := p.nullOnly(); err != nil {
+			return nil, err
+		}
+	}
 	if len(p.files) == 0 {
 		if err := p.compile(); err != nil {
 			return nil, err
@@ -181,8 +192,24 @@ func prepareGrep(name string, args []string) (plan, error) {
 }
 
 func (p *grepPlan) compile() (err error) {
-	p.matcher, err = newMatcher(p.patterns, p.dialect, p.ignoreCase, p.word, p.line)
+	p.matcher, err = newMatcher(p.patterns, p.dialect, p.ignoreCase, p.word, p.line, p.null)
 	return err
+}
+
+// nullOnly refuses a grep -z but for one that only tells whether, where or how often files match, as of what a process was started with: the
+// records it would print hold line breaks, and those of a pipe may come long before one. BSD's -z reads compressed files.
+func (p *grepPlan) nullOnly() error {
+	switch {
+	case runtime.GOOS != "linux" && runtime.GOOS != "windows":
+		return unsupported("option -z of a grep that may not be GNU's")
+	case p.printsRows():
+		return unsupported("option -z printing what it finds")
+	case p.skipBinary || p.maxCount >= 0:
+		return unsupported("option -z with -I or -m")
+	case !p.recursive && len(p.operands) == 0 || slices.ContainsFunc(p.operands, isStdin):
+		return unsupported("option -z on standard input")
+	}
+	return nil
 }
 
 // standIn leaves a file too large to be held, of which no row can be an anchor, to the system grep, which is many times as fast, and reads the
@@ -312,8 +339,9 @@ func (p *grepPlan) grepTree(inv *invocation, state *grepState, operand string, i
 	every := append(slices.Clone(walk), "--files", "--", operand)
 	var output []byte
 	var refused string
-	// Candidates are found with the translated pattern; -v and -L need every file, as does a pattern ripgrep reads otherwise.
-	if p.invert || p.listMissing || p.count {
+	// Candidates are found with the translated pattern; -v and -L need every file, as does a pattern ripgrep reads otherwise, and -z, whose
+	// records may hold several of its lines.
+	if p.invert || p.listMissing || p.count || p.null {
 		output, refused = ripgrep(inv, every)
 	} else {
 		candidates := append(walk, "--files-with-matches", "--regexp", p.matcher.re.String())
@@ -393,8 +421,28 @@ func binarySource(source *engine.Source, path string) bool {
 }
 
 func (p *grepPlan) grepSource(inv *invocation, state *grepState, source *engine.Source, name string, named bool) {
+	if p.null {
+		p.grepRecords(inv, state, name, named, false, func(each func(record) bool) { nullRecords(source, each) })
+		return
+	}
 	binary := !p.text && binarySource(source, source.Canonical)
 	p.grepRecords(inv, state, name, named, binary, func(each func(record) bool) { lines(source, each) })
+}
+
+// nullRecords feeds the records of a source that a NUL ends, as -z reads them, line breaks and all.
+func nullRecords(source *engine.Source, each func(record) bool) {
+	file, err := source.Reader()
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	for reader := bufio.NewReader(file); ; {
+		raw, err := reader.ReadString(0)
+		text, ended := strings.CutSuffix(raw, "\x00")
+		if raw != "" && !each(lineRecord(text, ended)) || err != nil {
+			return
+		}
+	}
 }
 
 // grepRecords searches one file's records, printing GNU grep's forms: name and number prefixes, -- between groups of context, counts and

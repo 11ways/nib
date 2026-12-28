@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/11ways/nib/internal/platform"
@@ -16,7 +17,8 @@ import (
 // Source is a file opened for nibash's own commands: its lines with their origin when nib can hold it as one version, else streamed plain.
 type Source struct {
 	Canonical string
-	Display   string
+	// display is how the path prints; Display asks it.
+	display func() string
 	// View is the version the lines come from; nil when the file is over the text limit, binary, still changing or not UTF-8.
 	View *snapshots.View
 	// Size is the file's size when it was opened.
@@ -33,13 +35,17 @@ type Source struct {
 	spent  bool
 }
 
+// Display is how the source's path prints, worked out the first time it is asked. Asking counts the path as one the agent is shown, by which
+// folders get names, so only a path that prints may be asked for.
+func (s *Source) Display() string { return s.display() }
+
 // ErrDirectory is returned by OpenSource for a directory, which the shell commands report the way GNU tools do.
 var ErrDirectory = errors.New("Is a directory")
 
 // OpenSource opens an absolute path the way read does (sandbox, links, named directories) and records its version, with no line seen yet. A
 // pipe or device is refused with ErrNotRegular, unopened, for OpenStream.
 func (e *Engine) OpenSource(ctx *Context, path string) (*Source, error) {
-	t, err := resolveTarget(path, ctx, false)
+	t, err := locateTarget(path, ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +68,7 @@ func (e *Engine) OpenSource(ctx *Context, path string) (*Source, error) {
 		if info.IsDir() {
 			return nil, ErrDirectory
 		}
-		source := &Source{Canonical: t.canonical, Display: t.display, Size: info.Size(), path: t.canonical}
+		source := &Source{Canonical: t.canonical, display: sync.OnceValue(func() string { return ctx.display(t.canonical) }), Size: info.Size(), path: t.canonical}
 		if info.Size() > TextLimit {
 			return source, nil
 		}
@@ -181,6 +187,9 @@ func (e *Engine) Seen(ctx *Context, canonical string, view snapshots.View, seen,
 
 // Display is how nib prints a canonical path.
 func (ctx *Context) Display(canonical string) string { return ctx.display(canonical) }
+
+// Preview counts paths an answer is about to print toward the names of their folders, so a name they earn holds for every one of them.
+func (ctx *Context) Preview(canonicals []string) { ctx.preview(canonicals) }
 
 // Resolve is an input path made absolute against the server's directory, with ~ and ~name/ expanded.
 func (ctx *Context) Resolve(input string) string { return ctx.resolve(input) }

@@ -627,6 +627,16 @@ const plainFollows = "[plain program output follows, not anchors]"
 // A plain row too long to show whole is cut in read's bracketed form, numbered with its log line, so it never looks like an anchor; plain
 // output shaped like rows (grep -n through a real program) that follows a file's rows gets a line of nib's own between them.
 func (s *sink) layout(e *engine.Engine, ctx *engine.Context, items []item) []row {
+	// The paths the headers show count toward names before any prints, so a name they earn holds for all of them.
+	var shown []string
+	counted := map[*engine.Source]bool{}
+	for _, it := range items {
+		if it.source != nil && !counted[it.source] {
+			counted[it.source] = true
+			shown = append(shown, it.source.Canonical)
+		}
+	}
+	ctx.Preview(shown)
 	var rows []row
 	var current *engine.Source
 	headerAt := -1
@@ -724,12 +734,12 @@ func heldRows(e *engine.Engine, ctx *engine.Context, rows []row) []row {
 // dropped as the command showed more files than the store keeps, is still the one the tag names, so only a newer one makes it stale.
 func header(e *engine.Engine, ctx *engine.Context, source *engine.Source) string {
 	if source.View == nil {
-		return fmt.Sprintf("[%s] (not anchorable: over %s, binary or changing)", source.Display, engine.TextLimitName)
+		return fmt.Sprintf("[%s] (not anchorable: over %s, binary or changing)", source.Display(), engine.TextLimitName)
 	}
 	if latest := e.Latest(ctx, source.Canonical); latest != nil && latest.Key != source.View.Key {
-		return fmt.Sprintf("[%s] (changed since this command read it; read it again to edit)", source.Display)
+		return fmt.Sprintf("[%s] (changed since this command read it; read it again to edit)", source.Display())
 	}
-	return fmt.Sprintf("[%s#%s]", source.Display, source.View.Tag)
+	return fmt.Sprintf("[%s#%s]", source.Display(), source.View.Tag)
 }
 
 // lineOf is a source line's text and whether that version is still the latest the session holds, or the session holds none, which makes

@@ -27,6 +27,8 @@ claude plugin validate mods/nibash && claude plugin test mods/nibash   # the Cla
 
 `NIB_SED_ROUNDS=30000 go test ./internal/nibash -run SedEditsFiles` compares nib's `sed` with the system's over that many random scripts and texts, to the byte (400 of a fixed seed in `go test ./...`). Run it after a change to `sed.go` or `regex.go`.
 
+`NIB_GREP_ROUNDS=30000 go test ./internal/nibash -run NullData` does the same for `grep -z`: it counts the records random patterns match, by nib's matcher and by GNU grep (300 of a fixed seed in `go test ./...`). Run it after a change to `grep.go` or `regex.go`.
+
 `go test ./internal/nibash -run Captures -v` is the offline check of the deciders and summaries: it renders the 34 program outputs in `internal/nibash/testdata/captures/`, and 3 sets of files a skim reads in one call (a capture's `files`), with each decider, and with the OpenRouter decider and a summarizer, and reports the needed lines and rows each keeps, the models answering from the answers recorded in `testdata/captures/decider/` and `testdata/captures/summary/`; `NIB_CAPTURES_SHOW=NAME` prints what the summary shows of one. A capture's `loses` lists the needed lines an arm is known to lose, and `any` makes each need one fact that any line it matches shows. A change to the questions, the windows or the summary prompt needs them recorded again with `NIB_DECIDER_RECORD=1 NIB_DECIDER_KEY=...`, which calls OpenRouter and costs about fifteen cents; do not run that unless asked.
 
 ## Layout

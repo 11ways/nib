@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/11ways/nib/internal/platform"
@@ -40,7 +41,7 @@ func (e *Engine) OpenStream(ctx *Context, path string, shell Streams) (*Source, 
 	if n, ok := descriptorOf(requested); ok {
 		if shell.Descriptor != nil {
 			if reader := shell.Descriptor(n); reader != nil {
-				return &Source{Canonical: requested, Display: path, stream: io.NopCloser(reader)}, nil
+				return &Source{Canonical: requested, display: func() string { return path }, stream: io.NopCloser(reader)}, nil
 			}
 		}
 		return nil, &NotFound{path + " does not exist"}
@@ -86,7 +87,7 @@ func (e *Engine) OpenStream(ctx *Context, path string, shell Streams) (*Source, 
 	}
 	// A cancelled call closes the file, which ends a read that waits.
 	stop := context.AfterFunc(ctx.Ctx, func() { file.Close() })
-	return &Source{Canonical: canonical, Display: ctx.display(canonical), stream: &streamed{file, stop}}, nil
+	return &Source{Canonical: canonical, display: sync.OnceValue(func() string { return ctx.display(canonical) }), stream: &streamed{file, stop}}, nil
 }
 
 // streamed is an open file its call's end closes too.

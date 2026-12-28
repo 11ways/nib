@@ -16,7 +16,7 @@ var ErrNotPlain = errors.New("is no plain text file with one name")
 // twenty seconds. It gives the tag of the version it read, which it records with
 // no line seen. An error of change's, and any other, leaves the file as it was.
 func (e *Engine) Rewrite(ctx *Context, path string, change func(text string) (string, error)) (was string, err error) {
-	t, err := resolveTarget(path, ctx, true)
+	t, err := locateTarget(path, ctx, true)
 	if err != nil {
 		return "", err
 	}
