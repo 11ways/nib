@@ -67,6 +67,7 @@ func (e *Engine) Rewrite(ctx *Context, path string, change func(text string) (st
 			}
 			view := viewOf(decoded)
 			e.Store.Record(ctx.Session, t.canonical, view, []int{}, nil)
+			ctx.Touched.add(t.canonical)
 			return view.Tag, nil
 		})
 	})

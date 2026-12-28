@@ -140,6 +140,11 @@ func main() {
 		Version:             version(),
 		// Claude Code tells a server nothing of its channels; the launcher that names nib's says so in NIB_CHANNEL.
 		Channel: server.ChannelOn(),
+		// Read anew each time, as Claude Code takes a change of its settings during a session.
+		Excludes: func() []string {
+			home, _ := os.UserHomeDir()
+			return setup.InstructionExcludes(directory, home, setup.ManagedFolder(), os.Getenv)
+		},
 	}
 	// Sandbox mode confines nibash's programs with bwrap, which only Linux has; without it nib would run them unconfined, so it stops.
 	if options.Sandbox && os.Getenv("NIB_SHELL") != "0" {

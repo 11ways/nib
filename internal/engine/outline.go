@@ -397,10 +397,20 @@ func resolveBlocks(ctx context.Context, path string, edits []snapshots.LineEdit,
 	return resolved, nil
 }
 
-// headings are Markdown heading lines outside fenced code. A fence ends at one of its own character, at least as long and with nothing after
-// it, so a fence of four backticks holds others of three.
+// headings are Markdown heading lines outside fenced code.
 func headings(lines []string) []int {
 	var found []int
+	unfenced(lines, func(index int, content string) {
+		if heading.MatchString(content) {
+			found = append(found, index+1)
+		}
+	})
+	return found
+}
+
+// unfenced calls each with the Markdown lines outside fenced code and their indexes. A fence ends at one of its own character, at least as
+// long and with nothing after it, so a fence of four backticks holds others of three.
+func unfenced(lines []string, each func(index int, content string)) {
 	open := ""
 	for index, content := range lines {
 		mark := fence.FindStringSubmatch(content)
@@ -412,11 +422,10 @@ func headings(lines []string) []int {
 		// Backticks after a fence of them are code within a line, not a fence.
 		case mark != nil && !(mark[1][0] == '`' && strings.Contains(mark[2], "`")):
 			open = mark[1]
-		case heading.MatchString(content):
-			found = append(found, index+1)
+		default:
+			each(index, content)
 		}
 	}
-	return found
 }
 
 type candidate struct{ line, depth int }

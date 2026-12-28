@@ -601,17 +601,17 @@ func within(directory, path string) bool {
 
 // otherWorktree reports whether directory lies in a git worktree of base's repository other than the one holding base.
 func otherWorktree(base, directory string) bool {
-	root, common := repository(base)
+	root, common := Repository(base)
 	if common == "" {
 		return false
 	}
-	there, theirs := repository(directory)
+	there, theirs := Repository(directory)
 	return theirs == common && there != root
 }
 
-// repository is the top of the git worktree holding directory and its repository's common git directory, read from .git without running
+// Repository is the top of the git worktree holding directory and its repository's common git directory, read from .git without running
 // git; "" for both outside a repository or when .git cannot be read.
-func repository(directory string) (root, common string) {
+func Repository(directory string) (root, common string) {
 	for d := directory; ; d = filepath.Dir(d) {
 		dotgit := filepath.Join(d, ".git")
 		if info, err := os.Lstat(dotgit); err == nil {

@@ -75,6 +75,14 @@ type Context struct {
 	// Markers lets rows the agent already holds print as one [lines A-B ...] marker: nib learns when the agent's harness drops what it was
 	// shown, and the call is not an immediate repeat, which asks for them again.
 	Markers bool
+	// Project is the folder whose instructions (its CLAUDE.md) the agent's harness gave it at its start; FolderNotes adds those of the folders
+	// below it, and none without it.
+	Project string
+	// Excludes gives the globs of the instruction files the user keeps from the agent, asked by FolderNotes once a call touched a folder with
+	// some; nil for none.
+	Excludes func() []string
+	// Touched collects the files the call shows lines of or changes, for FolderNotes.
+	Touched *Touched
 }
 
 // Names maps named directories to paths and back; the zero value of an implementation knows no names.

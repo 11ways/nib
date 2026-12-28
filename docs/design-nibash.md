@@ -894,6 +894,23 @@ descriptions do not change.
   `find`, `skim` and `nibash_status` answer with a note, while `edit`, `write`, `nibash` and `timer` refuse the call
   unless it does the same without the argument (`description` on an edit, or a value of `false`). A hosted provider
   judges its own.
+- **Folders' instructions** (`internal/engine/foldernotes.go`): each call's context collects the files it showed lines
+  of or changed, and the server adds what `FolderNotes` makes of them after the answer, also after an error, but not
+  when the call pauses for the client, which sends it again. Shown is not a flag: the lines added are recorded as known
+  content of the file, as a plain read's are, so the snapshot store's own rules decide when they come again (a dropped
+  context, a fork's moment, a restart, a changed file), and an agent that read the file itself holds it too. Files that
+  are only named are a lesson taught once. A worktree below the project holds the project's own instructions again, so a
+  file with the same text as one of those is left out. What an answer adds is bounded by 24 KiB and by what the client
+  still shows whole: Claude Code saves a text result over 50,000 characters to a file, where a full read of 40 KiB would
+  go with it, and cuts the middle out of an error over about 11,000, where instructions recorded as known would be lost.
+  A model takes text in a tool's answer for data, so the server instructions give what is added the standing of the
+  project's own `CLAUDE.md`, and the line before it says so again, as subagents never get the server instructions; it
+  also asks for a check of what was already changed, since an edit lands before its answer adds the rules for it.
+  The globs of Claude Code's `claudeMdExcludes` (`internal/setup/excludes.go`) are held against a file's path and what it
+  links to (`internal/engine/excludes.go`) before it is opened. Claude Code matches them with picomatch and its option
+  `dot`; nib's matcher is mvdan's `pattern`, and a test pins picomatch's answers, `[!x]` as a class that is not negated
+  included. Of two known differences, a `!(...)` group matches nothing in nib, and parentheses without an operator stand
+  for themselves, where picomatch takes them for a group.
 
 ## 8. Setup and the hook
 

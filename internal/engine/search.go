@@ -1831,6 +1831,7 @@ func (e *Engine) grepBlock(ctx *Context, f *grepFile, left *int, cut bool) (grep
 	if slices.ContainsFunc(kept, func(g group) bool { return g.covers != nil && !g.mapped }) {
 		e.Store.Teach(ctx.Session, heldLessonKey)
 	}
+	ctx.Touched.add(t.canonical)
 	if f.anchored != nil {
 		seen := []int{}
 		for _, g := range kept {

@@ -71,6 +71,8 @@ type Options struct {
 	RefusalLog string
 	// NamesKept, when set, is the private folder where the names each agent with a lasting key got are kept across server restarts.
 	NamesKept string
+	// Excludes gives the globs of the CLAUDE.md files the user keeps from the agent, which no answer adds or names; nil for none.
+	Excludes func() []string
 }
 
 // Shell is the nibash side of the server; nil offers no shell.
@@ -258,6 +260,7 @@ func Instructions(options Options) string {
 	if options.Shell != nil {
 		text = shellInstructions
 	}
+	text += "\n" + folderLine
 	if len(options.Providers) > 0 {
 		var names []string
 		for _, p := range options.Providers {
@@ -808,6 +811,10 @@ func (s *Server) context(ctx context.Context, c *call, roots []string) *engine.C
 		Session:   s.engineSession(c.agent),
 		Sandbox:   s.options.Sandbox,
 		Markers:   c.markers,
+		// A subagent in a worktree was given the instructions of the project it is a worktree of, which its folder holds too.
+		Project:  cmp.Or(c.worktree, s.options.Directory),
+		Touched:  &engine.Touched{},
+		Excludes: s.options.Excludes,
 	}
 	if roots != nil {
 		e.Roots = func(context.Context) ([]string, error) { return roots, nil }
@@ -822,6 +829,13 @@ func (s *Server) context(ctx context.Context, c *call, roots []string) *engine.C
 }
 
 type action func(ctx *engine.Context, args arguments, notes *[]string, c *call) (engine.Result, error)
+
+// Claude Code shows a tool's text of up to answerChars characters and saves a longer one to a file; of an error over some 11,000 it cuts out
+// the middle, which errorChars stays clear of.
+const (
+	answerChars = 50_000
+	errorChars  = 10_000
+)
 
 // handle runs an action; notes say what nib read differently than sent and lead the response, a failed one too, so the next call can be sent right.
 // The roots a call depends on, those of the sandbox and of a write that may need confirming, are listed before any work, so a call that pauses
@@ -863,6 +877,7 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 			judged = s.refusals.begin(c.agent, request.Params.Name, s.directory(c), request.Params.Arguments)
 		}
 		var roots []string
+		var tools *engine.Context
 		result, err := protect(func() (engine.Result, error) {
 			if err := cmp.Or(malformed, settled); err != nil {
 				return engine.Result{}, err
@@ -879,7 +894,8 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 				}
 				roots = listed
 			}
-			return run(s.context(ctx, c, roots), args, &notes, c)
+			tools = s.context(ctx, c, roots)
+			return run(tools, args, &notes, c)
 		})
 		var paused *engine.Paused
 		if errors.As(err, &paused) {
@@ -896,10 +912,23 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 			s.settle(c, "", &notes)
 			notes = append(notes, s.defined.Announced(s.engineSession(c.agent))...)
 		}
-		if err != nil {
-			return failure(notes, err), nil
+		// The instructions of the folders the call touched come after its answer, a refusal's too: the edit sent again then follows them.
+		added := ""
+		if tools != nil && !result.Verbatim {
+			room := answerChars - len(result.Text)
+			if err != nil {
+				room = errorChars - len(err.Error())
+			}
+			room -= len(strings.Join(notes, "\n"))
+			found, _ := protect(func() (engine.Result, error) { return engine.Result{Text: s.engine.FolderNotes(tools, room)}, nil })
+			if found.Text != "" {
+				added = "\n\n" + found.Text
+			}
 		}
-		text := result.Text
+		if err != nil {
+			return failure(notes, err, added), nil
+		}
+		text := result.Text + added
 		if len(notes) > 0 && !result.Verbatim {
 			text = strings.Join(notes, "\n") + "\n\n" + text
 		}
@@ -922,8 +951,9 @@ func protect(run func() (engine.Result, error)) (result engine.Result, err error
 	return run()
 }
 
-func failure(notes []string, err error) *mcp.CallToolResult {
-	text := err.Error()
+// failure is a refused call's answer: what nib has to say first, the error, then what is added to it.
+func failure(notes []string, err error, added string) *mcp.CallToolResult {
+	text := err.Error() + added
 	if len(notes) > 0 {
 		text = strings.Join(notes, "\n") + "\n\n" + text
 	}

@@ -45,6 +45,11 @@ var ErrDirectory = errors.New("Is a directory")
 // OpenSource opens an absolute path the way read does (sandbox, links, named directories) and records its version, with no line seen yet. A
 // pipe or device is refused with ErrNotRegular, unopened, for OpenStream.
 func (e *Engine) OpenSource(ctx *Context, path string) (*Source, error) {
+	return e.openSource(ctx, path, true)
+}
+
+// openSource is OpenSource, which records the version only when told to.
+func (e *Engine) openSource(ctx *Context, path string, record bool) (*Source, error) {
 	t, err := locateTarget(path, ctx, false)
 	if err != nil {
 		return nil, err
@@ -85,7 +90,9 @@ func (e *Engine) OpenSource(ctx *Context, path string) (*Source, error) {
 			return source, nil
 		}
 		view := viewOf(decoded)
-		e.Store.Record(ctx.Session, t.canonical, view, []int{}, nil)
+		if record {
+			e.Store.Record(ctx.Session, t.canonical, view, []int{}, nil)
+		}
 		source.View = &view
 		source.BOM = decoded.bom != ""
 		source.ended = strings.HasSuffix(decoded.decoded, "\n")
@@ -182,6 +189,7 @@ func (e *Engine) Latest(ctx *Context, canonical string) *snapshots.Version {
 
 // Seen records lines of a version as displayed whole; known records lines the agent wrote.
 func (e *Engine) Seen(ctx *Context, canonical string, view snapshots.View, seen, known []int) {
+	ctx.Touched.add(canonical)
 	e.Store.Record(ctx.Session, canonical, view, nonNil(seen), known)
 }
 
@@ -235,6 +243,7 @@ func (e *Engine) Snapshot(ctx *Context, canonical string, every bool) (snapshots
 	var known []int
 	if every {
 		known = allLines(len(view.Lines))
+		ctx.Touched.add(canonical)
 	}
 	e.Store.Record(ctx.Session, canonical, view, []int{}, known)
 	return view, true

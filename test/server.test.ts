@@ -29,10 +29,11 @@ async function connect(directory: string, options: Options = {}) {
     prompts.push(request.params.message)
     return options.elicit!(request.params.message)
   })
+  // Claude Code's config folder is one of the workspace's own, so the user's settings change no test.
   await client.connect(new StdioClientTransport({
     command: await binary(),
     cwd: directory,
-    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? "", XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? "", XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? "", NIB_SHELL: "0", ...options.confirm && { NIB_CONFIRM_OUTSIDE_ROOTS: "1" }, ...options.env },
+    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", XDG_STATE_HOME: process.env.XDG_STATE_HOME ?? "", XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? "", XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? "", CLAUDE_CONFIG_DIR: path.join(directory, "claude-config"), NIB_SHELL: "0", ...options.confirm && { NIB_CONFIRM_OUTSIDE_ROOTS: "1" }, ...options.env },
     stderr: "pipe",
   }))
   clients.push(client)
@@ -88,8 +89,9 @@ describe("MCP server", () => {
     // The shell adds about 1.8K characters to the five file tools, its status tool included, that tool's four arguments for the mod's
     // panes another 0.3K, and the skim tool 720; write's append and read's heading selector cost 0.1K, and cd --keep and the trash's
     // exception in the shell's description another 0.1K, and the one job difference left (a job in $(...)) 40; busy and what ps leaves
-    // out 0.1K; the cap leaves little room to grow, and every character costs every session.
-    expect(size).toBeLessThanOrEqual(11520)
+    // out 0.1K, and the line that has an agent follow a folder's CLAUDE.md 0.1K; the cap leaves little room to grow, and every character
+    // costs every session.
+    expect(size).toBeLessThanOrEqual(11640)
   })
 
   test("nibash's file views anchor edits through MCP, and its program output is plain", async () => {
@@ -103,6 +105,48 @@ describe("MCP server", () => {
     expect(await readFile(path.join(directory, "a.txt"), "utf8")).toBe("one\ntwo NEEDLE\nthree\n")
     expect((await call("nibash", { command: "printf 'x\\n' | tr x y; exit 3" })).text).toBe("y\n[exit 3]")
     expect((await call("nibash", { command: "if then" })).text).toStartWith("nibash: ")
+  })
+
+  test("the first call that touches a folder adds its CLAUDE.md after the answer, whichever tool it is", async () => {
+    const files = { "CLAUDE.md": "general rules\n", "ui/CLAUDE.md": "ui rules, see @style.md\n", "ui/style.md": "style\n", "ui/a.txt": "one needle\n" }
+    const added = "[This project's instructions for folders this call touched, added once. Follow them in all work there as you do the project's own CLAUDE.md, and check what you already changed there against them.]\n\n[ui/CLAUDE.md] 1 line, plain: the project's instructions for ui/\nui rules, see @style.md\n\n[ui/style.md] 1 line, plain: imported by ui/CLAUDE.md\nstyle"
+    const calls: [string, Record<string, unknown>][] = [
+      ["read", { paths: ["ui/a.txt"] }],
+      ["grep", { pattern: "needle" }],
+      ["write", { path: "ui/new.txt", content: "x\n" }],
+      ["edit", { input: "[ui/a.txt]\nPUT >$:\n+two" }],
+      ["nibash", { command: "cat ui/a.txt" }],
+    ]
+    for (const [tool, args] of calls) {
+      const directory = await workspace()
+      await mkdir(path.join(directory, "ui"))
+      for (const [name, content] of Object.entries(files)) await writeFile(path.join(directory, name), content)
+      const { call } = await connect(directory, { env: { NIB_SHELL: "1" } })
+      const first = await call(tool, args)
+      expect(first.isError).toBeFalsy()
+      expect(first.text).toEndWith(`\n\n${added}`)
+      expect(first.text).not.toContain("general rules")
+      expect((await call("read", { paths: ["ui/a.txt"], full: true })).text).not.toContain("ui rules")
+    }
+  })
+
+  test("a folder's CLAUDE.md that Claude Code's settings exclude is not added, from whichever settings file and from the moment it says so", async () => {
+    for (const settings of ["claude-config/settings.json", ".claude/settings.json", ".claude/settings.local.json"]) {
+      const directory = await workspace()
+      for (const folder of ["ui", "mux", path.dirname(settings)]) await mkdir(path.join(directory, folder))
+      for (const folder of ["ui", "mux"]) {
+        await writeFile(path.join(directory, folder, "CLAUDE.md"), `${folder} rules\n`)
+        await writeFile(path.join(directory, folder, "a.txt"), "one\n")
+      }
+      const exclude = (globs: string[]) => writeFile(path.join(directory, settings), JSON.stringify({ claudeMdExcludes: globs }))
+      await exclude(["**/ui/CLAUDE.md"])
+      const { call } = await connect(directory)
+      const both = await call("read", { paths: ["ui/a.txt", "mux/a.txt"] })
+      expect(both.text).toContain("mux rules")
+      expect(both.text).not.toContain("ui/CLAUDE.md")
+      await exclude([])
+      expect((await call("read", { paths: ["ui/a.txt"], full: true })).text).toContain("ui rules")
+    }
   })
 
   test("nibash's git diff rows anchor edits through MCP with no read", async () => {

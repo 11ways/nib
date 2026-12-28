@@ -9,6 +9,10 @@ const shellInstructions = `Hashline file tools and nibash, nib's shell; use them
 read and grep print a [PATH#TAG] header (TAG: 4-hex snapshot of the whole file) and LINE:TEXT rows; so do nibash's own commands when their output comes to you. edit addresses those line numbers, so never repeat old text.
 Save calls and tokens: grep for a name instead of reading a whole file; read several files and ranges in one read; edit straight from grep rows; put every change, across files, into one edit call; after an edit or write, use the new tag and rows from its response instead of re-reading.`
 
+// folderLine gives the instructions an answer adds of a folder the standing of the project's own, in the one place a client has the model
+// take instructions from; the answer says the rest, for subagents too.
+const folderLine = "A CLAUDE.md that an answer ends with is this project's, for that folder: follow it there as you do the project's own."
+
 // namedHeader introduces the named directories at the end of the instructions.
 const namedHeader = "Named directories: ~name/ paths work in every tool and, unquoted, in nibash; nib prints paths that way. They mean nothing elsewhere."
 

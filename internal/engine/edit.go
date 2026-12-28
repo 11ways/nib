@@ -2520,6 +2520,7 @@ func New() *Engine {
 // stored sections for their paths, and those for other paths join it.
 func (e *Engine) Patch(ctx *Context, input string) (result Result, err error) {
 	defer func() { result.Text = e.teachRowNotes(ctx, result.Text) }()
+	ctx.Touched.name()
 	lines := strings.Split(input, "\n")
 	first := slices.IndexFunc(lines, func(line string) bool { return js.Trim(line) != "" })
 	var reapply []string
@@ -2724,6 +2725,9 @@ func (e *Engine) apply(ctx *Context, sections []*patch.Section, p *replacePrevie
 	return locked(ctx, requests, func(handles []*handle) (Result, error) {
 		var items []*staged
 		for _, h := range handles {
+			ctx.touches(h)
+		}
+		for _, h := range handles {
 			var item *staged
 			var err error
 			if h.request.create {
@@ -2811,6 +2815,7 @@ func (e *Engine) remember(session string, sections []*patch.Section, p *replaceP
 // Write writes a whole file; overwriting an existing one needs the tag of its latest read or edit.
 func (e *Engine) Write(ctx *Context, path, content string, tagValue string) (result Result, err error) {
 	defer func() { result.Text = e.teachRowNotes(ctx, result.Text) }()
+	ctx.Touched.name()
 	if _, err := decodeText([]byte(content)); err != nil {
 		return Result{}, err
 	}
@@ -2830,6 +2835,7 @@ func (e *Engine) Write(ctx *Context, path, content string, tagValue string) (res
 	}
 	r := &request{create: true, filePath: path, content: content, overwrite: strings.ToUpper(tagValue)}
 	return locked(ctx, []*request{r}, func(handles []*handle) (Result, error) {
+		ctx.touches(handles[0])
 		item, err := stageCreate(ctx, e.Store, handles[0])
 		if err != nil {
 			return Result{}, err

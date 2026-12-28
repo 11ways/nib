@@ -874,6 +874,7 @@ func readEntry(ctx *Context, entry string) (input, since string, sel selection, 
 // Read reads files, lists directories and attaches images.
 func (e *Engine) Read(ctx *Context, args ReadArgs) (result Result, err error) {
 	defer func() { result.Text = e.teachRowNotes(ctx, result.Text) }()
+	ctx.Touched.name()
 	if args.Info && (args.Plain || args.Collapse != nil || args.MaxLineLength != nil) {
 		return Result{}, errors.New("info: true gives facts instead of content, so it takes no plain, collapse or maxLineLength")
 	}
@@ -1004,6 +1005,7 @@ func (e *Engine) entryBlock(ctx *Context, t *target, sel selection, since string
 			if args.Info {
 				return e.facts(ctx, t, file)
 			}
+			ctx.Touched.add(t.canonical)
 			if isDatabase(file) {
 				return e.databaseBlock(ctx, t, sel)
 			}

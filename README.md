@@ -593,6 +593,38 @@ kept across restarts in `~/.local/state/nib/seen/` as hashes and line numbers, n
 The hook also refuses the built-in `Read` for files nib can read, naming the equivalent nib call with the file's absolute
 path; sending the same call again lets it through.
 
+## A folder's instructions
+
+Claude Code reads the `CLAUDE.md` of the project folder and of those above it at the start, and that of a folder below it
+once its own tools read or edit a file there. nib replaces those tools, so it adds them itself, after the answer of the
+first call that touches a file in or below the folder:
+
+```
+[This project's instructions for folders this call touched, added once. Follow them in all work there as you do ...]
+
+[src/ui/CLAUDE.md] 203 lines, plain: the project's instructions for src/ui/
+...
+```
+
+- The line before them and nib's server instructions tell the agent to follow them there as it does the project's own,
+  and to check against them what it already changed, as an edit lands before its answer adds them.
+- `read`, `edit` and `write` add the instructions of every folder between the project folder and their files, the
+  outermost first; a refused edit does too. `grep`, nibash's own commands (`cat`, `head`, `sed`, `grep`, `sed -i`, a file
+  written from a here-document) and hosted tools do so for a folder all the files they show are in, and otherwise only
+  name the files, once. A search that lists paths or counts adds nothing.
+- Each agent gets them once: a subagent of its own, a fork only what its parent was not shown, and all of them again
+  after a compaction or `/clear` (where nib's hook tells of it) or once the file changed. Instructions an agent read or
+  wrote itself are not added.
+- One answer adds at most 24 KiB, and only what leaves the answer short enough for Claude Code to show it whole. A file
+  that does not fit is named with its size, never cut; if it fits alone, the next call there adds it.
+- Which files count is as in Claude Code: `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md`, and `AGENTS.md` in a
+  folder without them when neither the project folder nor one above it has them. Files they import with `@path` follow
+  them, up to four levels deep, unless they lie outside the project.
+- What `claudeMdExcludes` excludes in Claude Code's settings is neither added nor named, nor is what it imports. nib reads
+  the setting from the user's, the project's, the local and the managed settings files, at each call, so a change holds
+  at once. It does not see one given with `--settings`, by a server or by device management.
+- `.claude/rules/` and the setting Project instructions (whether Claude Code reads `AGENTS.md`) are not read.
+
 ## Sandboxing
 
 - `NIB_CONFIRM_OUTSIDE_ROOTS=1`: writes outside the client's MCP roots ask the user through elicitation, and are refused
