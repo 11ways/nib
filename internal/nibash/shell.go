@@ -3,6 +3,7 @@
 package nibash
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,6 +74,8 @@ type Shell struct {
 	limits *limiting
 	// writes counts what the programs of the calls send to disk; nil counts nothing.
 	writes *writes
+	// overload tells agents when the machine can hardly do anything more; nil tells nothing.
+	overload *overload
 	// promised is set once the tool was offered with that limit, which a call that has none then says.
 	promised atomic.Bool
 }
@@ -413,6 +416,8 @@ type call struct {
 	// that has one ran without, and mu guards it.
 	budget        *budget
 	unlimitedNote string
+	// overloadNote is what the call returns with before its end, as the machine is overloaded; only Run's goroutine uses it.
+	overloadNote string
 	// written is what its ended programs sent to disk, in bytes.
 	written atomic.Int64
 }
@@ -627,6 +632,9 @@ func (s *Shell) Run(ctx context.Context, key any, request server.ShellCall, tool
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	stop := c.stopping()
+	began := time.Now()
+	looks, breaks, unwatch := s.overload.watch(tools.Session)
+	defer unwatch()
 wait:
 	for {
 		select {
@@ -645,6 +653,23 @@ wait:
 				return s.stopWaiting(ctx, c, request, timeout, cancel, done, before, bodies, reports)
 			}
 			return s.detach(ctx, c, request, fmt.Sprintf("nibash: still running after %s; it goes on as job", timeout), cancel, done, before, bodies, reports)
+		case <-looks:
+			note, ok := breaks()
+			if !ok {
+				continue
+			}
+			c.overloadNote = note
+			// Measuring took a moment, in which the call may have ended.
+			select {
+			case err = <-done:
+				break wait
+			default:
+			}
+			ran := time.Since(began).Round(time.Second)
+			if waits {
+				return s.stopWaiting(ctx, c, request, ran, cancel, done, before, bodies, reports)
+			}
+			return s.detach(ctx, c, request, fmt.Sprintf("nibash: still running after %s on an overloaded machine; it goes on as job", ran), cancel, done, before, bodies, reports)
 		case <-stop:
 			stop = nil
 			// A kill from elsewhere ended the shell while its programs run: bash's would be gone, and them orphaned, so the call returns now.
@@ -814,6 +839,9 @@ func (c *call) result(reports []string, text string, tail []string, before map[s
 		parts = append(parts, note)
 	}
 	parts = append(parts, c.writesNotes()...)
+	if note := cmp.Or(c.overloadNote, c.session.shell.overload.note(c.tools.Session)); note != "" {
+		parts = append(parts, note)
+	}
 	parts = append(parts, tail...)
 	if len(parts) == 0 {
 		return engine.Result{Text: "(no output)"}

@@ -38,7 +38,7 @@ func newServer(options server.Options, choose decider.Decider, summarize decider
 		return opencode.Compacted(opencode.Databases(os.Getenv), session)
 	}
 	if os.Getenv("NIB_SHELL") != "0" {
-		options.Shell = nibash.New(options.Engine, options.Sandbox).Deciding(choose).Summarizing(summarize).FallingBack(fallback.Default(os.Getenv)).Limiting(memory).Counting(writes)
+		options.Shell = nibash.New(options.Engine, options.Sandbox).Deciding(choose).Summarizing(summarize).FallingBack(fallback.Default(os.Getenv)).Limiting(memory).Counting(writes).Overseeing()
 	}
 	return server.New(options)
 }

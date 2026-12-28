@@ -2,6 +2,7 @@ package nibash
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -77,7 +78,7 @@ func (p *busyPlan) run(inv *invocation) int {
 	if folders == nil && status != 0 {
 		return status
 	}
-	users, machine, busy, ok := measure(inv)
+	users, machine, busy, ok := measure(inv.ctx)
 	if !ok {
 		if inv.ctx.Err() == nil {
 			inv.fail("the system does not tell what its processes use")
@@ -103,7 +104,7 @@ func (p *busyPlan) run(inv *invocation) int {
 }
 
 // measure watches the processes for busySample; busy is how much of all processors was in use, of 100.
-func measure(inv *invocation) (users []user, m platform.Machine, busy float64, ok bool) {
+func measure(ctx context.Context) (users []user, m platform.Machine, busy float64, ok bool) {
 	began := time.Now()
 	before, ok := platform.ReadMachine()
 	if !ok {
@@ -115,7 +116,7 @@ func measure(inv *invocation) (users []user, m platform.Machine, busy float64, o
 	}
 	select {
 	case <-time.After(busySample):
-	case <-inv.ctx.Done():
+	case <-ctx.Done():
 		return nil, m, 0, false
 	}
 	elapsed := time.Since(began)
@@ -251,15 +252,18 @@ func depth(folder string) int {
 
 // line is the place's row: what its processes use together, how many they are, and the programs that use most of it.
 func (p *place) line() string {
-	name := homely(p.folder)
+	cpu, memory := sums(p.users)
+	return fmt.Sprintf("%.0f %s %d %s: %s", cpu, inMemory(memory), len(p.users), p.name(), strings.Join(mainOf(p.users), ", "))
+}
+
+func (p *place) name() string {
 	switch {
 	case p.folder == "/":
-		name = "elsewhere"
+		return "elsewhere"
 	case p.above:
-		name = "rest of " + name
+		return "rest of " + homely(p.folder)
 	}
-	cpu, memory := sums(p.users)
-	return fmt.Sprintf("%.0f %s %d %s: %s", cpu, inMemory(memory), len(p.users), name, strings.Join(mainOf(p.users), ", "))
+	return homely(p.folder)
 }
 
 // sums is the processor time and memory users use together.

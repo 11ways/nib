@@ -412,6 +412,12 @@ program or redirected to a file. `type cat` names the system program.
   (`NIB_WRITES`) nib raises an alert for you, which `nib doctor` lists for every session that runs. Files in memory do
   not count, a program counts once it ends, and a daemon it leaves behind never does. One that syncs a btrfs filesystem
   is also charged for what others had waiting there.
+- **An overloaded machine.** On Linux an agent whose call ends while hardly anything gets done any more is told so, with
+  the folder and the programs that use the most, and to start nothing heavy until it is over. That takes a load of 6
+  times the processors and programs that wait half of the time; a machine that is only busy, as with a few builds at
+  once, brings no word. An agent hears it once in 5 minutes. A call that runs when it happens does not keep the agent
+  waiting until its timeout: within 15 seconds it returns with the word and goes on as a job, at most once in half an
+  hour. nib limits nothing here; `busy` shows more.
 - **Timers.** Where Claude Code was started with nib's channel, the `timer` tool sends the main agent a message later:
   `every: 50` each 50 minutes whatever happens, `idle: 5` only once the session has been idle for 5 minutes, and again
   after each further idle stretch, so `idle: 50` keeps the prompt cache warm without interrupting work; `once` sends

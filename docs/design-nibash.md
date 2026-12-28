@@ -507,6 +507,27 @@ steps are git's own with one between them: `git worktree add --no-checkout`, nib
     its description promises no limit. While systemd has not answered, the limit counts as there: a call that runs before
     it is, or after systemd refused all the same, says so. nib asks only a systemd that is process 1 where nib runs,
     since a container that reaches the host's would have it move the stranger who has nib's number there.
+- **An overloaded machine** (`overload.go`). Agents work beside each other and none sees what the others start, only that
+  its own calls take longer, so one is told when the machine does so much that hardly anything gets done.
+  - **When:** the load of the last minute is 6 times the processors (`overloadLoad`), and programs waited for a
+    processor, the disk or memory in half of the last ten seconds, since the load goes on for a minute or two after its
+    cause. Of 253 moments in which agents had run `busy` on these machines, 63 had a load of 2 to 3 times the
+    processors, 15 of 3 to 4 and 5 of 4.0 to 4.3, all at work; one had 9.4 times, with programs waiting for the disk 74%
+    of the time and for memory 62%. Pressure alone does not tell: a few builds already have some program waiting for a
+    processor all the time, and a program at its call's memory limit waits for memory on a machine that is otherwise
+    idle.
+  - **What it says:** the load and the folder that uses the most, measured as `busy` does, which takes half a second, but
+    only then; calls that end within 30 seconds share it. An agent hears it once in 5 minutes, one in the sandbox never.
+  - **A running call** looks every 15 seconds (`overloadLooks`), as an agent that hears of it only after a test run of 10
+    minutes could do nothing about it for as long. It then returns as at its timeout: the output so far, the word, and
+    the run going on as a job, or, for a call that only waits, the jobs still running. A client may hand an agent the
+    answers of calls it sent together only once all are there, so each call that began before the agent was told returns.
+    After that the agent's calls run to their ends for half an hour (`overloadBreaks`), or waiting for the job, which is
+    what it should do then, would be broken off time and again.
+  - **Linux only so far**, as `busy` is (`platform.SeesProcesses`, `platform.ReadMachine`); returning early is not tied
+    to it. Open for macOS: its load average (`vm.loadavg`) may count otherwise, so the 6 needs measuring there; how to
+    tell that memory ran out, without the waits Linux counts; and the word would name no folder, as nib does not list
+    the processes there.
 - **What a session writes to disk** (`writes.go`). On 2026-12-25 one session was found to have written 790 GB to an SSD in
   two days: most of its tests unpack a package and leave 0.8 to 2.2 GB each, and it ran them again and again. Nobody
   saw it, the agent included, as nothing in a call's output tells.

@@ -142,7 +142,7 @@ func ReadMachine() (m Machine, ok bool) {
 			}
 		}
 	}
-	m.WaitsForDisk, m.WaitsForMemory = pressure("io"), pressure("memory")
+	m.WaitsForCPU, m.WaitsForDisk, m.WaitsForMemory = pressure("cpu"), pressure("io"), pressure("memory")
 	return m, m.Cores > 0 && m.Memory > 0
 }
 

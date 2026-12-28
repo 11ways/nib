@@ -21,6 +21,6 @@ type Machine struct {
 	CPU, Up time.Duration
 	// Memory and Swap are in bytes; Available is what programs can still get without swapping.
 	Memory, Available, Swap, SwapFree int64
-	// WaitsForDisk and WaitsForMemory are the shares of the last ten seconds, of 100, in which some program waited for them.
-	WaitsForDisk, WaitsForMemory float64
+	// WaitsForCPU, WaitsForDisk and WaitsForMemory are the shares of the last ten seconds, of 100, in which some program waited for them.
+	WaitsForCPU, WaitsForDisk, WaitsForMemory float64
 }
