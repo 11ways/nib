@@ -19,8 +19,12 @@ type Machine struct {
 	// Load is the three load averages, and CPU the processor time all cores were busy since the system started, Up ago.
 	Load    string
 	CPU, Up time.Duration
+	// LoadNow is the load of the last five seconds, 0 where the system does not tell it.
+	LoadNow float64
 	// Memory and Swap are in bytes; Available is what programs can still get without swapping.
 	Memory, Available, Swap, SwapFree int64
 	// WaitsForCPU, WaitsForDisk and WaitsForMemory are the shares of the last ten seconds, of 100, in which some program waited for them.
 	WaitsForCPU, WaitsForDisk, WaitsForMemory float64
+	// MemoryOut says that the system itself finds hardly any memory left, false where it judges nothing.
+	MemoryOut bool
 }

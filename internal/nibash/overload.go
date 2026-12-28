@@ -12,7 +12,7 @@ import (
 
 const (
 	// overloadLoad is how many programs a processor must have, running or stuck, on average over a minute, for the machine to count as
-	// overloaded. A build or two makes that 2 or 3, and at 4 all still works, only slower.
+	// overloaded. A build or two makes that 2 or 3, on a Mac too, whose load counts none that are stuck, and at 4 all still works, only slower.
 	overloadLoad = 6
 	// overloadWaits is in how much of the last ten seconds, of 100, programs must have waited too, as the load goes on after its cause.
 	overloadWaits = 50
@@ -28,7 +28,7 @@ const (
 // only take longer. nil tells nothing.
 type overload struct {
 	read func() (platform.Machine, bool)
-	// most names what uses most of the machine, "" when that is not to be told.
+	// most names what uses most of the machine, "" when that is not to be told; nil where nib cannot see it.
 	most func() string
 	now  func() time.Time
 	// every is overloadLooks, but in tests.
@@ -43,16 +43,30 @@ type overload struct {
 // Overseeing has the shell tell agents of an overloaded machine. Call it before serving.
 func (s *Shell) Overseeing() *Shell {
 	// A sandboxed agent is told nothing of what else the machine does.
-	if platform.SeesProcesses && !s.sandbox {
-		s.overload = &overload{read: platform.ReadMachine, most: mostNow, now: time.Now, every: overloadLooks, told: map[string]time.Time{}}
+	if _, tells := platform.ReadMachine(); !tells || s.sandbox {
+		return s
+	}
+	s.overload = &overload{read: platform.ReadMachine, now: time.Now, every: overloadLooks, told: map[string]time.Time{}}
+	if platform.SeesProcesses {
+		s.overload.most = mostNow
 	}
 	return s
 }
 
 // overloaded is the load of a machine on which hardly anything gets done now; ok is false for any other.
 func overloaded(m platform.Machine) (load float64, ok bool) {
-	if _, err := fmt.Sscan(m.Load, &load); err != nil || m.Cores == 0 || load < overloadLoad*float64(m.Cores) {
+	if _, err := fmt.Sscan(m.Load, &load); err != nil || m.Cores == 0 {
 		return 0, false
+	}
+	limit := overloadLoad * float64(m.Cores)
+	switch {
+	case m.MemoryOut:
+		// Where the system says so, the load does not show it.
+		return load, true
+	case load < limit:
+		return 0, false
+	case m.LoadNow > 0:
+		return load, m.LoadNow >= limit
 	}
 	// A kernel that counts no waits tells of none for the processors either, which cannot be at such a load.
 	waits := max(m.WaitsForCPU, m.WaitsForDisk, m.WaitsForMemory)
@@ -78,11 +92,15 @@ func (o *overload) note(session string) string {
 	if last, was := o.told[session]; was && o.now().Sub(last) < overloadAgain {
 		return ""
 	}
-	if o.at.IsZero() || o.now().Sub(o.at) >= overloadHolds {
+	if o.most != nil && (o.at.IsZero() || o.now().Sub(o.at) >= overloadHolds) {
 		o.found, o.at = o.most(), o.now()
 	}
 	o.told[session] = o.now()
-	return fmt.Sprintf("[the machine is overloaded, so hardly anything gets done: load %.0f on %d cores%s. Start nothing heavy until that is over, and stop what you run that can wait]", load, m.Cores, o.found)
+	memory := ""
+	if m.MemoryOut {
+		memory = "its memory has run out, "
+	}
+	return fmt.Sprintf("[the machine is overloaded, so hardly anything gets done: %sload %.0f on %d cores%s. Start nothing heavy until that is over, and stop what you run that can wait]", memory, load, m.Cores, o.found)
 }
 
 // watch looks at the machine while a call of session's agent runs: breaks says, each time looks fires, whether the call is to return now and

@@ -524,10 +524,26 @@ steps are git's own with one between them: `git worktree add --no-checkout`, nib
     answers of calls it sent together only once all are there, so each call that began before the agent was told returns.
     After that the agent's calls run to their ends for half an hour (`overloadBreaks`), or waiting for the job, which is
     what it should do then, would be broken off time and again.
-  - **Linux only so far**, as `busy` is (`platform.SeesProcesses`, `platform.ReadMachine`); returning early is not tied
-    to it. Open for macOS: its load average (`vm.loadavg`) may count otherwise, so the 6 needs measuring there; how to
-    tell that memory ran out, without the waits Linux counts; and the word would name no folder, as nib does not list
-    the processes there.
+  - **On macOS** (`machine_darwin.go`) the system tells other things, so an overload shows otherwise. All of this was
+    measured on 2026-12-28 on a Mac with 8 cores and 24 GB:
+    - **The load** counts the threads that run or could (`sched_nrun` in XNU) and none that wait for the disk or for
+      swapped memory. For the processors it means what Linux's does: nib's Go tests made it 0.6 times the cores, a full
+      `go build -a` 2 times. With programs that only spin, a job of 0.14 s took as long as ever at 3 times the cores, 8
+      times as long at 5, 11 times at 7 and 18 times at 9. So the 6 holds: real work crawls there, though `git status`
+      still took only 35 ms.
+    - **Whether it is over:** macOS counts no waits, but the kernel also keeps the load of the last 5 seconds
+      (`Machine.LoadNow`), which must be 6 times the processors too. After that build it was back at 3 while the minute's
+      still fell. Only mach tells it (`host_statistics`), which nib calls through libSystem as `x/sys/unix` makes its
+      calls, without cgo.
+    - **Memory** that ran out does not show in the load, so there the system's own word counts whatever the load is:
+      `kern.memorystatus_vm_pressure_level` at 4, critical (`Machine.MemoryOut`). By XNU's source macOS swaps once less
+      than 40% of the memory programs can use is not compressed, and calls it critical below 34%, so when swapping no
+      longer keeps up. The level below, a warning, does not count: Apple's `memory_pressure` held it there for a minute,
+      30 GB going to swap, and commands took no longer than before.
+    - **Open:** critical was not reached in that minute, so how a Mac works then was not seen. Nor was one whose programs
+      keep using more memory than it has, which may crawl while the level says only a warning; that brings no word now.
+    - The word names no folder, as nib does not list the processes there (`platform.SeesProcesses`).
+  - **Elsewhere** nothing is told: the check is on where `platform.ReadMachine` answers.
 - **What a session writes to disk** (`writes.go`). On 2026-12-25 one session was found to have written 790 GB to an SSD in
   two days: most of its tests unpack a package and leave 0.8 to 2.2 GB each, and it ran them again and again. Nobody
   saw it, the agent included, as nothing in a call's output tells.

@@ -13,6 +13,3 @@ func CommandLine(int) []string { return nil }
 
 // WorkingFolder knows none.
 func WorkingFolder(int) string { return "" }
-
-// ReadMachine tells nothing.
-func ReadMachine() (Machine, bool) { return Machine{}, false }
