@@ -43,9 +43,9 @@ export type Views = { trash?: TrashEntry[]; tokens?: Tokens; names?: NameList; s
 declare module 'claude-code' {
   interface PluginState {
     /**
-     * mine is the uuid of the conversation's row at the user's last message, null until the mod saw one; turn is the id of the main agent's
-     * running turn, null between turns.
+     * mine is the uuid of the conversation's row at the user's last message, null until the mod saw one; copied is that of the newest answer
+     * /copy-reply copied, null before the first; turn is the id of the main agent's running turn, null between turns.
      */
-    nibash: { status: Status | null; server: string; views: Views; mine: string | null; turn: string | null }
+    nibash: { status: Status | null; server: string; views: Views; mine: string | null; copied: string | null; turn: string | null }
   }
 }

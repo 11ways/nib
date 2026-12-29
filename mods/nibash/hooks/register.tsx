@@ -22,6 +22,7 @@ const status = atom({ plugin: 'nibash', key: 'status' } as const, null)
 const server = atom({ plugin: 'nibash', key: 'server' } as const, 'nib')
 const views = atom({ plugin: 'nibash', key: 'views' } as const, {} as Views)
 const mine = atom({ plugin: 'nibash', key: 'mine' } as const, null)
+const copied = atom({ plugin: 'nibash', key: 'copied' } as const, null)
 const turn = atom({ plugin: 'nibash', key: 'turn' } as const, null)
 
 /** The slash command that copies what the assistant wrote since the user's last message, while it works too. */
@@ -56,7 +57,7 @@ export function elapsed(ms: number): string {
   return `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`
 }
 
-type Said = Pick<SessionMessage, 'role' | 'text' | 'toolUses' | 'toolResults'>
+type Said = Pick<SessionMessage, 'role' | 'text' | 'toolUses' | 'toolResults' | 'uuid'>
 
 /** Whether m is a user row that holds text rather than tool results: what the user typed, or a notification that starts a turn. */
 const speaks = (m: Said) => m.role === 'user' && m.text.trim() !== '' && !m.toolResults?.length
@@ -65,27 +66,27 @@ const speaks = (m: Said) => m.role === 'user' && m.text.trim() !== '' && !m.tool
 const isReport = (text: string) => /\n\s*\n|^(?:#{1,6} |[-*] |\d+\. |\||```)/m.test(text)
 
 /**
- * What the assistant answered in messages, by turn, and how many remarks were left out: a text of one paragraph with a tool call after it in
- * its turn, or with one maybe still coming, as the last turn is running. A user row that speaks starts a turn, as a job's notification does.
+ * What the assistant answered in messages, and how many remarks were left out: a text of one paragraph with a tool call after it in its turn,
+ * or with one maybe still coming, as the last turn is running. A user row that speaks starts a turn, as a job's notification does.
  */
-export function replies(messages: readonly Said[], isRunning = false): { turns: string[][]; remarks: number } {
-  const rows: Said[][] = [[]]
+export function replies(messages: readonly Said[], isRunning = false): { answers: Said[]; remarks: number } {
+  const turns: Said[][] = [[]]
   for (const m of messages) {
-    if (speaks(m)) rows.push([])
-    else if (m.role === 'assistant') rows.at(-1)?.push(m)
+    if (speaks(m)) turns.push([])
+    else if (m.role === 'assistant') turns.at(-1)?.push(m)
   }
   let remarks = 0
-  const turns = rows.map((said, i) => {
-    const lastCall = isRunning && i === rows.length - 1 ? said.length : said.findLastIndex(m => m.toolUses.length > 0)
-    return said.flatMap((m, at) => {
+  const answers = turns.flatMap((said, i) => {
+    const lastCall = isRunning && i === turns.length - 1 ? said.length : said.findLastIndex(m => m.toolUses.length > 0)
+    return said.filter((m, at) => {
       const text = m.text.trim()
-      if (text === '') return []
-      if (at > lastCall || isReport(text)) return [text]
+      if (text === '') return false
+      if (at > lastCall || isReport(text)) return true
       remarks++
-      return []
+      return false
     })
   })
-  return { turns: turns.filter(texts => texts.length > 0), remarks }
+  return { answers, remarks }
 }
 
 /**
@@ -531,20 +532,41 @@ async function sinceMine($: EngineInterface): Promise<readonly Said[] | { deny: 
   return 'deny' in all ? all : sinceTyped(all)
 }
 
-/** /copy-reply [last]: copies what the assistant answered since the user's last message, or its newest answer, from before it too; the line to toast. */
+/**
+ * The row Claude Code's own /copy leaves once it copied: how much, after words that differ by where to (the clipboard, tmux's buffer, the
+ * terminal's clipboard). One that failed or was cancelled names no such count.
+ */
+const COPIED = /^\s*<local-command-stdout>[^\n]*\([\d.,]+ characters?, [\d.,]+ lines?\)/
+
+/**
+ * /copy-reply [all|last]: copies what the assistant answered since the user's last message or the last copy after it, by this command or /copy;
+ * all of it when nothing is new or asked with all; or its newest answer, from before that message too. The line to show.
+ */
 async function copyReply($: EngineInterface, args: string): Promise<string> {
-  if (args !== '' && args !== 'last') return `usage: /${COPY} [last]`
+  if (args !== '' && args !== 'all' && args !== 'last') return `usage: /${COPY} [all|last]`
   const messages = args === 'last' ? await $.session.messages({ last: ROWS }) : await sinceMine($)
   if ('deny' in messages) return `Nothing copied: ${messages.deny}`
-  let { turns, remarks } = replies(messages, (await read($, turn)) !== null)
-  if (args === 'last') [turns, remarks] = [turns.slice(-1).map(texts => texts.slice(-1)), 0]
+  const isRunning = (await read($, turn)) !== null
+  let { answers, remarks } = replies(messages, isRunning)
+  if (args === 'last') [answers, remarks] = [answers.slice(-1), 0]
+  let [opening, since] = ['Copied', '']
+  const mark = await read($, copied)
+  const isStop = (m: Said) => (m.uuid !== undefined && m.uuid === mark) || (m.role === 'user' && COPIED.test(m.text))
+  const at = args === '' ? messages.findLastIndex(isStop) : -1
+  if (at >= 0) {
+    const fresh = replies(messages.slice(at + 1), isRunning)
+    if (fresh.answers.length === 0) opening = 'Nothing new since the last copy; copied again:'
+    else [answers, remarks, since] = [fresh.answers, fresh.remarks, ' since the last copy']
+  }
   const left = remarks === 0 ? '' : `${remarks} short remark${remarks === 1 ? '' : 's'}`
-  if (turns.length === 0) return `Nothing copied: ${left === '' ? 'the assistant wrote nothing' : `only ${left}`} since your last message.`
-  const text = turns.map(texts => texts.join('\n\n')).join('\n\n---\n\n')
+  if (answers.length === 0) return `Nothing copied: ${left === '' ? 'the assistant wrote nothing' : `only ${left}`} since your last message.`
+  // Each message stands apart, also within a turn: tool calls or remarks left out may lie between two.
+  const text = answers.map(m => m.text.trim()).join('\n---\n')
   const done = await $.ui.copy({ text })
   if (!done.isCopied) return `Nothing copied: the clipboard did not take it (${done.reason}).`
-  const parts = turns.flat().length
-  return `Copied ${parts} message${parts === 1 ? '' : 's'}, ${text.length.toLocaleString('en-US')} characters${left === '' ? '' : `; left out ${left}`}.`
+  await update($, copied, () => answers.at(-1)?.uuid ?? null, { lasts: 'transcript' })
+  const parts = answers.length
+  return `${opening} ${parts} message${parts === 1 ? '' : 's'}${since}, ${text.length.toLocaleString('en-US')} characters${left === '' ? '' : `; left out ${left}`}.`
 }
 
 export const register: Register = on => {
@@ -552,7 +574,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the nibash commands and jobs nib runs, with their output' })
     for (const name of VIEW_NAMES) await $.command.register({ name, description: VIEWS[name] })
-    await $.command.register({ name: COPY, description: 'Copy what the assistant answered since your last message, also while it works', argumentHint: '[last]', immediate: true })
+    await $.command.register({ name: COPY, description: 'Copy what the assistant answered since your last message or copy, also while it works', argumentHint: '[all|last]', immediate: true })
     const started = await next(e)
     // After a reload jobs may still run; one look finds them.
     watch($)
@@ -603,9 +625,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // A toast, not an answer: an answer would be a line the model reads.
+  // A notice, which stays in the conversation and which the model never reads; the terminal draws only one that has a name. A command's own
+  // answer shows only once a running turn has ended, and the model reads it then.
   on('command.run', { command: COPY }, async ($, e) => {
-    $.ui.toast(await copyReply($, (e.args ?? '').trim()))
+    const text = `/${COPY}: ${await copyReply($, (e.args ?? '').trim())}`
+    await $.session.append({ message: { type: 'system', name: 'nibash.copy', content: [{ type: 'text', text }] } })
     return {}
   })
 

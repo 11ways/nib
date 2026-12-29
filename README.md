@@ -659,11 +659,14 @@ those alerts), `/trash` (with restore buttons), `/tokens` (characters returned p
 `/seen`.
 
 `/copy-reply` copies what the assistant answered since your last message, and unlike `/copy` it does not wait for the
-turn to end. It leaves out the remarks made between tool calls, and its toast says how many: a text of one paragraph
-with a tool call after it in the same turn, or, while the turn runs, with none yet. What closes a turn is always copied,
-and so is a text of several paragraphs, a list or a table, as that is a report. Turns, such as one a job's end started,
-are parted by `---`. `/copy-reply last` copies the newest answer alone, from before your last message if there is none
-since. A message you send while the assistant works counts as your last one too.
+turn to end. Run again, it copies only what came after the last copy, made by itself or by `/copy`, or, when nothing
+did, everything since your message once more; `/copy-reply all` copies all of that at any time. Each run leaves a line in
+the conversation at once, which says what was copied and which the model never reads. It leaves out the remarks made
+between tool calls, and that line says how many: a text of one paragraph with a tool call after it in the same turn, or,
+while the turn runs, with none yet. What closes a turn is always copied, and so is a text of several paragraphs, a list
+or a table, as that is a report. Every message copied is parted from the next by a line `---`. `/copy-reply last` copies
+the newest answer alone, from before your last message if there is none since. A message you send while the assistant
+works counts as your last one too.
 
 ## Environment variables
 
