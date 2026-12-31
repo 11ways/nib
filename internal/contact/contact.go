@@ -82,14 +82,14 @@ func Key(getenv func(string) string) string {
 	return fmt.Sprintf("nib-%d", os.Getpid())
 }
 
-// ParentKey is the key this server's second socket is known by under Claude Code: the process that started it, Claude Code itself, whose
-// id its hooks and commands see as CLAUDE_PID; "" outside Claude Code. A /clear gives the session a new id but leaves its MCP servers
-// with the old one, so after it only this socket is found.
+// ParentKey is the key this server's second socket is known by under Claude Code: the client's process, Claude Code itself, whose id its
+// hooks and commands see as CLAUDE_PID; "" outside Claude Code. A /clear gives the session a new id but leaves its MCP servers with the old
+// one, so after it only this socket is found.
 func ParentKey(getenv func(string) string) string {
 	if !hookstate.IsID(getenv("CLAUDE_CODE_SESSION_ID")) {
 		return ""
 	}
-	return fmt.Sprintf("claude-pid-%d", os.Getppid())
+	return fmt.Sprintf("claude-pid-%d", platform.Client())
 }
 
 // Sockets are the sockets nib shape and nib's hook ask, in order: the Claude Code session's they run in, its process's, then the one the nib

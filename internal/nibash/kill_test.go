@@ -201,7 +201,7 @@ func TestKillZeroAsksWhetherAProcessRunsAndSignalsNothing(t *testing.T) {
 }
 
 func TestKillAimsAtTheShellAndRefusesTheClient(t *testing.T) {
-	id := identities{self: 100, group: 50, client: 40, clientGroup: 30}
+	id := identities{self: 100, group: 50, client: 40, clientGroup: 30, relay: 45}
 	for _, c := range []struct {
 		pid     int
 		sig     syscall.Signal
@@ -220,6 +220,8 @@ func TestKillAimsAtTheShellAndRefusesTheClient(t *testing.T) {
 		{40, syscall.SIGTERM, 0, true},
 		{40, syscall.SIGHUP, 0, true},
 		{40, 0, aimProcess, false},
+		{45, syscall.SIGTERM, 0, true},
+		{45, 0, aimProcess, false},
 		{-30, syscall.SIGKILL, 0, true},
 		{-30, 0, aimGroup, false},
 		{-31, syscall.SIGTERM, aimGroup, false},

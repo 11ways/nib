@@ -68,6 +68,7 @@ internal/engine/    read, grep, find, edit, write
 internal/nibash/    interpreter wiring, sessions, stage classification, record links, nib commands, the terminal sink, jobs, sandbox
 internal/server/    MCP tools, descriptions, argument recovery and notes, roots, elicitation
 internal/setup/     nib setup
+internal/relay/     what a client starts: runs the server and starts another when it dies (section 8)
 internal/hook/      the Read guard, and subagent records for nib's own tools (section 8)
 internal/hookstate/ the hook's private state folder; agent records from hook to server
 test/               the bun suites, black-box against the binary (section 9)
@@ -747,8 +748,9 @@ When the command finishes or its time runs out, the sink is rendered once:
     program returns the call at once, as bash would die then: what it still runs goes on as a job, with
     `[kill sent SIGTERM to the shell, so nothing after it ran; what it still runs goes on as job %4, ...]`. The job of a
     call that ended finds no shell: its `kill $$` fails with `No such process`.
-  - **Refusals.** `kill -1` (every process), the pid of nib's client and its process group are refused with a message
-    naming why, unless the signal is 0, which only asks whether they exist.
+  - **Refusals.** `kill -1` (every process), the pids of nib's client and of the relay between the two (section 8), and
+    the client's process group are refused with a message naming why, unless the signal is 0, which only asks whether
+    they exist.
 - **Traps** (`trap.go`) are bash's `trap`, `-l`, `-p` and `-P` with bash's quoting, names and messages. A trap on a
   signal runs when a kill sends its signal to the shell: at the shell's next command, as one eval of the trap and the
   command quoted so the trap's `exit` ends the shell first, or, when none comes, as the shell exits; a `wait` in the
@@ -1012,6 +1014,29 @@ nib owns the shell, so the 780-line shell-parsing hook goes away.
   the shell and package `net` are set up, and exits. That is why `platform.AskSocket` makes the socket calls itself on
   Unix. It takes 4.5 ms, 2 of them any Go program's. The end of a tool call waits 300 ms at most for a server that
   hangs.
+- **The relay** (`internal/relay`). A session lost its tools for good when the kernel, out of memory, killed its server:
+  interactive Claude Code 2.1.354 starts a killed server again but goes on refusing its tools (`No such tool available:
+  ... has disconnected`) until the user reconnects it; `claude -p` recovers by itself. So what a client starts as `nib`
+  is a relay, and registrations stay as they are: no arguments, or `--provider` first, mean the relay, which runs the
+  same program as the server below it.
+  - It passes lines on as they are, and reads of each only the id and the method. The `initialize` request and the
+    `initialized` notification are sent again to each later server, whose answer the client does not see; it gets
+    `notifications/tools/list_changed` instead, as that server may be a newer nib. On protocol 2026-07-28, which has no
+    handshake, nothing is repeated and nothing sent unasked.
+  - A `tools/call` the dead server had is answered with an error, never sent again, as it may have run. Any other
+    request goes to the next server, but to no third when each died soon after its start.
+  - Every server numbers its own requests (roots, elicitation) from 1, so the client gets them as `nib-ROUND-ID`: an
+    answer to a dead server's question must not pass for one to the next's.
+  - A server that lived 30 seconds is replaced at once, one that did not after a pause that doubles from 250 ms to 30 s.
+    Eight in a row that say nothing to what they were asked end the relay, and one that exits before its first word
+    does at once, as with a wrong flag.
+  - Signals go on to the server, and the relay ends with its status. A killed relay closes the server's input, which
+    ends it.
+  - The server's parent is the relay, so the client's pid comes in `--relayed=PID` (`platform.Client`): the session
+    socket's name, `$PPID` and what `kill` refuses mean the client. A flag rather than a variable, which the programs
+    nib runs would inherit.
+  - It runs in its package's init, like the hook, and holds 2 MB of its own beside a server's 25 and more, so the kernel
+    hardly ever picks it.
 - **A subagent's first call** needs its spawn moment from the parent's transcript, which can hold hundreds of megabytes.
   The hook reads the last 256 KiB, and four times as much again until the call's message and an earlier one are in what
   it read (`spawnMoment`): 8 ms where parsing all of 174 MB took 1.3 s.

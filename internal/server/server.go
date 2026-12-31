@@ -64,6 +64,8 @@ type Options struct {
 	NamesFile string
 	// Alerts are what went wrong as this server started, such as a provider that did not.
 	Alerts []Alert
+	// Restarted says what became of the server this one took the place of, and what was lost with it; "" for a session's first.
+	Restarted string
 	// Hooked is whether nib's hook should be telling this server of the session's tool calls, as it is under Claude Code with the session's
 	// socket listening.
 	Hooked bool
@@ -224,6 +226,8 @@ type Server struct {
 	children, greeted map[string]bool
 	// last is each agent's latest call, its tool and arguments, by engine session: the same call sent again at once prints held rows whole.
 	last map[string]string
+	// toldRestart are the agents that were told of Options.Restarted.
+	toldRestart map[string]bool
 	// defined are the named directories agents defined with nibash's hash -d.
 	defined *names.Defined
 	// shapes is what the nib shape requests this server answered returned.
@@ -300,7 +304,7 @@ func New(options Options) *Server {
 	if e == nil {
 		e = engine.New()
 	}
-	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, defined: names.NewDefined(), activity: newActivity(), memory: newGivingBack(), refusals: refusals{log: options.RefusalLog}}
+	s := &Server{options: options, program: runningProgram(), engine: e, sessions: map[*mcp.ServerSession]*session{}, started: map[string]bool{}, children: map[string]bool{}, greeted: map[string]bool{}, last: map[string]string{}, toldRestart: map[string]bool{}, defined: names.NewDefined(), activity: newActivity(), memory: newGivingBack(), refusals: refusals{log: options.RefusalLog}}
 	s.ending, s.end = context.WithCancel(context.Background())
 	if options.NamesFile != "" && options.Names != nil {
 		s.defined.Automatic(options.NamesFile, options.Names.Base)
@@ -607,6 +611,21 @@ func (s *Server) dropped(request *mcp.CallToolRequest, agent string) (known bool
 	return known, dropped, lasting
 }
 
+// restarted is what an agent is told on its first call of a server that took another's place, "" on any other. A subagent is not, as this
+// server cannot tell one the last server knew from one that is new and lost nothing.
+func (s *Server) restarted(c *call, tool string) string {
+	if s.options.Restarted == "" || tool == "nibash_status" || strings.HasPrefix(c.agent, claudeAgent) {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.toldRestart[c.agent] {
+		return ""
+	}
+	s.toldRestart[c.agent] = true
+	return "[" + s.options.Restarted + "]"
+}
+
 // repeated is true when request is the same call, tool and arguments, as the agent's latest, and notes it as the latest.
 func (s *Server) repeated(agent string, request *mcp.CallToolRequest) bool {
 	call := request.Params.Name + "\x00" + string(request.Params.Arguments)
@@ -870,6 +889,9 @@ func (s *Server) handle(run action, writes bool) mcp.ToolHandler {
 			if greeting := s.greeting(c); greeting != "" {
 				c.told = append(c.told, greeting)
 			}
+		}
+		if note := s.restarted(c, request.Params.Name); note != "" {
+			c.told = append(c.told, note)
 		}
 		notes = append(notes, c.told...)
 		judged := func(error, bool) {}
@@ -1455,6 +1477,9 @@ const unhookedAfter = 10
 // alerts are what is wrong that the server itself knows of: what its start met, and a hook that never told it anything.
 func (s *Server) alerts() []Alert {
 	alerts := slices.Clone(s.options.Alerts)
+	if s.options.Restarted != "" {
+		alerts = append(alerts, Alert{ID: "restarted:" + s.options.Restarted, Text: s.options.Restarted})
+	}
 	if s.options.Hooked && s.activity.unhooked(unhookedAfter) {
 		alerts = append(alerts, Alert{ID: "hook", Text: "nib's Claude Code hook told this session's nib nothing, so subagents, compactions and idle time go unseen; run nib setup"})
 	}

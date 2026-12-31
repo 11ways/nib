@@ -37,6 +37,9 @@ func newOverlayEnviron(parent expand.Environ, background bool) *overlayEnviron {
 	return oenv
 }
 
+// ParentPid gives $PPID; a program that runs this shell under a process of its own may name another.
+var ParentPid = os.Getppid
+
 // overlayEnviron is our main implementation of [expand.WriteEnviron].
 type overlayEnviron struct {
 	// parent is non-nil if [values] is an overlay over a parent environment
@@ -181,7 +184,7 @@ func (r *Runner) lookupVar(name string) expand.Variable {
 	case "$":
 		vr.Kind, vr.Str = expand.String, strconv.Itoa(os.Getpid())
 	case "PPID":
-		vr.Kind, vr.Str = expand.String, strconv.Itoa(os.Getppid())
+		vr.Kind, vr.Str = expand.String, strconv.Itoa(ParentPid())
 	case "RANDOM": // not for cryptographic use
 		// Without a seed we use the global generator, which is seeded randomly
 		// and also uses ChaCha8. Note that [Runner.subshell] does not copy the

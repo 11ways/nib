@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/11ways/nib/internal/names"
 	"github.com/11ways/nib/internal/platform"
 	"github.com/11ways/nib/internal/providers"
+	"github.com/11ways/nib/internal/relay"
 	"github.com/11ways/nib/internal/server"
 	"github.com/11ways/nib/internal/setup"
 )
@@ -79,19 +79,24 @@ func buildVersion(info *debug.BuildInfo) string {
 }
 
 func main() {
+	// A client's nib is a relay, which never comes here: it starts this server under flags of its own.
+	client, after, args, relayed := relay.Started(os.Args[1:])
+	if relayed {
+		platform.ServeClient(client)
+	}
 	var specs []providers.Spec
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
+	if len(args) > 0 {
+		switch args[0] {
 		case "setup":
-			os.Exit(runSetup(os.Args[2:]))
+			os.Exit(runSetup(args[1:]))
 		case "shape":
-			os.Exit(runShape(os.Args[2:]))
+			os.Exit(runShape(args[1:]))
 		case "worktree":
-			os.Exit(runWorktree(os.Args[2:]))
+			os.Exit(runWorktree(args[1:]))
 		case "doctor":
-			os.Exit(runDoctor(os.Args[2:]))
+			os.Exit(runDoctor(args[1:]))
 		case "stats":
-			os.Exit(runStats(os.Args[2:]))
+			os.Exit(runStats(args[1:]))
 		case "--version", "-v":
 			fmt.Println("nib " + version())
 			return
@@ -100,7 +105,7 @@ func main() {
 			return
 		}
 		var err error
-		if specs, err = serverFlags(os.Args[1:]); err != nil {
+		if specs, err = serverFlags(args); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n%s\n", err, usage)
 			os.Exit(2)
 		}
@@ -138,6 +143,7 @@ func main() {
 		Sandbox:             os.Getenv("NIB_SANDBOX") == "1",
 		Names:               table,
 		Version:             version(),
+		Restarted:           after,
 		// Claude Code tells a server nothing of its channels; the launcher that names nib's says so in NIB_CHANNEL.
 		Channel: server.ChannelOn(),
 		// Read anew each time, as Claude Code takes a change of its settings during a session.
@@ -158,7 +164,7 @@ func main() {
 		options.NamesFile = file
 		table.AddLearned(file)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), endings()...)
+	ctx, stop := signal.NotifyContext(context.Background(), relay.Endings()...)
 	defer stop()
 	options.Providers, options.Alerts = startProviders(ctx, specs, directory, options.Sandbox && os.Getenv("NIB_PROVIDERS_SANDBOX") != "1")
 	// nib shape run by a program of the same Claude Code session (another MCP server, a Bash command, a hook) or by one of this server's
@@ -251,16 +257,6 @@ func startProviders(ctx context.Context, specs []providers.Spec, directory strin
 	}
 	wait.Wait()
 	return slices.DeleteFunc(started, func(p *providers.Provider) bool { return p == nil }), slices.DeleteFunc(failed, func(a contact.Alert) bool { return a.ID == "" })
-}
-
-// endings are the signals that end nib after the programs it runs, which a signal nib does not take would leave running. The end of the
-// terminal is one, but for a nib whose parent had it ignored, as nohup does.
-func endings() []os.Signal {
-	signals := []os.Signal{syscall.SIGTERM, syscall.SIGINT}
-	if !signal.Ignored(syscall.SIGHUP) {
-		signals = append(signals, syscall.SIGHUP)
-	}
-	return signals
 }
 
 // outlive makes nib take and drop each of signals, so a write past a file size limit fails with EFBIG rather than ending nib mid-write. An

@@ -429,8 +429,8 @@ program or redirected to a file. `type cat` names the system program.
   offered without the channel, and a subagent's call of it is refused. They end with the session's nib server.
 - **`kill`** is bash's: signal names and numbers, `-l`, job specs such as `%+`, `%-` and `%?text`, and bash's messages.
   The shell it would signal is the call: `kill $$` ends the call, `kill 0` ends it and what it started, as their traps
-  allow. `kill -1`, the client that started nib and the client's process group are refused, so a kill cannot end the
-  session.
+  allow. `kill -1`, the client nib serves, nib's relay and the client's process group are refused, so a kill cannot end
+  the session.
 - **`trap`** is bash's, signal traps included, which run when a kill sends their signal to the shell; `trap ''` signals
   stay ignored in the programs the shell starts, and a subshell runs the `EXIT` trap it set. A command
   with a `DEBUG` or `RETURN` trap, or with `coproc`, which nibash lacks, is refused before any of it runs.
@@ -599,6 +599,21 @@ kept across restarts in `~/.local/state/nib/seen/` as hashes and line numbers, n
 
 The hook also refuses the built-in `Read` for files nib can read, naming the equivalent nib call with the file's absolute
 path; sending the same call again lets it through.
+
+## When nib is killed
+
+What a client starts as `nib` is a small relay (2 MB of memory of its own), which runs the server as a process below it
+and passes the messages between the two. When the server dies, killed by a system out of memory or by a crash, the relay
+starts another within a second and the session goes on: nothing to reconnect, nothing to configure.
+
+- A call the dead server was running gets an error, as it may have done part of its work. The error tells the agent that
+  nib works again and to go on: to send a call that only reads again at once, and any other after checking what it did.
+  Calls sent while no server runs wait for the next one.
+- What agents saw, their tags and named directories are kept. Jobs and timers are lost, and programs the dead server
+  started may run on. The main agent is told so at its next call, and you by a toast of the nibash mod.
+- The next server is the nib installed by then, so ending a session's server (its pid is `$$` in nibash) updates it.
+- A server that refuses its settings as the session starts ends nib with its message, as before. Later, the relay gives
+  up after eight servers in a row that never answered.
 
 ## A folder's instructions
 

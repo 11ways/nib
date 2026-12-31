@@ -80,6 +80,9 @@ type Shell struct {
 	promised atomic.Bool
 }
 
+// $PPID is nib's client, as $$ is nib, also where a relay is nib's parent.
+func init() { interp.ParentPid = platform.Client }
+
 // New makes the shell with the fixed cut; its commands read files through e, the server's engine, so what they show counts for edits, and
 // expand the named directories of the caller's view that each call's tools carry.
 func New(e *engine.Engine, sandbox bool) *Shell {

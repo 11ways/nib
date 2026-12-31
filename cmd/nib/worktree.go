@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/11ways/nib/internal/engine"
+	"github.com/11ways/nib/internal/relay"
 )
 
 // runWorktree is nib worktree add, for programs that run git themselves: git worktree add with the same words, output and exit status, whose
@@ -20,7 +21,7 @@ func runWorktree(args []string) int {
 		fmt.Fprintln(os.Stderr, "nib worktree: only nib worktree add ARGS, which takes git worktree add's; git does the rest")
 		return 2
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), endings()...)
+	ctx, stop := signal.NotifyContext(context.Background(), relay.Endings()...)
 	defer stop()
 	git := func(words ...string) error {
 		cmd := exec.CommandContext(ctx, "git", words...)

@@ -18,13 +18,13 @@ import (
 )
 
 // identities are the processes kill must not reach as programs: nib, whose pid is $$, the process group nib is in, which mostly is its
-// client's too, and the client that started nib, with its process group.
+// client's too, the client nib serves, with its process group, and the relay between the two, 0 for none.
 type identities struct {
-	self, group, client, clientGroup int
+	self, group, client, clientGroup, relay int
 }
 
 func currentIdentities() identities {
-	id := identities{self: os.Getpid(), group: platform.Group(), client: os.Getppid()}
+	id := identities{self: os.Getpid(), group: platform.Group(), client: platform.Client(), relay: platform.Relay()}
 	if group, ok := platform.GroupOf(id.client); ok {
 		id.clientGroup = group
 	}
@@ -114,8 +114,8 @@ const (
 )
 
 // aimAt is what kill sends sig to for pid, as kill(2) reads it: 0 and nib's own process group are the shell's group, nib's pid is the shell
-// (see killShell), and a negative number below -1 a process group; the error refuses every process (-1), nib's client and its group, but
-// for signal 0.
+// (see killShell), and a negative number below -1 a process group; the error refuses every process (-1), nib's client, its group and the
+// relay between client and nib, but for signal 0.
 func aimAt(pid int, sig syscall.Signal, id identities) (aim, error) {
 	switch {
 	case pid == 0 || pid < -1 && -pid == id.group:
@@ -128,6 +128,8 @@ func aimAt(pid int, sig syscall.Signal, id identities) (aim, error) {
 		return 0, errors.New("(-1) - nibash sends no signal to every process: that would end nib's client and the session")
 	case pid == id.client:
 		return 0, fmt.Errorf("(%d) - nibash sends no signal to nib's client: that would end the session", pid)
+	case pid == id.relay:
+		return 0, fmt.Errorf("(%d) - nibash sends no signal to the process that connects nib to its client: that would end the session", pid)
 	case pid < -1 && -pid == id.clientGroup:
 		return 0, fmt.Errorf("(%d) - nibash sends no signal to the process group of nib's client: that would end the session", pid)
 	}
