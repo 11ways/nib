@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mkdir(t *testing.T, path string) {
@@ -63,6 +64,31 @@ func TestJvmSourceRootsAreNamedByModuleAndSet(t *testing.T) {
 	lines := table.Lines(1000)
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "~protoblast = protoblast/src/main/java/") {
 		t.Fatalf("lines %v", lines)
+	}
+}
+
+func TestTheSearchForSourceRootsIsBounded(t *testing.T) {
+	base, _ := filepath.EvalSymlinks(t.TempDir())
+	// Sorts before the module, and holds more folders than the search may read.
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		mkdir(t, filepath.Join(base, "lanes", name, "deep/er"))
+	}
+	touch(t, filepath.Join(base, "zenit/src/main/java/be/elevenways/zenit/A.java"))
+	later := time.Now().Add(time.Hour)
+	// base, lanes, zenit, src and the four folders of the package: the nearest module is found before the lanes are searched.
+	entries, whole := automatic(base, 8, later)
+	if whole || len(entries) != 1 || entries[0].Name != "zenit" || entries[0].Directory != filepath.Join(base, "zenit/src/main/java/be/elevenways/zenit") {
+		t.Fatalf("8 folders: %v, whole %v", entries, whole)
+	}
+	// The folders of a package count too, and a prefix cut short names nothing.
+	if entries, whole := automatic(base, 7, later); whole || len(entries) != 0 {
+		t.Fatalf("7 folders: %v, whole %v", entries, whole)
+	}
+	if entries, whole := automatic(base, 1000, later); !whole || len(entries) != 1 {
+		t.Fatalf("no bound met: %v, whole %v", entries, whole)
+	}
+	if entries, whole := automatic(base, 1000, time.Now()); whole || len(entries) != 0 {
+		t.Fatalf("past the deadline: %v, whole %v", entries, whole)
 	}
 }
 

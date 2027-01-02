@@ -580,7 +580,7 @@ programs receive the real path. They come from:
 
 - `nib.json` in the server's directory: `{"directories": {"orm": "path/to/orm"}}`.
 - JVM source roots (`src/<set>/java`, `src/<set>/kotlin`) with a package prefix of 24 characters or more, unless
-  `"autoDirectories": false`.
+  `"autoDirectories": false`. nib searches for them at startup, the nearest folders first, for at most a second.
 - `hash -d name=dir` in nibash, for that agent and the subagents it starts afterwards.
 - Directories an agent keeps seeing, which nib names itself and announces in a note. Names used in two sessions are kept
   in `~/.local/state/nib/names/` for later ones. `NIB_AUTO_NAMES=0` turns this off.

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Entry is one named directory; Directory is canonical.
@@ -29,7 +30,9 @@ const (
 	autoMinChars = 24
 	autoMax      = 16
 	walkDepth    = 8
-	walkFolders  = 20000
+	// walkFolders and walkTime bound the search for source roots, which the client waits for before nib's first answer.
+	walkFolders = 20000
+	walkTime    = time.Second
 )
 
 var valid = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
@@ -105,7 +108,11 @@ func Load(directory string) (*Table, []string) {
 		}
 	}
 	if config.AutoDirectories == nil || *config.AutoDirectories {
-		for _, entry := range automatic(base) {
+		entries, whole := automatic(base, walkFolders, time.Now().Add(walkTime))
+		if !whole {
+			notes = append(notes, "the folder is too large to search whole for JVM source roots at startup, so some got no name; \"autoDirectories\": false in "+ConfigFile+" turns the search off")
+		}
+		for _, entry := range entries {
 			if taken[entry.Name] || isUser(entry.Name) {
 				continue
 			}
@@ -121,45 +128,59 @@ type found struct {
 	directory           string
 }
 
-// automatic finds JVM source roots below base and names each one's package prefix, longest prefixes first, at most autoMax.
-func automatic(base string) []Entry {
+// automatic finds JVM source roots below base and names each one's package prefix, longest prefixes first, at most autoMax. It searches level by
+// level, so the modules nearest base are found first, and stops after reading most folders or at until; whole is false when it stopped early.
+func automatic(base string, most int, until time.Time) (named []Entry, whole bool) {
 	var roots []found
-	folders := 0
-	var walk func(directory string, depth int)
-	walk = func(directory string, depth int) {
-		if depth > walkDepth || folders >= walkFolders {
-			return
+	whole = true
+	read := func(directory string) []os.DirEntry {
+		if most <= 0 || !time.Now().Before(until) {
+			whole = false
+			return nil
 		}
-		folders++
+		most--
 		entries, err := os.ReadDir(directory)
 		if err != nil {
-			return
+			return nil
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if !entry.IsDir() || strings.HasPrefix(name, ".") || skipped[name] {
-				continue
-			}
-			child := filepath.Join(directory, name)
-			if name == "src" {
-				sets, _ := os.ReadDir(child)
-				for _, set := range sets {
+		return entries
+	}
+	level := []string{base}
+	for depth := 0; depth <= walkDepth && whole; depth++ {
+		var next []string
+		for _, directory := range level {
+			for _, entry := range read(directory) {
+				name := entry.Name()
+				if !entry.IsDir() || strings.HasPrefix(name, ".") || skipped[name] {
+					continue
+				}
+				child := filepath.Join(directory, name)
+				if name != "src" {
+					next = append(next, child)
+					continue
+				}
+				for _, set := range read(child) {
 					if !set.IsDir() {
 						continue
 					}
 					for _, language := range []string{"java", "kotlin"} {
 						root := filepath.Join(child, set.Name(), language)
-						if info, err := os.Stat(root); err == nil && info.IsDir() {
-							roots = append(roots, found{module: filepath.Base(directory), set: set.Name(), parent: filepath.Base(filepath.Dir(directory)), directory: packagePrefix(root)})
+						if info, err := os.Stat(root); err != nil || !info.IsDir() {
+							continue
+						}
+						// A prefix the search stopped in the middle of would name the wrong folder.
+						if prefix := packagePrefix(root, read); whole {
+							roots = append(roots, found{module: filepath.Base(directory), set: set.Name(), parent: filepath.Base(filepath.Dir(directory)), directory: prefix})
 						}
 					}
 				}
-				continue
 			}
-			walk(child, depth+1)
+			if !whole {
+				break
+			}
 		}
+		level = next
 	}
-	walk(base, 0)
 	slugify := func(s string) string {
 		s = strings.ToLower(s)
 		var b strings.Builder
@@ -212,15 +233,15 @@ func automatic(base string) []Entry {
 		}
 		entries = append(entries, Entry{c.name, canonical})
 	}
-	return entries
+	return entries, whole
 }
 
 // packagePrefix follows directories that hold nothing but one directory, from a source root down to where a package holds more.
-func packagePrefix(root string) string {
+func packagePrefix(root string, read func(string) []os.DirEntry) string {
 	directory := root
 	for {
-		entries, err := os.ReadDir(directory)
-		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		entries := read(directory)
+		if len(entries) != 1 || !entries[0].IsDir() {
 			return directory
 		}
 		directory = filepath.Join(directory, entries[0].Name())
